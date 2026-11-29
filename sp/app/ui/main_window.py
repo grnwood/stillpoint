@@ -18066,6 +18066,9 @@ class MainWindow(QMainWindow):
                 window._refresh_toc_preferences()
             self._apply_vi_preferences()
             self._apply_feature_overrides()
+            if self.right_panel.task_panel:
+                self.right_panel.task_panel.refresh()
+            self._refresh_detached_task_panels()
             self._refresh_right_minibar_tabs()
             ai_family = config.load_ai_chat_font_family()
             if self.right_panel.ai_chat_panel:

@@ -505,6 +505,14 @@ class TaskPanel(QWidget):
         self._date_filter_btn.clicked.connect(self._open_date_filter_dialog)
         self._update_date_filter_button()
         header_row.addWidget(self._date_filter_btn)
+        self.board_button = QToolButton(self)
+        self.board_button.setToolTip("Open the task board in a separate window")
+        self.board_button.setAutoRaise(True)
+        self.board_button.setIconSize(QSize(20, 20))
+        self.board_button.setIcon(self._load_svg_icon("kanban.svg", QSize(20, 20)))
+        self.board_button.clicked.connect(self._open_board)
+        self.board_button.setVisible(config.load_task_boards_enabled())
+        header_row.addWidget(self.board_button)
         self._triage_btn = QToolButton(self)
         self._triage_btn.setText("Triage")
         self._triage_btn.setCheckable(True)
@@ -1267,6 +1275,8 @@ class TaskPanel(QWidget):
             self._apply_toggle_button_style(button, radius=13)
         if getattr(self, "_date_filter_btn", None):
             self._update_date_filter_button()
+        if getattr(self, "board_button", None):
+            self.board_button.setIcon(self._load_svg_icon("kanban.svg", QSize(20, 20)))
         if getattr(self, "_print_btn", None):
             self._print_btn.setIcon(self._load_svg_icon("print.svg", QSize(20, 20)))
         if getattr(self, "_copy_btn", None):
@@ -1281,6 +1291,7 @@ class TaskPanel(QWidget):
     def _apply_header_button_styles(self) -> None:
         for btn in (
             getattr(self, "_date_filter_btn", None),
+            getattr(self, "board_button", None),
             getattr(self, "zoom_out_btn", None),
             getattr(self, "zoom_in_btn", None),
             getattr(self, "_print_btn", None),
@@ -3593,6 +3604,8 @@ class TaskPanel(QWidget):
     @measure_performance("panel.tasks.refresh")
     def _refresh_tasks(self, *_signal_args) -> None:
         """Refresh tasks, ignoring payloads from Qt signals such as toggled(bool)."""
+        self.board_button.setVisible(config.load_task_boards_enabled())
+        self.board_button.setEnabled(bool(self.vault_root or config.get_active_vault()) and not self._remote_mode)
         if self._mutation_grace_active:
             return
         if self._recovery_scroll is not None:
@@ -3901,6 +3914,17 @@ class TaskPanel(QWidget):
     def set_active_tags(self, tags: Iterable[str]) -> None:
         self.active_tags = set(tags)
         self._refresh_tasks()
+
+    def _open_board(self) -> None:
+        vault = self.vault_root or config.get_active_vault()
+        if not vault or self._remote_mode:
+            QMessageBox.warning(self, "Task Board", "Task boards currently require a local vault.")
+            return
+        try:
+            from .task_board import launch
+            launch(Path(vault))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Could not open Task Board", str(exc))
 
     def set_navigation_filter(self, prefix: Optional[str], refresh: bool = True) -> None:
         normalized = self._normalize_task_path(prefix) if prefix else None

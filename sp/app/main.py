@@ -435,6 +435,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="Run StillPoint in API server-only mode (no UI).",
     )
     parser.add_argument("--vault", help="Path to a vault to open at startup.")
+    parser.add_argument("--open-page", help="Vault-relative page to open after startup.")
     parser.add_argument(
         "--vault-ref",
         help="Encoded vault reference, e.g. remote::https://host:port::/vault/path",
@@ -914,6 +915,9 @@ def main() -> None:
     if len(sys.argv) >= 2 and sys.argv[1] == "--folder-navigator":
         from sp.app.folder_navigator.window import main as folder_navigator_main
         raise SystemExit(folder_navigator_main(sys.argv[2:]))
+    if len(sys.argv) >= 2 and sys.argv[1] == "--task-board":
+        from sp.app.ui.task_board import main as task_board_main
+        raise SystemExit(task_board_main(sys.argv[2:]))
     args = _parse_args(sys.argv[1:])
 
     if args.mermaid_renderer:
@@ -1068,11 +1072,17 @@ def main() -> None:
             "vault_setup", phase_started_at, startup_started_at
         )
         if started:
+            from sp.app.ui.task_board_navigation import BoardNavigationServer
+
+            window._task_board_navigation = BoardNavigationServer(window)
+            qt_app.aboutToQuit.connect(window._task_board_navigation.close)
             from sp.app.ui.quick_capture_shortcut import QuickCaptureShortcut
 
             qt_app._stillpoint_quick_capture_shortcut = QuickCaptureShortcut(qt_app)
             QTimer.singleShot(0, qt_app._stillpoint_quick_capture_shortcut.refresh)
             window.show()
+            if args.open_page:
+                QTimer.singleShot(0, lambda path=args.open_page: window._open_file(path))
             phase_started_at = _record_startup_phase(
                 "window_show", phase_started_at, startup_started_at
             )

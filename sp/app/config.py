@@ -476,6 +476,63 @@ def save_non_actionable_task_tags(tags: str) -> None:
     """Save the non-actionable task tags as a space-separated string."""
     _update_global_config({"non_actionable_task_tags": tags.strip()})
 
+
+def load_task_boards_enabled() -> bool:
+    return bool(_read_global_config().get("task_boards_enabled", False))
+
+
+def save_task_boards_enabled(enabled: bool) -> None:
+    _update_global_config({"task_boards_enabled": bool(enabled)})
+
+
+def load_task_board_stages() -> list[str]:
+    value = _read_global_config().get("task_board_stages")
+    if isinstance(value, list) and value and all(isinstance(tag, str) for tag in value):
+        return value
+    return ["@stage_next", "@stage_doing", "@stage_blocked"]
+
+
+def save_task_board_stages(stages: list[str]) -> None:
+    _update_global_config({"task_board_stages": stages})
+
+
+def load_task_board_filter() -> str:
+    return _load_vault_kv("task_board_filter") or ""
+
+
+def save_task_board_filter(value: str) -> None:
+    _save_vault_kv("task_board_filter", value.strip())
+
+
+def load_task_board_filter_presets() -> dict[str, str]:
+    try:
+        value = json.loads(_load_vault_kv("task_board_filter_presets") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    return {
+        name: expression for name, expression in value.items()
+        if isinstance(name, str) and name.strip()
+        and isinstance(expression, str) and expression.strip()
+    }
+
+
+def save_task_board_filter_presets(presets: dict[str, str]) -> None:
+    _save_vault_kv("task_board_filter_presets", json.dumps(presets, ensure_ascii=False))
+
+
+def load_task_board_order() -> list[str]:
+    try:
+        value = json.loads(_load_vault_kv("task_board_order") or "[]")
+    except (TypeError, ValueError):
+        return []
+    return list(dict.fromkeys(value)) if isinstance(value, list) and all(isinstance(item, str) for item in value) else []
+
+
+def save_task_board_order(task_ids: list[str]) -> None:
+    _save_vault_kv("task_board_order", json.dumps(task_ids))
+
 def load_last_vault() -> Optional[str]:
     payload = _read_global_config()
     last = payload.get("last_vault")

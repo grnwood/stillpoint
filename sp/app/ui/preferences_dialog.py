@@ -4,6 +4,7 @@ import os
 import json
 import sys
 import shutil
+import re
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
@@ -559,6 +560,15 @@ class PreferencesDialog(QDialog):
         self.show_task_page_checkbox = QCheckBox("Show Page in Tasks")
         self.show_task_page_checkbox.setChecked(config.load_show_task_page())
         task_layout.addWidget(self.show_task_page_checkbox)
+        self.task_boards_checkbox = QCheckBox("Use boards in Tasks")
+        self.task_boards_checkbox.setChecked(config.load_task_boards_enabled())
+        task_layout.addWidget(self.task_boards_checkbox)
+        task_layout.addWidget(QLabel("Board stage tags (space separated; Unsorted and Done are automatic):"))
+        self.task_board_stages_edit = QLineEdit(" ".join(config.load_task_board_stages()))
+        self.task_board_stages_edit.setPlaceholderText("@stage_next @stage_doing @stage_blocked")
+        self.task_board_stages_edit.setEnabled(self.task_boards_checkbox.isChecked())
+        self.task_boards_checkbox.toggled.connect(self.task_board_stages_edit.setEnabled)
+        task_layout.addWidget(self.task_board_stages_edit)
         task_layout.addStretch(1)
 
         audio_layout = add_section("Audio")
@@ -1282,6 +1292,14 @@ class PreferencesDialog(QDialog):
         if error:
             QMessageBox.warning(self, "Quick Capture Hotkey", error)
             return
+        board_stages = self.task_board_stages_edit.text().split()
+        if self.task_boards_checkbox.isChecked() and (
+            not board_stages
+            or any(not re.fullmatch(r"@[A-Za-z0-9_]+", tag) for tag in board_stages)
+            or len({tag.casefold() for tag in board_stages}) != len(board_stages)
+        ):
+            QMessageBox.warning(self, "Task Boards", "Enter distinct stage tags such as @stage_next @stage_doing @stage_blocked.")
+            return
         if not self.screen_capture_preferences.save():
             return
         self.audio_preferences.save()
@@ -1379,6 +1397,9 @@ class PreferencesDialog(QDialog):
         tools.append({"name": "web.search", "settings": f"engine={self.agent_web_engine_combo.currentData()}"})
         config.save_agent_tool_settings({**settings, "tools": tools})
         config.save_non_actionable_task_tags(self.non_actionable_tags_edit.text())
+        config.save_task_boards_enabled(self.task_boards_checkbox.isChecked())
+        if board_stages:
+            config.save_task_board_stages(board_stages)
         config.save_show_task_start_date(self.show_task_start_checkbox.isChecked())
         config.save_show_task_page(self.show_task_page_checkbox.isChecked())
         try:

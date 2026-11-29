@@ -110,6 +110,7 @@ The 'Show tasks you can act on now' toggle hides:
 - Tasks marked as non-actionable (like @wait)
 
 ## Organizing Tasks
+
 - Group related tasks under headings.
 - Use `@tags` for task categories (page tags use `#tags`).
 - Create separate pages for big projects.
@@ -125,6 +126,14 @@ Tags: #launch #marketing
   - [ ] Schedule post @social
 - [ ] Collect feedback @research
 ```
+
+### Task Board
+
+Enable **Use boards in Tasks** under Preferences → Tasks and define the stage tags there. Then click the Kanban icon beside the date range calendar in the Tasks tab. The board opens in a separate process and stays open if StillPoint closes. Its current filter is saved per vault. Choose a named preset from **Saved filters**, or enter a filter and click **Save filter** to keep it for later. **Delete preset** removes the selected preset while leaving the current filter in place.
+
+Enter tags such as `@projectx @phase1` in the board filter to show tasks with **both** tags; add ordinary words to search task text. **Unsorted** contains matching open tasks without an explicit stage tag. The middle columns use the configured stage tags. **Done** contains completed tasks. Tags inherited from a parent task can match the filter, but the board reads a stage tag from each task's own line.
+
+Drag a card within or between columns. A dashed card-sized target shows the insertion point at the top, between cards, or at the bottom of a column. The pointer carries a shadowed image of the card while dragging. The board saves card order per vault. Hover over a card to see its source page in StillPoint colon notation, such as `app:page`. Right-click a card and choose **Go to page** to open its source in StillPoint, or **Move to** to place it at the end of another column. Cross-column moves rewrite the task's stage tag in its source page; moving to Done checks its checkbox, and moving from Done reopens it. Double-click a card to edit it. **Undo move** restores the last move, provided the source page has not changed since a cross-column move. Boards currently work with local vaults.
 
 ## Tips
 - Keep tasks near the notes they relate to.
