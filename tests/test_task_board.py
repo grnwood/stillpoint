@@ -1,9 +1,13 @@
 import json
 from pathlib import Path
+from datetime import date, timedelta
+
+import pytest
 from types import SimpleNamespace
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
-from PySide6.QtWidgets import QInputDialog
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QDateEdit, QCheckBox, QPushButton, QInputDialog
 
 from sp.app import config, indexer
 from sp.app.ui import task_board
@@ -316,3 +320,264 @@ def test_go_to_page_uses_running_window_then_starts_stillpoint(qapp, tmp_path: P
             board.close()
     finally:
         config.reset_active_vault_context(token)
+
+
+
+@pytest.fixture
+def board_setup(qtbot, tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    page = vault / "Project" / "Project.md"
+    page.parent.mkdir(parents=True)
+    today = date.today()
+    original = (
+        f"- [ ] First @stage_next <{today}\n"
+        f"- [ ] Second @stage_next >{today+timedelta(days=2)}\n"
+        f"- [ ] Third @stage_next <{today-timedelta(days=2)}\n"
+        "- [ ] Fourth @stage_next\n"
+        f"- [ ] Doing @stage_doing <{today}\n"
+        f"- [x] Finished <{today-timedelta(days=2)}\n"
+    )
+    page.write_text(original)
+    token = config.push_active_vault_context(str(vault))
+    monkeypatch.setattr(config, "load_task_board_stages", lambda: ["@stage_next", "@stage_doing"])
+    monkeypatch.setattr(config, "load_task_board_filter", lambda: "")
+    try:
+        indexer.index_page("/Project/Project.md", original)
+        board = TaskBoardWindow(vault)
+        qtbot.addWidget(board)
+        yield board, page, original
+        board.close()
+    finally:
+        config.reset_active_vault_context(token)
+
+
+def card_texts(cards):
+    return [cards.item(row).data(Qt.UserRole)["text"] for row in range(cards.count())]
+
+
+def test_shift_arrows_and_vi_select_ranges_and_survive_refresh(board_setup):
+    board, _, _ = board_setup
+    cards = board.lists[1]
+    cards.setFocus()
+    cards.setCurrentRow(0)
+    QTest.keyClick(cards, Qt.Key_Down, Qt.ShiftModifier)
+    QTest.keyClick(cards, Qt.Key_J, Qt.ShiftModifier)
+    assert [cards.row(item) for item in cards.selectedItems()] == [0, 1, 2]
+    QTest.keyClick(cards, Qt.Key_Up, Qt.ShiftModifier)
+    assert [cards.row(item) for item in cards.selectedItems()] == [0, 1]
+    board.refresh()
+    assert [cards.row(item) for item in cards.selectedItems()] == [0, 1]
+    assert cards.currentRow() == 1
+    QTest.keyClick(cards, Qt.Key_L)
+    assert board.lists[2].hasFocus()
+    assert board.lists[2].currentRow() == 0
+    assert not cards.selectedItems()
+    QTest.keyClick(board.lists[2], Qt.Key_H)
+    assert cards.hasFocus()
+    assert cards.currentRow() == 0
+
+
+def test_multi_drag_payload_and_drop_preserve_card_order(board_setup, monkeypatch):
+    board, page, original = board_setup
+    cards = board.lists[1]
+    cards.setCurrentRow(0)
+    QTest.keyClick(cards, Qt.Key_Down, Qt.ShiftModifier)
+    payloads = []
+    class Drag:
+        def __init__(self, source):
+            pass
+        def setMimeData(self, mime):
+            payloads.append(mime)
+        def setPixmap(self, pixmap):
+            assert not pixmap.isNull()
+        def setHotSpot(self, point):
+            pass
+        def exec(self, action):
+            pass
+    monkeypatch.setattr(task_board, "QDrag", Drag)
+    # Press an already-selected card, as a real mouse drag does.
+    point = cards.visualItemRect(cards.item(0)).center()
+    QTest.mousePress(cards.viewport(), Qt.LeftButton, pos=point)
+    cards.startDrag(Qt.MoveAction)
+    payload = json.loads(bytes(payloads[0].data(task_board.MIME)))
+    assert len(payload["ids"]) == 2
+    target = board.lists[2]
+    target._show_placeholder(QPoint(0, 0))
+    target.dropEvent(SimpleNamespace(mimeData=lambda: payloads[0], position=lambda: QPointF(0, 0),
+                                    acceptProposedAction=lambda: None))
+    assert card_texts(target) == ["First", "Second", "Doing"]
+    assert len(target.selectedItems()) == 2
+    assert "First @stage_doing" in page.read_text()
+    assert "Second @stage_doing" in page.read_text()
+    board.undo_move()
+    assert page.read_text() == original
+    assert card_texts(board.lists[1]) == ["First", "Second", "Third", "Fourth"]
+
+
+def test_multi_reorder_is_one_undo_and_retains_hidden_neighbors(board_setup):
+    board, page, original = board_setup
+    cards = board.lists[1]
+    ids = [cards.item(row).data(Qt.UserRole)["id"] for row in (0, 1)]
+    board.move_tasks(ids, 1, 4)
+    assert card_texts(board.lists[1]) == ["Third", "Fourth", "First", "Second"]
+    assert page.read_text() == original
+    board.undo_move()
+    assert card_texts(board.lists[1]) == ["First", "Second", "Third", "Fourth"]
+
+
+def test_failed_multi_move_rolls_back_earlier_changes(board_setup, monkeypatch):
+    board, page, original = board_setup
+    ids = [board.lists[1].item(row).data(Qt.UserRole)["id"] for row in (0, 1)]
+    real = task_board.mutate_task
+    calls = []
+    def mutate(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 2:
+            raise task_board.TaskConflictError("Second card changed")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(task_board, "mutate_task", mutate)
+    warnings = []
+    monkeypatch.setattr(task_board.QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    before_order = list(board._order_keys)
+    board.move_tasks(ids, 2)
+    assert page.read_text() == original
+    assert board._order_keys == before_order
+    assert warnings == ["Second card changed"]
+    assert card_texts(board.lists[1]) == ["First", "Second", "Third", "Fourth"]
+
+
+def test_date_filters_and_escape_clear_from_cards_and_search(board_setup):
+    board, _, _ = board_setup
+    today = date.today()
+    assert not board.date_filter_button.icon().isNull()
+    board.set_date_filter(today, today, "today")
+    assert {task["text"] for task in board.tasks.values()} == {"First", "Doing"}
+    board.filter_edit.setText("First")
+    board._filter_timer.stop()
+    board._filter_changed()
+    assert len(board.tasks) == 1
+    QTest.keyClick(board.filter_edit, Qt.Key_Escape)
+    assert board.filter_edit.text() == ""
+    assert len(board.tasks) == 6
+    assert not board.date_filter_button.isChecked()
+    board.set_date_filter(None, today-timedelta(days=1), "overdue")
+    assert [task["text"] for task in board.tasks.values()] == ["Third"]
+    board.set_date_filter(preset="unscheduled")
+    assert [task["text"] for task in board.tasks.values()] == ["Fourth"]
+    QTest.keyClick(board.lists[1], Qt.Key_Escape)
+    assert len(board.tasks) == 6
+    board.set_date_filter(today+timedelta(days=1), today+timedelta(days=3))
+    assert [task["text"] for task in board.tasks.values()] == ["Second"]
+
+
+def test_vi_enter_and_saved_filter_chooser_with_modified_keys(board_setup, monkeypatch):
+    board, _, _ = board_setup
+    cards = board.lists[1]
+    cards.setCurrentRow(0)
+    edited = []
+    monkeypatch.setattr(board, "edit_task", lambda task: edited.append(task["text"]))
+    QTest.keyClick(cards, Qt.Key_J)
+    QTest.keyClick(cards, Qt.Key_Return)
+    assert edited == ["Second"]
+    config.save_task_board_filter_presets({"First only": "First", "Second only": "Second", "Third only": "Third"})
+    board._reload_filter_presets()
+    QTest.keyClick(cards, Qt.Key_F)
+    choices = board._saved_filter_choices
+    QTest.keyClick(choices, Qt.Key_J, Qt.ControlModifier)
+    assert choices.currentRow() == 1
+    QTest.keyClick(choices, Qt.Key_J, Qt.ShiftModifier)
+    assert choices.currentRow() == 2
+    QTest.keyClick(choices, Qt.Key_Up, Qt.ControlModifier | Qt.ShiftModifier)
+    assert choices.currentRow() == 1
+    QTest.keyClick(choices, Qt.Key_Return)
+    assert board.filter_edit.text() == "Second"
+    assert [task["text"] for task in board.tasks.values()] == ["Second"]
+    assert not board.windowIcon().isNull()
+
+
+def test_multi_page_move_done_and_undo_restore_every_page(board_setup):
+    board, page, original = board_setup
+    other = page.parents[1] / "Other" / "Other.md"
+    other.parent.mkdir()
+    second_original = "- [ ] Elsewhere @stage_next\n"
+    other.write_text(second_original)
+    indexer.index_page("/Other/Other.md", second_original)
+    board.refresh()
+    ids = [task["id"] for task in board.tasks.values() if task["text"] in {"First", "Elsewhere"}]
+    board.move_tasks(ids, len(board.lists)-1)
+    assert "- [x] First" in page.read_text()
+    assert "- [x] Elsewhere" in other.read_text()
+    board.undo_move()
+    assert page.read_text() == original
+    assert other.read_text() == second_original
+
+
+def test_calendar_popup_applies_inclusive_date_range(board_setup):
+    board, _, _ = board_setup
+    board.open_date_filter()
+    dialog = board._date_dialog
+    checks = dialog.findChildren(QCheckBox)
+    edits = dialog.findChildren(QDateEdit)
+    for enabled in checks:
+        enabled.setChecked(True)
+    from PySide6.QtCore import QDate
+    today = date.today()
+    edits[0].setDate(QDate(today.year, today.month, today.day))
+    edits[1].setDate(edits[0].date().addDays(2))
+    next(button for button in dialog.findChildren(QPushButton) if button.text() == "Apply").click()
+    assert board.date_filter_button.isChecked()
+    assert {task["text"] for task in board.tasks.values()} == {"First", "Second", "Doing"}
+
+
+def test_saved_filter_key_does_not_interrupt_search_typing(board_setup):
+    board, _, _ = board_setup
+    config.save_task_board_filter_presets({"First only": "First"})
+    board._reload_filter_presets()
+    board.filter_edit.setFocus()
+    QTest.keyClicks(board.filter_edit, "filter")
+    assert board.filter_edit.text() == "filter"
+    assert not getattr(board, "_saved_filter_popup", None)
+    board.save_filter_button.setFocus()
+    QTest.keyClick(board.save_filter_button, Qt.Key_F)
+    assert board._saved_filter_popup.isVisible()
+    board._saved_filter_popup.close()
+
+
+@pytest.mark.parametrize("modifier", [Qt.ControlModifier, Qt.MetaModifier])
+@pytest.mark.parametrize("key,lane", [(Qt.Key_Left, 0), (Qt.Key_H, 0), (Qt.Key_Right, 2), (Qt.Key_L, 2)])
+def test_bulk_move_keys_preserve_order_selection_and_single_undo(board_setup, modifier, key, lane):
+    board, page, original = board_setup
+    source = board.lists[1]
+    source.setCurrentRow(0)
+    source.setFocus()
+    QTest.keyClick(source, Qt.Key_Down, Qt.ShiftModifier)
+    QTest.keyClick(source, key, modifier | Qt.ShiftModifier)
+    target = board.lists[lane]
+    assert [item.data(Qt.UserRole)["text"] for item in sorted(target.selectedItems(), key=target.row)] == ["First", "Second"]
+    assert card_texts(target)[-2:] == ["First", "Second"]
+    assert card_texts(source) == ["Third", "Fourth"]
+    assert target.hasFocus()
+    board.undo_move()
+    assert page.read_text() == original
+    assert card_texts(board.lists[1]) == ["First", "Second", "Third", "Fourth"]
+
+
+def test_repeated_bulk_key_moves_keep_selection_and_stop_at_board_edge(board_setup):
+    board, page, original = board_setup
+    source = board.lists[1]
+    source.setCurrentRow(0)
+    source.setFocus()
+    QTest.keyClick(source, Qt.Key_Down, Qt.ShiftModifier)
+    chord = Qt.ControlModifier | Qt.ShiftModifier
+    QTest.keyClick(source, Qt.Key_Right, chord)
+    QTest.keyClick(board.lists[2], Qt.Key_L, chord)
+    done = board.lists[-1]
+    assert {item.data(Qt.UserRole)["text"] for item in done.selectedItems()} == {"First", "Second"}
+    assert "- [x] First" in page.read_text()
+    assert "- [x] Second" in page.read_text()
+    last_receipt = board._undo_receipt
+    QTest.keyClick(done, Qt.Key_Right, chord)
+    assert board._undo_receipt is last_receipt
+    assert len(done.selectedItems()) == 2
+    board.undo_move()
+    assert {item.data(Qt.UserRole)["text"] for item in board.lists[2].selectedItems()} == {"First", "Second"}
