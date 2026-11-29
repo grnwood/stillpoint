@@ -82,6 +82,11 @@ class ScreenRecordDialog(AudioWindow):
         self._bar_settings = QSettings("StillPoint", "StillPoint")
         self._show_recording_bar = self._bar_settings.value("screenRecording/showBar", True, type=bool)
         self._wayland = QGuiApplication.platformName().lower().startswith("wayland")
+        self._x11 = sys.platform.startswith("linux") and QGuiApplication.platformName().lower() == "xcb"
+        if self._x11:
+            # Changing native window flags after QVideoWidget has rendered can
+            # crash Mesa's GLX renderer. Set the hint before the first preview.
+            self.setWindowFlag(Qt.WindowStaysOnTopHint)
         self._format = recording_format()
         self._format_attempts = set()
         self._retry_format = None
@@ -463,6 +468,9 @@ class ScreenRecordDialog(AudioWindow):
             self._recorded_ms = 0
             self._recording_clock.invalidate()
             self._state = "starting"
+            # The floating bar hides the preview widget. Stop rendering into it
+            # before the recorder starts and the window layout changes.
+            self.session.setVideoOutput(None)
             self._compact(True)
             self.status.setText("Starting recording…")
             self._update_controls()
@@ -484,8 +492,9 @@ class ScreenRecordDialog(AudioWindow):
             self._hotkeys.close()
         self._placing_bar = True
         self._is_compact = compact
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, compact)
-        self.setWindowFlag(Qt.FramelessWindowHint, compact)
+        if not self._x11:
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, compact)
+            self.setWindowFlag(Qt.FramelessWindowHint, compact)
         for widget in (self.heading, self.destination, self.settings, self.video,
                        self.filename, self.actions, self.status, self.timer_label):
             widget.setVisible(not compact)

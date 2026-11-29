@@ -270,6 +270,19 @@ def test_compact_bar_is_icon_only_at_bottom_center_and_restores_window(qtbot):
     dialog.reject()
 
 
+def test_x11_recording_bar_keeps_native_window_flags(qtbot):
+    dialog = ScreenRecordDialog(None, "Demo", lambda *args: None)
+    qtbot.addWidget(dialog)
+    dialog._x11 = True
+    original_flags = dialog.windowFlags()
+    dialog.show()
+    dialog._compact(True)
+    assert dialog.windowFlags() == original_flags
+    dialog._compact(False)
+    assert dialog.windowFlags() == original_flags
+    dialog.reject()
+
+
 def test_dragged_recording_bar_position_is_reused(qtbot):
     dialog = ScreenRecordDialog(None, "Demo", lambda *args: None)
     qtbot.addWidget(dialog)
