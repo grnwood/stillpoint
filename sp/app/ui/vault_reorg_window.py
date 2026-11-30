@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .keyboard_shortcuts import shortcut_hint
 from .vault_reorg_plan import StagingPlanHistory
 from .vault_tree_reorg import VaultTreeCanvas, is_protected_tree_path, page_location
 
@@ -264,7 +265,7 @@ class VaultReorgWindow(QDialog):
         root.addWidget(self.mode_tabs, 1)
 
         bottom = QHBoxLayout()
-        self.keyboard_hint_label = QLabel("Ctrl+← / Ctrl+→ switch panes")
+        self.keyboard_hint_label = QLabel(shortcut_hint("Ctrl+← / Ctrl+→ switch panes"))
         self.keyboard_hint_label.setToolTip(
             "Move keyboard focus between Candidates, Destination hierarchy, and Staged changes"
         )

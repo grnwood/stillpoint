@@ -20,11 +20,11 @@ def build_task_context_menu(parent, targets, dispatch, *, undo_available=False, 
     for label, command in (
         ("Edit Task… (E)", "edit"), ("Set Due Date… (D)", "due"),
         ("Set Start Date… (S)", "start"), ("Edit Tags… (T)", "tags"),
-        ("Move… (M)", "move"), ("Remove Task Indicators (R)", "remove_indicators"),
+        ("Remove Task Indicators (R)", "remove_indicators"),
         ("Delete Task…", "delete"),
     ):
         add(label, command)
     if undo_available:
         menu.addSeparator()
-        add("Undo Last Change (Ctrl+Z)", "undo")
+        add(shortcut_hint("Undo Last Change (Ctrl+Z)"), "undo")
     return menu

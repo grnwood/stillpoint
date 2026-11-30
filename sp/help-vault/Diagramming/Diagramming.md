@@ -16,6 +16,8 @@ If AI is enabled, you can iterate on diagrams quickly by asking AI to draft or r
 - Double-click to open in the dedicated diagram editors.
 - Keep diagrams next to the page where they are explained.
 
+Before saving, both editors check whether the source file changed since this window last loaded or saved it. A changed or deleted file opens a comparison warning instead of silently overwriting it. Choose the latest saved file, explicitly save your version, merge the changes, or cancel to keep both versions untouched. This also applies to **Save and Close**; cancelling the comparison leaves the editor open with its unsaved work and recovery copy.
+
 ## Supported PlantUML Diagram Types
 - Sequence Diagram
 - Use Case Diagram

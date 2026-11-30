@@ -16,7 +16,7 @@ import uuid
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Qt, QEvent, QEventLoop
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-KINDS = ("mindmap", "focus", "audience")
+KINDS = ("mindmap", "focus", "audience", "quick_capture")
 
 
 def companion_command(kind: str, endpoint: str) -> list[str]:
@@ -528,7 +528,11 @@ def main(argv=None):
     app = QApplication(sys.argv[:1])
     socket = QLocalSocket(app)
     channel = Channel(socket, app)
-    host = CompanionHost(app, channel)
+    if args.companion == "quick_capture":
+        from sp.app.quick_capture_companion import QuickCaptureHost
+        host = QuickCaptureHost(app, channel)
+    else:
+        host = CompanionHost(app, channel)
     socket.connectToServer(args.endpoint)
     if not socket.waitForConnected(10000):
         return 1

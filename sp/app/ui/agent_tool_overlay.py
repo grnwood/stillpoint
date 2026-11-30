@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .keyboard_shortcuts import shortcut_hint
 from sp.app import config
 from .agent_tool_loop import AgentLoopConfig, AgentToolLoopWorker, DEFAULT_AGENT_SYSTEM_PROMPT
 
@@ -29,7 +30,7 @@ class AgentToolInput(QTextEdit):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setPlaceholderText("Ask the agent…  (Ctrl+Enter to run)")
+        self.setPlaceholderText(shortcut_hint("Ask the agent…  (Ctrl+Enter to run)"))
         self.setAcceptRichText(False)
         self.setTabChangesFocus(False)
 

@@ -23,6 +23,31 @@ TABLE_MARKDOWN = """# Report
 """
 
 
+@pytest.mark.parametrize("blank_lines", [1, 2, 3])
+@pytest.mark.parametrize("marker", ["---", "***", "___"])
+def test_reading_rule_keeps_source_blank_lines_and_heading_anchor(qtbot, blank_lines, marker):
+    view = MarkdownReadingView()
+    qtbot.addWidget(view)
+    view._editor_line_spacing = 20
+    prefix = "- Customer communications.\n- Last item."
+    source = prefix + "\n" * (blank_lines + 1) + marker + "\n\n## Contract\n"
+    view.set_markdown(source)
+    rule_line = 3 + blank_lines
+    rule_position = view._source_line_positions[rule_line]
+    cursor = QTextCursor(view.browser.document())
+    cursor.setPosition(rule_position)
+    table = cursor.currentTable()
+    assert table is not None
+    assert table.format().topMargin() == blank_lines * 20 + 6
+    assert table.format().bottomMargin() == 6
+    heading_position = view._source_line_positions[rule_line + 2]
+    cursor.setPosition(heading_position)
+    assert cursor.currentTable() is None
+    assert cursor.blockFormat().headingLevel() == 2
+    assert cursor.blockFormat().topMargin() == 20
+    assert heading_position > table.lastPosition()
+
+
 @pytest.mark.parametrize("gap", ["\n\n", "\n"])
 def test_main_reading_copy_controls_for_table_and_code(main_window, gap):
     from PySide6.QtWidgets import QApplication

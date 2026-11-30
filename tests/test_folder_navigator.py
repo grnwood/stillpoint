@@ -2905,6 +2905,22 @@ def test_text_editor_status_rail_tracks_cursor_selection_and_file_format(
     window.close()
 
 
+def test_markdown_editor_status_rail_shows_heading_at_cursor(tmp_path, monkeypatch, app):
+    from sp.app.folder_navigator.window import Window
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    source = tmp_path / "page.md"
+    source.write_text("## Title\n\nOrdinary text\n")
+    window = Window(tmp_path)
+    window.open_file(source)
+    tab = window.active_tab()
+    assert "(Heading 2 - ##)" in tab.cursor_status.text()
+    cursor = tab.editor.document().find("Ordinary")
+    tab.editor.setTextCursor(cursor)
+    assert "Heading" not in tab.cursor_status.text()
+    tab.editor.document().setModified(False)
+    window.close()
+
+
 def test_search_result_click_reveals_line_in_existing_tab(tmp_path, monkeypatch, app):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QListWidgetItem
@@ -4896,16 +4912,20 @@ def test_vi_escape_returns_editor_focus_to_selected_file(
     QTest.keyClick(editor, Qt.Key_G)
     assert editor.textCursor().position() == 0
 
-    # Escape leaves insert mode first; the next Escape returns to file navigation.
+    cursor = editor.textCursor()
+    cursor.setPosition(5)
+    editor.setTextCursor(cursor)
     QTest.keyClick(editor, Qt.Key_I)
+    QTest.keyClicks(editor, "new ")
+    position = editor.textCursor().position()
     QTest.keyClick(editor, Qt.Key_Escape)
     app.processEvents()
     assert editor.hasFocus()
-    if suffix == ".md":
-        # Markdown normally consumes Escape to transform/clear a selection.
-        # Folder Navigator should still treat an already-normal editor as a
-        # one-Escape pane handoff.
-        editor.selectAll()
+    assert editor.textCursor().position() == position
+    QTest.keyClick(editor, Qt.Key_Escape)
+    app.processEvents()
+    assert editor.hasFocus()
+    assert editor.textCursor().positionInBlock() == 0
     QTest.keyClick(editor, Qt.Key_Escape)
     app.processEvents()
 

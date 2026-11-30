@@ -3,13 +3,61 @@ from __future__ import annotations
 from datetime import date
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QLabel, QPlainTextEdit
+from PySide6.QtWidgets import QDialog, QLabel, QPlainTextEdit, QTextEdit
 
+from sp.app import config
 from sp.app.ui import task_quick_editor
 from sp.app.ui.keyboard_shortcuts import vi_navigation_sequences
 from sp.app.ui.task_quick_editor import TaskQuickEditor, parse_date_shortcut
+
+
+@pytest.mark.parametrize("system,expected", [("Darwin", "Cmd-Enter saves"), ("Windows", "Ctrl-Enter saves"), ("Linux", "Ctrl-Enter saves")])
+def test_task_editor_save_hint_names_the_platform_modifier(qtbot, monkeypatch, system, expected):
+    from sp.app.ui import keyboard_shortcuts
+    monkeypatch.setattr(keyboard_shortcuts.platform, "system", lambda: system)
+    editor = TaskQuickEditor({"text": "Task"})
+    qtbot.addWidget(editor)
+    assert editor.findChild(QLabel, "taskInspectorHint").text() == expected
+
+
+@pytest.mark.parametrize("screen_left", [0, -1920])
+@pytest.mark.parametrize("near_right", [False, True])
+def test_task_popup_stays_beside_row_on_source_monitor(qtbot, monkeypatch, screen_left, near_right):
+    bounds = QRect(screen_left, 0, 1920, 1080)
+    row = QRect(screen_left + (1500 if near_right else 40), 200, 410, 25)
+    anchors = []
+    def available(*, anchor, parent):
+        anchors.append(anchor)
+        return bounds
+    monkeypatch.setattr(task_quick_editor, "popup_available_geometry", available)
+    # A row's right edge can fall on the adjacent display. Use its actual
+    # visible area to pick the monitor, and flip to the row's left if needed.
+    editor = TaskQuickEditor({"text": "Task"}, anchor_rect=row,
+                             anchor_pos=QPoint(bounds.right() + 1, 200))
+    qtbot.addWidget(editor)
+    assert anchors == [row.center()]
+    assert bounds.contains(editor.geometry())
+    if near_right:
+        assert editor.x() + editor.width() < row.left()
+    else:
+        assert editor.x() >= row.right() + 11
+
+
+@pytest.mark.parametrize("anchor_kind", ["row", "point", "none"])
+@pytest.mark.parametrize("height", [720, 1080])
+def test_task_editor_opens_raised_with_room_below(qtbot, monkeypatch, anchor_kind, height):
+    bounds = QRect(-1920, 100, 1920, height)
+    monkeypatch.setattr(task_quick_editor, "popup_available_geometry", lambda **kwargs: bounds)
+    point = QPoint(bounds.right() - 10, bounds.bottom() - 15)
+    kwargs = {"anchor_rect": QRect(point.x() - 300, point.y(), 300, 20)} if anchor_kind == "row" else {"anchor_pos": point} if anchor_kind == "point" else {}
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tA note", "path": "/Page/Page.md", "line": 5}, **kwargs)
+    qtbot.addWidget(editor)
+    assert bounds.contains(editor.geometry())
+    assert editor.y() >= bounds.top() + 24
+    assert editor.geometry().bottom() < bounds.bottom() - 48
+    assert editor.geometry().center().y() < bounds.center().y()
 
 
 @pytest.mark.parametrize(
@@ -31,6 +79,132 @@ def test_parse_date_shortcuts(value: str, expected: str) -> None:
 def test_parse_date_shortcut_rejects_unknown_value() -> None:
     with pytest.raises(ValueError, match="Unrecognized date"):
         parse_date_shortcut("after the conference", today=date(2026, 8, 15))
+
+
+@pytest.mark.parametrize("vi_mode", [False, True])
+def test_command_shift_j_k_cycle_fields_in_visual_order(qtbot, qapp, vi_mode):
+    editor = TaskQuickEditor({"text": "alpha beta"}, vi_mode=vi_mode)
+    qtbot.addWidget(editor)
+    editor.text_edit.setFocus()
+    fields = [editor.text_edit, editor.status, editor.priority, editor.start,
+              editor.due, editor.tags]
+    for field in fields[1:] + fields[:1]:
+        QTest.keyClick(editor.focusWidget(), Qt.Key_J, Qt.ControlModifier | Qt.ShiftModifier)
+        qapp.processEvents()
+        assert editor.focusWidget() is field
+    for field in list(reversed(fields[1:])) + fields[:1]:
+        QTest.keyClick(editor.focusWidget(), Qt.Key_K, Qt.ControlModifier | Qt.ShiftModifier)
+        qapp.processEvents()
+        assert editor.focusWidget() is field
+    assert editor.text_edit.toPlainText() == "alpha beta"
+
+
+@pytest.mark.parametrize("field_name", ["start", "due"])
+def test_enter_in_date_field_opens_picker_without_saving(qtbot, monkeypatch, field_name):
+    editor = TaskQuickEditor({"text": "Task"})
+    qtbot.addWidget(editor)
+    calls = []
+    monkeypatch.setattr(editor, "_pick_date", lambda target, anchor: calls.append((target, anchor)))
+    field = getattr(editor, field_name)
+    field.setFocus()
+    QTest.keyClick(field, Qt.Key_Return)
+    assert calls == [(field, getattr(editor, field_name + "_picker").button)]
+    assert editor.isVisible()
+
+
+def test_vi_escape_keeps_inserted_text_and_indicator_inside_box(qtbot, qapp):
+    editor = TaskQuickEditor({"text": "Task"}, vi_mode=True)
+    qtbot.addWidget(editor)
+    editor.text_edit.setFocus()
+    QTest.keyClick(editor.text_edit, Qt.Key_I)
+    QTest.keyClicks(editor.text_edit, "New ")
+    changed = editor.text_edit.toPlainText()
+    position = editor.text_edit.textCursor().position()
+    QTest.keyClick(editor.text_edit, Qt.Key_Escape)
+    assert editor.text_edit.textCursor().position() == position
+    assert editor.text_edit.toPlainText() == changed
+    assert not editor.text_edit._vi_insert_mode
+    assert editor.task_mode_hint.parent() is editor.text_edit
+    assert editor.task_mode_hint.text() == "NAV"
+    assert editor.text_edit.rect().contains(editor.task_mode_hint.geometry())
+    QTest.keyClick(editor.text_edit, Qt.Key_Escape)
+    assert editor.text_edit.textCursor().positionInBlock() == 0
+    assert editor.isVisible()
+
+
+@pytest.mark.parametrize("keys", [(Qt.Key_D, Qt.Key_D), (Qt.Key_Delete,), (Qt.Key_Backspace,)])
+@pytest.mark.parametrize("line", [1, 2])
+def test_vi_delete_removes_current_note_line_and_can_undo(qtbot, keys, line):
+    notes = "\tA long note " + "wrapped text " * 60 + "\n\tLast note"
+    editor = TaskQuickEditor({"text": "Task", "notes": notes}, vi_mode=True)
+    qtbot.addWidget(editor)
+    editor.text_edit.setFocus()
+    cursor = editor.text_edit.textCursor()
+    cursor.setPosition(editor.text_edit.document().findBlockByNumber(line).position() + 2)
+    editor.text_edit.setTextCursor(cursor)
+    for key in keys:
+        QTest.keyClick(editor.text_edit, key)
+    expected_notes = "\tLast note" if line == 1 else notes.split("\n")[0]
+    assert editor.values()["text"] == "Task"
+    assert editor.values()["notes"] == expected_notes
+    QTest.keyClick(editor.text_edit, Qt.Key_U)
+    assert editor.values()["notes"] == notes
+
+
+def test_deleting_task_title_keeps_notes_and_requires_title_to_save(qtbot):
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tNote"}, vi_mode=True)
+    qtbot.addWidget(editor)
+    QTest.keyClicks(editor.text_edit, "dd")
+    assert editor.values()["text"] == ""
+    assert editor.values()["notes"] == "\tNote"
+    QTest.keyClick(editor.text_edit, Qt.Key_Return, Qt.ControlModifier)
+    assert editor.isVisible()
+    assert editor.task_text_error.isVisible()
+
+
+def test_task_editor_keeps_markdown_links_when_deleting_and_undoing_notes(qtbot):
+    notes = "\tSee [Example](https://example.com)\n\tKeep this"
+    editor = TaskQuickEditor({"text": "Task", "notes": notes}, vi_mode=True)
+    qtbot.addWidget(editor)
+    assert editor.values()["notes"] == notes
+    cursor = editor.text_edit.textCursor()
+    cursor.setPosition(editor.text_edit.document().findBlockByNumber(1).position())
+    editor.text_edit.setTextCursor(cursor)
+    QTest.keyClicks(editor.text_edit, "dd")
+    assert editor.values()["notes"] == "\tKeep this"
+    QTest.keyClick(editor.text_edit, Qt.Key_U)
+    assert editor.values()["notes"] == notes
+
+
+def test_task_editor_vi_search_opens_find_and_replaces_within_task(qtbot):
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tOld note"}, vi_mode=True)
+    qtbot.addWidget(editor)
+    QTest.keyClick(editor.text_edit, Qt.Key_Slash)
+    assert editor.find_bar.isVisible()
+    assert editor.text_edit.search_find_next("Old")
+    assert editor.text_edit.search_replace_current("New")
+    assert editor.values()["notes"] == "\tNew note"
+
+
+@pytest.mark.parametrize("field_name,next_name", [("status", "priority"), ("tags", "text_edit")])
+def test_field_cycle_leaves_open_dropdown(qtbot, qapp, field_name, next_name):
+    editor = TaskQuickEditor({"text": "Task"}, known_tags=["work"],
+                             page_search=lambda query: [":Projects:Work"])
+    qtbot.addWidget(editor)
+    field = getattr(editor, field_name)
+    field.setFocus()
+    if field_name == "status":
+        field.showPopup()
+        target = field.view()
+    else:
+        QTest.keyClicks(field, "work")
+        QTest.qWait(75)
+        target = getattr(editor, "_tag_completer" if field_name == "tags" else "_destination_completer").popup()
+    assert target.isVisible()
+    QTest.keyClick(target, Qt.Key_J, Qt.ControlModifier | Qt.ShiftModifier)
+    qapp.processEvents()
+    assert editor.focusWidget() is getattr(editor, next_name)
+    assert not target.isVisible()
 
 
 def test_task_editor_round_trips_fields(qtbot) -> None:
@@ -56,23 +230,85 @@ def test_task_editor_round_trips_fields(qtbot) -> None:
     assert values["tags"] == ["phone"]
 
 
+@pytest.mark.parametrize("modifier", [Qt.ControlModifier, Qt.MetaModifier])
+def test_task_comments_allow_newline_tab_and_date_popup(qtbot, monkeypatch, modifier):
+    from PySide6.QtGui import QTextCursor
+    class Calendar:
+        def __init__(self, *args, **kwargs): pass
+        def exec(self): return QDialog.Accepted
+        def selected_date_text(self): return "2026-11-30"
+    monkeypatch.setattr(task_quick_editor, "DateInsertDialog", Calendar)
+    editor = TaskQuickEditor({"text": "Call Sarah", "notes": "\tExisting note"})
+    qtbot.addWidget(editor)
+    editor.text_edit.setFocus()
+    cursor = editor.text_edit.textCursor()
+    cursor.movePosition(QTextCursor.End)
+    editor.text_edit.setTextCursor(cursor)
+    QTest.keyClick(editor.text_edit, Qt.Key_Return)
+    assert editor.isVisible()
+    assert editor.text_edit.toPlainText().endswith("\n\t")
+    QTest.keyClick(editor.text_edit, Qt.Key_Tab)
+    QTest.keyClick(editor.text_edit, Qt.Key_D, modifier)
+    QTest.keyClicks(editor.text_edit, " Called, waiting for reply")
+    values = editor.values()
+    assert values["text"] == "Call Sarah"
+    assert values["notes"] == "\tExisting note\n\t\t2026-11-30 Called, waiting for reply"
+    assert values["expected_notes"] == "\tExisting note"
+    assert editor.text_edit.hasFocus()
+
+
+def test_vi_o_opens_indented_note_and_enters_insert_mode(qtbot):
+    editor = TaskQuickEditor({"text": "Call Sarah"}, vi_mode=True)
+    qtbot.addWidget(editor)
+    editor.text_edit.setFocus()
+    QTest.keyClick(editor.text_edit, Qt.Key_O)
+    assert editor.text_edit._vi_insert_mode
+    assert editor.task_mode_hint.text() == "INSERT"
+    assert editor.text_edit.toPlainText() == "Call Sarah\n\t"
+    QTest.keyClicks(editor.text_edit, "A note")
+    QTest.keyClick(editor.text_edit, Qt.Key_Escape)
+    QTest.keyClick(editor.text_edit, Qt.Key_O)
+    assert editor.text_edit.toPlainText() == "Call Sarah\n\tA note\n\t"
+    QTest.keyClicks(editor.text_edit, "Another note")
+    assert editor.values()["notes"] == "\tA note\n\tAnother note"
+
+
+def test_vi_uppercase_o_opens_line_above_note_and_preserves_title(qtbot):
+    from PySide6.QtGui import QTextCursor
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tOriginal note"}, vi_mode=True)
+    qtbot.addWidget(editor)
+    editor.text_edit.setFocus()
+    cursor = editor.text_edit.textCursor()
+    cursor.movePosition(QTextCursor.End)
+    editor.text_edit.setTextCursor(cursor)
+    QTest.keyClick(editor.text_edit, Qt.Key_O, Qt.ShiftModifier)
+    QTest.keyClicks(editor.text_edit, "New note")
+    assert editor.text_edit.toPlainText() == "Task\n\tNew note\n\tOriginal note"
+    assert editor.task_mode_hint.text() == "INSERT"
+
+
 def test_task_editor_uses_colon_source_and_wrapping_task_field(qtbot) -> None:
     editor = TaskQuickEditor(
         {
             "text": "A very long task that needs to wrap instead of disappearing off the edge",
             "path": "/Projects/Launch/Launch.md",
+            "line": 42,
         }
     )
     qtbot.addWidget(editor)
 
     source = editor.findChild(QLabel, "taskSourcePath")
     assert source is not None
-    assert source.text() == ":Projects:Launch"
-    assert isinstance(editor.text_edit, QPlainTextEdit)
-    assert editor.text_edit.lineWrapMode() == QPlainTextEdit.WidgetWidth
+    assert source.text() == ":Projects:Launch · line 42"
+    assert not source.wordWrap()
+    assert source.focusPolicy() == Qt.NoFocus
+    assert editor.findChild(QLabel, "taskSourceLine") is None
+    assert isinstance(editor.text_edit, QTextEdit)
+    assert editor.text_edit.lineWrapMode() == QTextEdit.WidgetWidth
 
     editor.text_edit.setPlainText("first visual line\nsecond visual line")
-    assert editor.values()["text"] == "first visual line second visual line"
+    assert editor.values()["text"] == "first visual line"
+    assert editor.values()["notes"] == "second visual line"
 
 
 def test_arrow_and_vi_keys_cycle_editor_inputs(qtbot, qapp) -> None:
@@ -82,6 +318,8 @@ def test_arrow_and_vi_keys_cycle_editor_inputs(qtbot, qapp) -> None:
     editor.text_edit.setFocus()
     QTest.keyClick(editor.text_edit, Qt.Key_Down)
     qapp.processEvents()
+    assert editor.text_edit.hasFocus()
+    QTest.keyClick(editor.text_edit, Qt.Key_J, Qt.ControlModifier | Qt.ShiftModifier)
     assert editor.status.hasFocus()
 
     QTest.keyClick(editor.status, Qt.Key_J)
@@ -93,14 +331,17 @@ def test_arrow_and_vi_keys_cycle_editor_inputs(qtbot, qapp) -> None:
     assert editor.status.hasFocus()
 
 
-def test_editor_can_open_with_move_destination_focused(qtbot) -> None:
+def test_task_editor_has_no_move_destination(qtbot) -> None:
     editor = TaskQuickEditor(
         {"text": "Call Sarah"},
         focus_field="destination",
     )
     qtbot.addWidget(editor)
 
-    assert editor.destination.hasFocus()
+    assert editor.destination.isHidden()
+    assert editor.destination not in editor._focus_inputs
+    assert editor.text_edit.hasFocus()
+    assert editor.values()["destination"] is None
 
 
 def test_tag_and_destination_completions(qtbot) -> None:
@@ -134,6 +375,7 @@ def test_tag_and_destination_completions(qtbot) -> None:
 def test_completers_are_attached_and_populated_during_typing(qtbot, qapp) -> None:
     editor = TaskQuickEditor(
         {"text": "Call Sarah"},
+        triage=True,
         known_tags=["phone", "work"],
         page_search=lambda _query: [":Projects:Launch"],
     )
@@ -175,9 +417,41 @@ def test_focused_inputs_use_vault_accent(qtbot) -> None:
     assert "border: 2px solid #12ab34" in style
 
 
+@pytest.mark.parametrize("light", [False, True])
+@pytest.mark.parametrize("accent_source", ["theme", "vault", "explicit"])
+def test_task_editor_uses_effective_theme_palette_and_accent(qtbot, qapp, monkeypatch, light, accent_source):
+    from PySide6.QtGui import QColor, QPalette
+    from PySide6.QtWidgets import QWidget
+    from sp.app.ui import theme
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    palette = parent.palette()
+    background, surface, text = ("#f4f0e8", "#ffffff", "#242126") if light else ("#242129", "#16151b", "#eee9f1")
+    for role, color in ((QPalette.Window, background), (QPalette.Base, surface), (QPalette.Text, text)):
+        palette.setColor(role, QColor(color))
+    parent.setPalette(palette)
+    original = theme.theme_value
+    monkeypatch.setattr(theme, "theme_value", lambda key, default=None:
+        "#385a9c" if key == "ui.chrome.accent" else original(key, default))
+    monkeypatch.setattr(config, "load_vault_accent_color", lambda: "#b04d78" if accent_source == "vault" else None)
+    explicit = "#237c52" if accent_source == "explicit" else None
+    expected = explicit or ("#b04d78" if accent_source == "vault" else "#385a9c")
+    editor = TaskQuickEditor({"text": "Task"}, parent, vault_accent_color=explicit)
+    qtbot.addWidget(editor)
+    qapp.processEvents()
+    assert editor.palette().color(QPalette.Window).name() == background
+    assert editor.text_edit.palette().color(QPalette.Base).name() == surface
+    assert editor.text_edit.palette().color(QPalette.Text).name() == text
+    keys = editor.findChildren(QLabel, "taskInspectorKey")
+    assert keys
+    assert all(key.palette().color(QPalette.WindowText).name() == expected for key in keys)
+    assert editor.palette().color(QPalette.Highlight).name() == expected
+
+
 def test_vi_shortcuts_navigate_destination_dropdown(qtbot, qapp) -> None:
     editor = TaskQuickEditor(
         {"text": "Call Sarah"},
+        triage=True,
         vi_mode=True,
         page_search=lambda _query: [
             ":Projects:Launch",
@@ -226,6 +500,7 @@ def test_vi_shortcuts_cycle_fields_when_destination_dropdown_is_inactive(qtbot) 
 def test_escape_resets_destination_then_vi_shortcuts_cycle_fields(qtbot, qapp) -> None:
     editor = TaskQuickEditor(
         {"text": "Call Sarah"},
+        triage=True,
         vi_mode=True,
         page_search=lambda _query: [":Projects:Launch"],
     )
@@ -245,10 +520,12 @@ def test_escape_resets_destination_then_vi_shortcuts_cycle_fields(qtbot, qapp) -
     shortcuts = {shortcut.key().toString(): shortcut for shortcut in editor._shortcuts}
     _, backward_sequence = vi_navigation_sequences()
     shortcuts[backward_sequence].activated.emit()
+    qapp.processEvents()
     assert editor.tags.hasFocus()
 
 
-def test_task_text_uses_vi_navigation_and_requires_insert_mode(qtbot, qapp) -> None:
+def test_task_text_uses_vi_navigation_and_requires_insert_mode(qtbot, qapp, monkeypatch) -> None:
+    monkeypatch.setattr(config, "load_vi_cursor_style", lambda: "block")
     editor = TaskQuickEditor({"text": "alpha beta"}, vi_mode=True)
     qtbot.addWidget(editor)
     editor.text_edit.setFocus()
@@ -256,7 +533,7 @@ def test_task_text_uses_vi_navigation_and_requires_insert_mode(qtbot, qapp) -> N
     cursor.setPosition(0)
     editor.text_edit.setTextCursor(cursor)
 
-    assert editor.text_edit.isReadOnly()
+    assert not editor.text_edit._vi_insert_mode
     assert editor.task_mode_hint is not None
     assert editor.task_mode_hint.text().startswith("NAV")
     qapp.processEvents()
@@ -270,11 +547,11 @@ def test_task_text_uses_vi_navigation_and_requires_insert_mode(qtbot, qapp) -> N
     QTest.keyClick(editor.text_edit, Qt.Key_W)
     assert editor.text_edit.textCursor().position() > 1
     original = editor.text_edit.toPlainText()
-    QTest.keyClicks(editor.text_edit, "z")
+    QTest.keyClicks(editor.text_edit, "zz")
     assert editor.text_edit.toPlainText() == original
 
     QTest.keyClick(editor.text_edit, Qt.Key_I)
-    assert not editor.text_edit.isReadOnly()
+    assert editor.text_edit._vi_insert_mode
     assert editor.task_mode_hint.text().startswith("INSERT")
     assert editor.text_edit.extraSelections() == []
     QTest.keyClicks(editor.text_edit, "z")
@@ -282,7 +559,7 @@ def test_task_text_uses_vi_navigation_and_requires_insert_mode(qtbot, qapp) -> N
 
     QTest.keyClick(editor.text_edit, Qt.Key_Escape)
     qapp.processEvents()
-    assert editor.text_edit.isReadOnly()
+    assert not editor.text_edit._vi_insert_mode
     assert editor.task_mode_hint.text().startswith("NAV")
     assert len(editor.text_edit.extraSelections()) == 1
     assert editor.result() == 0
@@ -300,7 +577,7 @@ def test_task_text_vi_q_and_semicolon_move_to_line_edges(qtbot) -> None:
     assert editor.text_edit.textCursor().position() == 0
 
     QTest.keyClick(editor.text_edit, Qt.Key_Semicolon)
-    assert editor.text_edit.textCursor().position() == len("alpha beta") - 1
+    assert editor.text_edit.textCursor().position() == len("alpha beta")
 
 
 def test_tag_dropdown_vi_navigation_escape_reset_and_focus_handoff(qtbot, qapp) -> None:
@@ -328,6 +605,7 @@ def test_tag_dropdown_vi_navigation_escape_reset_and_focus_handoff(qtbot, qapp) 
     assert not popup.isVisible()
 
     shortcuts[backward_sequence].activated.emit()
+    qapp.processEvents()
     assert editor.due.hasFocus()
 
 

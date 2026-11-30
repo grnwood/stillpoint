@@ -48,6 +48,7 @@ def test_vi_escape_exits_insert_without_revealing_vault(main_window):
     QApplication.processEvents()
 
     assert not main_window.editor._vi_insert_mode
+    assert main_window.editor.textCursor().position() == 1
     assert main_window.editor.hasFocus()
     assert not main_window._is_left_panel_expanded()
 
@@ -57,6 +58,7 @@ def test_vi_escape_exits_insert_without_revealing_vault(main_window):
     assert not main_window._is_left_panel_expanded()
     assert main_window.left_tab_widget.currentWidget() is main_window.search_tab
     assert main_window.editor.hasFocus()
+    assert main_window.editor.textCursor().positionInBlock() == 0
 
 
 def test_copy_link_status_survives_editor_hover_refresh(main_window):
@@ -78,6 +80,7 @@ def test_status_bar_surfaces_save_state_and_word_count(main_window):
     main_window._open_file("/PageA/PageA.md")
 
     assert main_window._save_status_label.text() == "Saved"
+
     main_window.editor.setPlainText("one two\nthree can't")
     main_window._update_main_word_count()
     assert main_window._cursor_status_label.text().startswith("4 words · Ln ")
@@ -89,6 +92,17 @@ def test_status_bar_surfaces_save_state_and_word_count(main_window):
     main_window._dirty_flag = False
     main_window._update_dirty_indicator()
     assert main_window._save_status_label.text() == "Saved"
+
+
+def test_editor_footer_shows_heading_level_at_cursor(main_window):
+    main_window._open_file("/PageA/PageA.md")
+    main_window.editor.set_markdown("## Title\n\nBody text\n")
+    main_window._update_main_word_count()
+    assert "(Heading 2 - ##)" in main_window._cursor_status_label.text()
+    cursor = main_window.editor.document().find("Body")
+    main_window.editor.setTextCursor(cursor)
+    main_window._update_main_cursor_status()
+    assert "Heading" not in main_window._cursor_status_label.text()
 
 
 def test_unedited_loaded_page_uses_editor_round_trip_as_clean_baseline(

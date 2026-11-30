@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
-from PySide6.QtCore import QEvent, Qt, Signal, QSize, QTimer, QByteArray, QUrl, QDate, QPoint, QSignalBlocker
+from PySide6.QtCore import QEvent, Qt, Signal, QSize, QTimer, QByteArray, QUrl, QDate, QPoint, QRect, QSignalBlocker
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPixmap, QDesktopServices, QPalette, QShortcut
 from PySide6.QtGui import QCursor
 from PySide6.QtSvg import QSvgRenderer
@@ -46,11 +46,12 @@ from PySide6.QtWidgets import (
 
 from markdown import markdown as render_markdown
 from sp.app import config
+from .task_hover_preview import TaskHoverPreview, read_task_notes
 from sp.app.external_launch import open_path_in_system
 from sp.app import indexer
 from sp.logging_flags import log_enabled
 from .theme import apply_menu_theme, theme_color, theme_value
-from .keyboard_shortcuts import is_vi_navigation_chord, vi_navigation_sequences
+from .keyboard_shortcuts import is_vi_navigation_chord, vi_navigation_sequences, shortcut_hint
 from .canvas_navigation import install_primary_wheel_zoom
 from sp.server.adapters.files import LEGACY_SUFFIX, PAGE_SUFFIX, PAGE_SUFFIXES
 from .ai_chat_panel import (
@@ -72,7 +73,7 @@ from .task_style import (
 )
 from .task_quick_editor import TaskQuickEditor
 from sp.app.capture_triage import list_triage_items, process_triage_item
-from sp.app.task_mutations import TaskMutationTarget, mutate_task, undo_file_mutation
+from sp.app.task_mutations import TaskMutationTarget, mutate_task, undo_file_mutation, task_editor_notes
 
 TAG_PATTERN = re.compile(r"(?<![\w.+-])@([A-Za-z0-9_]+)")
 TAG_PREFIX_PATTERN = re.compile(r"(?<![\w.+-])@[\w_]*$")
@@ -88,7 +89,7 @@ def _shortcut_table_html(title: str, rows: list[tuple[str, str]]) -> str:
     """Build compact rich text for the task-list shortcut popup."""
     body = "".join(
         "<tr>"
-        f"<td style='padding:4px 14px 4px 0; white-space:nowrap;'><b>{html.escape(key)}</b></td>"
+        f"<td style='padding:4px 14px 4px 0; white-space:nowrap;'><b>{html.escape(shortcut_hint(key))}</b></td>"
         f"<td style='padding:4px 0;'>{html.escape(action)}</td>"
         "</tr>"
         for key, action in rows
@@ -388,6 +389,7 @@ class TaskPanel(QWidget):
         self._update_actionable_tooltip()
 
         self.task_tree = DebugTaskTree()
+        self.task_preview = TaskHoverPreview(self.task_tree, loader_factory=self._task_preview_reader)
         self.task_tree.setItemDelegate(TaskSemanticColorDelegate(self.task_tree))
         self._show_task_start_column = False
         self._show_task_page_column = False
@@ -2614,7 +2616,7 @@ class TaskPanel(QWidget):
                 if len(tasks) > removed_stale:
                     message += f" Updated {len(tasks) - removed_stale} other tasks."
             else:
-                message = f"Updated {len(tasks)} task{'s' if len(tasks) != 1 else ''}. Ctrl+Z to undo."
+                message = shortcut_hint(f"Updated {len(tasks)} task{'s' if len(tasks) != 1 else ''}. Ctrl+Z to undo.")
             self.statusRequested.emit(message, 6000)
             return True
         except Exception as exc:
@@ -2648,6 +2650,10 @@ class TaskPanel(QWidget):
             return
         self.edit_task(task, focus_field=focus_field)
 
+    def _task_preview_reader(self):
+        root, client = self.vault_root, self._http_client
+        return lambda task: read_task_notes(task, root=root, client=client)
+
     def edit_task(
         self,
         task: dict,
@@ -2657,13 +2663,26 @@ class TaskPanel(QWidget):
         anchor_pos: Optional[QPoint] = None,
     ) -> bool:
         """Open the shared task editor for an explicit task record."""
+        try:
+            self.taskDatesWillApply.emit([str(task.get("path") or "")])
+            if self._http_client:
+                response = self._http_client.get("/api/file/raw", params={"path": task["path"]})
+                response.raise_for_status()
+                content = response.content.decode("utf-8")
+            else:
+                from sp.server.adapters import files
+                content = files.read_file(Path(self.vault_root or config.get_active_vault()), task["path"], create_missing=False)
+            notes = task_editor_notes(content, TaskMutationTarget(**self._mutation_target_payload(task)))
+        except Exception as exc:
+            self._show_mutation_error(exc)
+            return False
         dialog = TaskQuickEditor(
-            task,
+            dict(task, notes=notes),
             parent or self,
             focus_field=focus_field,
             known_tags=self._known_tags_for_editor(),
-            page_search=self._search_destination_pages,
             anchor_pos=anchor_pos or self._task_date_anchor(),
+            anchor_rect=self._task_editor_anchor_rect() if parent is None and anchor_pos is None else None,
             vi_mode=self._is_vi_mode(),
             vault_accent_color=self._vault_accent_color,
         )
@@ -2684,7 +2703,8 @@ class TaskPanel(QWidget):
             tags=values["tags"],
             start=values["start"],
             due=values["due"],
-            destination=values["destination"],
+            notes=values["notes"],
+            expected_notes=values["expected_notes"],
         )
 
     def _open_triage_editor(self, initial_outcome: Optional[str] = None) -> None:
@@ -2699,6 +2719,7 @@ class TaskPanel(QWidget):
             known_tags=self._known_tags_for_editor(),
             page_search=self._search_destination_pages,
             anchor_pos=self._task_date_anchor(),
+            anchor_rect=self._task_editor_anchor_rect(),
             vi_mode=self._is_vi_mode(),
             vault_accent_color=self._vault_accent_color,
         )
@@ -2760,7 +2781,7 @@ class TaskPanel(QWidget):
             self._invalidate_api_task_requests()
             self._last_refresh_signature = None
             self.taskDatesApplied.emit(changed_paths)
-            self.statusRequested.emit("Triage item processed. Ctrl+Z to undo.", 5000)
+            self.statusRequested.emit(shortcut_hint("Triage item processed. Ctrl+Z to undo."), 5000)
             self._refresh_tasks()
         except Exception as exc:
             self._restore_list_focus_after_mutation = False
@@ -2925,12 +2946,6 @@ class TaskPanel(QWidget):
         tags = [part.lstrip("@") for part in re.split(r"[\s,]+", value) if part]
         self._apply_task_mutation(tasks, tags=tags)
 
-    def _move_selected_tasks(self) -> None:
-        tasks = self._selected_task_data()
-        if not tasks or self._triage_mode:
-            return
-        self._open_task_editor(focus_field="destination")
-
     def _shift_selected_due(self, days: int) -> None:
         tasks = self._selected_task_data()
         if not tasks or self._triage_mode:
@@ -2966,7 +2981,6 @@ class TaskPanel(QWidget):
                 ("Shift+[ / ]", "Move due date back / forward one week"),
                 ("P", "Cycle priority"),
                 ("T", "Edit tags"),
-                ("M", "Edit move destination"),
                 ("R", "Remove task indicators"),
                 ("Delete", "Delete after confirmation"),
                 ("Ctrl+Z", "Undo last task change"),
@@ -3062,10 +3076,6 @@ class TaskPanel(QWidget):
                         return True
                     if key == Qt.Key_T and mods in (Qt.NoModifier, Qt.ShiftModifier):
                         self._edit_selected_tags()
-                        event.accept()
-                        return True
-                    if key == Qt.Key_M and mods in (Qt.NoModifier, Qt.ShiftModifier):
-                        self._move_selected_tasks()
                         event.accept()
                         return True
                     if key == Qt.Key_R and mods in (Qt.NoModifier, Qt.ShiftModifier):
@@ -4102,6 +4112,16 @@ class TaskPanel(QWidget):
         tasks = [target.get("task") for target in targets if target.get("task")]
         self._apply_task_mutation(tasks, **({"start": value} if role == "start" else {"due": value}))
 
+    def _task_editor_anchor_rect(self) -> QRect:
+        viewport = self.task_tree.viewport()
+        rect = viewport.rect()
+        items = self.task_tree.selectedItems()
+        if items:
+            row = self.task_tree.visualItemRect(items[0]).intersected(rect)
+            if not row.isEmpty():
+                rect = row
+        return QRect(viewport.mapToGlobal(rect.topLeft()), rect.size())
+
     def _task_date_anchor(self) -> QPoint:
         items = self.task_tree.selectedItems()
         if items:
@@ -4385,7 +4405,7 @@ class TaskPanel(QWidget):
             )
             if self._last_undo_id or self._last_undo_receipt:
                 menu.addSeparator()
-                menu.addAction("Undo Last Change (Ctrl+Z)").triggered.connect(
+                menu.addAction(shortcut_hint("Undo Last Change (Ctrl+Z)")).triggered.connect(
                     self._undo_last_mutation
                 )
             menu.exec(self.task_tree.viewport().mapToGlobal(pos))
@@ -4421,7 +4441,6 @@ class TaskPanel(QWidget):
             "due": lambda: self._open_task_date_quick_menu("due", targets, self._task_date_anchor()),
             "start": lambda: self._open_task_date_quick_menu("start", targets, self._task_date_anchor()),
             "tags": self._edit_selected_tags,
-            "move": self._move_selected_tasks,
             "remove_indicators": self._remove_selected_task_indicators,
             "delete": self._delete_selected_tasks,
             "undo": self._undo_last_mutation,

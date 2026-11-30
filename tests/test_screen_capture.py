@@ -318,6 +318,52 @@ def test_preferences_save_shortcut(isolated_settings, qtbot):
     assert second.hotkey.keySequence().toString() == "Ctrl+Alt+G"
 
 
+def test_modal_dialog_blocks_global_and_direct_capture(qtbot, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QDialog
+    from sp.app.ui.screen_capture_hotkeys import CaptureShortcut
+    from sp.app.ui.attachments_panel import AttachmentsPanel
+    calls = []
+    controller = CaptureShortcut(QApplication.instance())
+    target = SimpleNamespace(_capture_screen=lambda: calls.append("capture"))
+    monkeypatch.setattr(controller, "_live_windows", lambda: [target])
+    controller._last_window = lambda: target
+    modal = QDialog()
+    qtbot.addWidget(modal)
+    modal.hide()
+    modal.setWindowModality(Qt.ApplicationModal)
+    modal.show()
+    assert QApplication.activeModalWidget() is modal
+    controller._activate("capture")
+    AttachmentsPanel._capture_screen(SimpleNamespace())
+    screen_capture.start_capture(SimpleNamespace(), None, calls.append)
+    assert not calls
+    modal.close()
+    controller._activate("capture")
+    assert calls == ["capture"]
+
+
+def test_capture_cancelled_if_modal_opens_during_delay(qtbot, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QDialog
+    pending, captures = [], []
+    monkeypatch.setattr(QTimer, "singleShot", lambda delay, callback: pending.append(callback))
+    monkeypatch.setattr(screen_capture, "capture_desktop", lambda *args: captures.append(True))
+    parent = SimpleNamespace()
+    screen_capture.start_capture(parent, None, lambda *args: captures.append(True))
+    assert parent._screenshot_pending
+    modal = QDialog()
+    qtbot.addWidget(modal)
+    modal.hide()
+    modal.setWindowModality(Qt.ApplicationModal)
+    modal.show()
+    pending.pop()()
+    assert not captures
+    assert not parent._screenshot_pending
+    modal.close()
+
+
 def test_attachment_destination_is_bound_before_page_switch(qtbot, monkeypatch, tmp_path):
     from types import SimpleNamespace
     from sp.app.ui.attachments_panel import AttachmentsPanel

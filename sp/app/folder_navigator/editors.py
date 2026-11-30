@@ -417,7 +417,10 @@ class SourceEditor(QPlainTextEdit):
         if (key == Qt.Key.Key_Escape
                 and modifiers & ~Qt.KeyboardModifier.KeypadModifier
                 == Qt.KeyboardModifier.NoModifier):
-            self.viNavigationEscapePressed.emit()
+            if self.textCursor().positionInBlock() > 0:
+                self._move(QTextCursor.MoveOperation.StartOfBlock)
+            else:
+                self.viNavigationEscapePressed.emit()
         elif key == Qt.Key.Key_Slash:
             self.findRequested.emit()
         elif key == Qt.Key.Key_I:

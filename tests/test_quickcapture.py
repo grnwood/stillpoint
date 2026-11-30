@@ -252,6 +252,16 @@ def test_in_app_overlay_restores_selected_vault_and_saves_there(qapp, tmp_path, 
 
     from sp.app import config
     from sp.app.ui.main_window import MainWindow
+    from sp.app.ui.quick_capture_overlay import QuickCaptureOverlay
+    from sp.app import quick_capture_companion
+
+    def inline_test_window(owner, state, *, capture, undo, open_capture, select_vault):
+        overlay = QuickCaptureOverlay(parent=None, on_capture=lambda *args: None,
+            on_capture_with_destination=capture, on_undo=undo, on_open_capture=open_capture,
+            **state["options"])
+        overlay.vault_combo.activated.connect(lambda: select_vault(overlay.vault_combo.currentData()))
+        return overlay
+    monkeypatch.setattr(quick_capture_companion, "QuickCaptureCompanion", inline_test_window)
 
     class CaptureWindow(QMainWindow):
         _show_quick_capture_overlay = MainWindow._show_quick_capture_overlay

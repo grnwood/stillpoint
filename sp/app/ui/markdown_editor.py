@@ -7027,6 +7027,7 @@ class MarkdownEditor(QTextEdit):
     def _open_image_editor(self, resolved, original):
         from .image_editor_window import open_image_editor, remote_image_saver
         callback = None
+        virtual_path = None
         if self._remote_mode:
             virtual_path = self._virtual_image_path(original)
             if not virtual_path or self._http_client is None:
@@ -7037,7 +7038,8 @@ class MarkdownEditor(QTextEdit):
                 page_path = str(Path(virtual_path).parent / "_image_edit.md")
             callback = remote_image_saver(self._http_client, virtual_path, page_path, self._auth_prompt)
         open_image_editor(resolved, self, read_only=self._read_only_mode,
-                          save_callback=callback, on_saved=self.imageEdited.emit)
+                          save_callback=callback, on_saved=self.imageEdited.emit,
+                          vault_root=self._vault_root, source_path=virtual_path)
 
     def _toggle_task_at_cursor(self, pos=None) -> bool:
         cursor = self.cursorForPosition(pos) if pos is not None else self.textCursor()
@@ -7743,7 +7745,7 @@ class MarkdownEditor(QTextEdit):
     def _is_code_block_line(self, block) -> bool:
         """Return True if the block is a fenced code line or inside a code block."""
         try:
-            if block.blockState() == MarkdownHighlighter.CODE_BLOCK_STATE:
+            if block.userState() == MarkdownHighlighter.CODE_BLOCK_STATE:
                 return True
         except Exception:
             pass
@@ -8008,7 +8010,6 @@ class MarkdownEditor(QTextEdit):
             return False
         if self._vi_insert_mode:
             self._enter_vi_navigation_mode()
-            self._move_to_line_start_on_escape()
             return True
         return False
 
@@ -8017,6 +8018,19 @@ class MarkdownEditor(QTextEdit):
         cursor.movePosition(QTextCursor.StartOfBlock)
         self.setTextCursor(cursor)
         self.ensureCursorVisible()
+
+    def current_heading_status(self) -> str:
+        """Describe the heading on the cursor's line, including rendered headings."""
+        block = self.textCursor().block()
+        if self._is_code_block_line(block):
+            return ""
+        text = block.text().lstrip()
+        level = heading_level_from_char(text[:1])
+        if not level:
+            match = re.match(r"^\s*(#{1,6})(?:\s+|$)", block.text())
+            if match:
+                level = len(match.group(1))
+        return f"(Heading {level} - {'#' * level})" if level else ""
 
     def _handle_escape_clear_empty_line(self) -> bool:
         if self._read_only_mode:

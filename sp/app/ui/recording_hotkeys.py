@@ -21,18 +21,30 @@ DEFAULT_DESCRIPTION = "Ctrl+Alt+Shift+P: pause/resume · Ctrl+Alt+Shift+S: stop/
 # CarbonEvents.h: kEventHotKeyPressed / kEventHotKeyReleased.
 MAC_HOTKEY_PRESSED = 5
 MAC_HOTKEY_RELEASED = 6
+# Physical key positions shared by shortcut capture and Carbon registration.
+MAC_KEY_CODES = {
+    "A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5,
+    "Z": 6, "X": 7, "C": 8, "V": 9, "B": 11, "Q": 12,
+    "W": 13, "E": 14, "R": 15, "Y": 16, "T": 17, "1": 18,
+    "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25,
+    "7": 26, "8": 28, "0": 29, "O": 31, "U": 32, "I": 34,
+    "P": 35, "L": 37, "J": 38, "K": 40, "N": 45, "M": 46,
+    "SPACE": 49, "TAB": 48, "RETURN": 36, "ENTER": 36, "F1": 122, "F2": 120,
+    "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98, "F8": 100,
+    "F9": 101, "F10": 109, "F11": 103, "F12": 111,
+}
 
 
 def _binding_key(sequence):
     """Legacy letter bindings retain the recording modifier chord."""
     parts = sequence.split("+")
     if len(parts) == 1:
-        return {"CTRL", "ALT", "SHIFT"}, sequence
+        return ({"CTRL", "ALT", "SHIFT"} if len(sequence) == 1 else set()), sequence
     return {part.upper() for part in parts[:-1]}, parts[-1]
 
 
 def _binding_description(sequence):
-    return sequence if "+" in sequence else f"Ctrl+Alt+Shift+{sequence}"
+    return f"Ctrl+Alt+Shift+{sequence}" if len(sequence) == 1 else sequence
 
 
 def _portal_trigger(sequence):
@@ -285,17 +297,7 @@ class _MacHotkeys:
             for action, key, _ in bindings:
                 identifier = {"pause": 1, "stop": 2, "start": 3, "capture": 4, "quick_capture": 5}[action]
                 mods, letter = _binding_key(key)
-                codes = {"A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5,
-                         "Z": 6, "X": 7, "C": 8, "V": 9, "B": 11, "Q": 12,
-                         "W": 13, "E": 14, "R": 15, "Y": 16, "T": 17,
-                         "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
-                         "9": 25, "7": 26, "8": 28, "0": 29, "O": 31,
-                         "U": 32, "I": 34, "P": 35, "L": 37, "J": 38,
-                         "K": 40, "N": 45, "M": 46, "SPACE": 49, "TAB": 48,
-                         "RETURN": 36, "ENTER": 36, "F1": 122, "F2": 120,
-                         "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98,
-                         "F8": 100, "F9": 101, "F10": 109, "F11": 103, "F12": 111}
-                keycode = codes.get(letter.upper())
+                keycode = MAC_KEY_CODES.get(letter.upper())
                 if keycode is None:
                     raise RuntimeError(f"unsupported global shortcut key: {letter}")
                 modifiers = sum(mask for name, mask in (("CTRL", 4096), ("ALT", 2048), ("SHIFT", 512), ("META", 256)) if name in mods)

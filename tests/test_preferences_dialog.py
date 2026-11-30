@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from PySide6.QtWidgets import QComboBox, QDialogButtonBox, QLabel, QMessageBox, QScrollArea
 
 
@@ -329,3 +331,41 @@ def test_quick_capture_vaults_include_homebase_profiles_and_resolve_saved_ref(qt
     assert "/vaults/hybrid" in values
     assert any(label.startswith("[Homebase] Hybrid Vault") for label in labels)
     assert dummy.quick_capture_vault_combo.currentData() == "/vaults/hybrid"
+
+
+@pytest.mark.parametrize("physical_option", [False, True])
+def test_preferences_can_save_global_function_or_option_letter_hotkey(qtbot, monkeypatch, tmp_path, physical_option):
+    from sp.app import config
+    from sp.app.ui.preferences_dialog import PreferencesDialog
+    from PySide6.QtGui import QKeySequence
+    from PySide6.QtWidgets import QDialog, QMessageBox
+    from PySide6.QtCore import QSettings
+    from sp.app.ui import screen_capture, video_preferences
+
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    monkeypatch.setattr(config, "has_active_vault", lambda: False)
+    for module in (screen_capture, video_preferences):
+        monkeypatch.setattr(module, "QSettings", lambda *args: QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    config.save_quick_capture_app_hotkey("F1")
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[1]))
+    dialog = PreferencesDialog()
+    qtbot.addWidget(dialog)
+    dialog.screen_capture_preferences.hotkey.setKeySequence(QKeySequence("Alt+Shift+S"))
+    expected = "F1"
+    if physical_option:
+        from PySide6.QtCore import Qt, QEvent
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication, QLineEdit
+        from sp.app.ui import global_hotkey_edit
+        monkeypatch.setattr(global_hotkey_edit.sys, "platform", "darwin")
+        field = dialog.quick_capture_hotkey_edit.findChild(QLineEdit)
+        for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+            QApplication.sendEvent(field, QKeyEvent(kind, Qt.Key_Dead_Tilde,
+                Qt.MetaModifier | Qt.AltModifier | Qt.ShiftModifier, 0, 45, 0xA0000, "˜"))
+        assert dialog.quick_capture_hotkey_edit.keySequence()[0].key() == Qt.Key_N
+        expected = dialog.quick_capture_hotkey_edit.keySequence().toString(QKeySequence.PortableText)
+    dialog.accept()
+    assert warnings == ["No Active Vault"]
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert config.load_quick_capture_app_hotkey() == expected

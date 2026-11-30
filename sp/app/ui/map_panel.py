@@ -32,7 +32,7 @@ from sp.app import config
 from sp.logging_flags import log_enabled
 from .markdown_editor import HEADING_MARK_PATTERN, HEADING_MAX_LEVEL, MarkdownEditor, heading_level_from_char
 from .markdown_preview import MarkdownReadingView
-from .keyboard_shortcuts import is_vi_navigation_chord
+from .keyboard_shortcuts import is_vi_navigation_chord, shortcut_hint
 from .canvas_navigation import native_zoom_steps, wheel_action, zoom_factor, install_primary_wheel_zoom
 from .screen_positioning import popup_available_geometry, clamp_popup_top_left
 from .theme import apply_menu_theme, theme_color, theme_value
@@ -677,7 +677,7 @@ class _MapBodyEditDialog(QDialog):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
         vi = config.load_vi_mode_enabled()
-        self._edit_hint = "Ctrl/Cmd+Space previews · Ctrl/Cmd+Enter saves · " + ("Vi: i edits · Esc exits insert, then cancels" if vi else "Esc cancels") + " · Click outside cancels"
+        self._edit_hint = shortcut_hint("Ctrl+Space previews · Ctrl+Enter saves · " + ("Vi: i edits · Esc: navigation, line start, cancel" if vi else "Esc cancels") + " · Click outside cancels")
         self.hint = QLabel(self._edit_hint)
         self.hint.setObjectName("mapNoteHint")
         self.hint.setWordWrap(True)
@@ -726,7 +726,7 @@ class _MapBodyEditDialog(QDialog):
         self.reading_toggle = QToolButton()
         self.reading_toggle.setText("Read")
         self.reading_toggle.setCheckable(True)
-        self.reading_toggle.setToolTip("Toggle reading/editing (Ctrl/Cmd+Space)")
+        self.reading_toggle.setToolTip(shortcut_hint("Toggle reading/editing (Ctrl+Space)"))
         self.reading_toggle.toggled.connect(self.set_reading_view)
         buttons.addWidget(self.reading_toggle)
         buttons.addStretch()
@@ -734,7 +734,7 @@ class _MapBodyEditDialog(QDialog):
         cancel.setAutoDefault(False)
         cancel.clicked.connect(self.reject)
         buttons.addWidget(cancel)
-        save = QPushButton("Save (Ctrl/Cmd+Enter)")
+        save = QPushButton(shortcut_hint("Save (Ctrl+Enter)"))
         save.setAutoDefault(False)
         save.clicked.connect(self.saveRequested.emit)
         buttons.addWidget(save)
@@ -772,7 +772,7 @@ class _MapBodyEditDialog(QDialog):
         self.reading_toggle.blockSignals(True)
         self.reading_toggle.setChecked(enabled)
         self.reading_toggle.blockSignals(False)
-        self.hint.setText("Enter or double-click edits · Ctrl/Cmd+Space toggles editing · Esc cancels" if enabled else self._edit_hint)
+        self.hint.setText(shortcut_hint("Enter or double-click edits · Ctrl+Space toggles editing · Esc cancels" if enabled else self._edit_hint))
         if not enabled and self.editor._vi_feature_enabled:
             self.editor._enter_vi_insert_mode()
         (self.reading_view.browser if enabled else self.editor).setFocus(Qt.OtherFocusReason)
@@ -845,6 +845,8 @@ class _MapBodyEditDialog(QDialog):
                         self.saveRequested.emit()
                     elif not self._reading_view_enabled and self.editor._vi_feature_enabled and self.editor._vi_insert_mode:
                         self.editor._enter_vi_navigation_mode()
+                    elif not self._reading_view_enabled and self.editor._vi_feature_enabled and self.editor.textCursor().positionInBlock() > 0:
+                        self.editor._move_to_line_start_on_escape()
                     else:
                         self.reject()
                 return True
@@ -3749,12 +3751,12 @@ class MapPanel(QWidget):
             return True
         self._cut_node_ids = {node.node_id for node in siblings[start:end + 1]}
         self.refresh()
-        self._show_status_message("Branch marked. Select a new parent and press Ctrl+V; Esc cancels.")
+        self._show_status_message(shortcut_hint("Branch marked. Select a new parent and press Ctrl+V; Esc cancels."))
         return True
 
     def _paste_branch(self) -> bool:
         if not self._cut_node_ids:
-            self._show_status_message("Mark a branch with Ctrl+X first.")
+            self._show_status_message(shortcut_hint("Mark a branch with Ctrl+X first."))
             return True
         target = self._selected_node()
         if target is None or not self._latest_root:
@@ -3775,7 +3777,7 @@ class MapPanel(QWidget):
             ("Navigate", "Arrow keys", "H / J / K / L"),
             ("Review content" if self._detached_window else "Scroll editor to section", "Enter / click", "Enter / click"),
             *([("Edit reviewed content", "Enter / double-click", "Enter / double-click"),
-               ("Toggle reading / editing in body popup", "Ctrl/Cmd+Space", "Ctrl/Cmd+Space")]
+               ("Toggle reading / editing in body popup", "Ctrl+Space", "Ctrl+Space")]
               if self._detached_window else []),
             ("Expand / collapse branch", "Space", "Space"),
             ("Edit body (map window)" if self._detached_window else "Reveal heading in editor; keep map focus", "Ctrl+Enter", "Ctrl+Enter"),
@@ -3799,9 +3801,9 @@ class MapPanel(QWidget):
         if not self._detached_window:
             rows = [row for row in rows if row[0] not in {"Scroll review", "Page through review"}]
         header = "<th>Action</th><th>Standard keys</th>" + ("<th>Vi keys</th>" if vi else "")
-        body = "".join("<tr>" + "".join(f"<td>{html.escape(cell)}</td>" for cell in row[:3 if vi else 2]) + "</tr>" for row in rows if vi or row[1] != "—")
+        body = "".join("<tr>" + "".join(f"<td>{html.escape(shortcut_hint(cell))}</td>" for cell in row[:3 if vi else 2]) + "</tr>" for row in rows if vi or row[1] != "—")
         review_help = (
-            "<p>In the body editor: Ctrl/Cmd+Enter saves; Esc or clicking outside cancels. In vi insert mode, Esc returns to navigation first. Child headings stay separate.</p>"
+            "<p>In the body editor: Ctrl+Enter saves; Esc or clicking outside cancels. In vi insert mode, Esc returns to navigation first. Child headings stay separate.</p>"
             if self._detached_window else
             "<p>Click a node or press Enter to scroll the main editor to that section. Node previews and body editing are available in the full-screen map.</p>"
         )
@@ -3809,7 +3811,7 @@ class MapPanel(QWidget):
             "<style>th, td { padding: 5px 12px; text-align: left; } th { font-weight: bold; }</style>"
             f"<h2>Map keyboard help</h2><table cellspacing='0'><tr>{header}</tr>{body}</table>"
             "<p>While adding or renaming: type normally, Enter saves, Esc cancels.</p>"
-            f"{review_help}"
+            f"{shortcut_hint(review_help)}"
             "<p>Moves carry the heading, its content, and all descendants. Map undo covers heading and structure changes. Saving body content starts a fresh map undo history.</p>"
         )
 

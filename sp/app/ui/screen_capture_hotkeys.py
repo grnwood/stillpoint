@@ -2,6 +2,7 @@
 import weakref
 from PySide6.QtCore import QCoreApplication, QSettings, QTimer, Qt
 from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QApplication
 from .recording_hotkeys import RecordingStartShortcut
 
 
@@ -33,7 +34,7 @@ class CaptureShortcut(RecordingStartShortcut):
             window._capture_region_action.setToolTip("Capture and annotate a screen region\n" + status)
 
     def _activate(self, action):
-        if action != "capture":
+        if action != "capture" or QApplication.activeModalWidget() is not None:
             return
         windows = self._live_windows()
         target = self._last_window() if self._last_window else None

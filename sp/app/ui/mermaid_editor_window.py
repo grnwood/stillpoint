@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QDesktopServices
 
+from .keyboard_shortcuts import shortcut_hint
 from .screen_positioning import fit_window_to_available_screen, popup_available_geometry
 
 
@@ -88,6 +89,7 @@ from .plantuml_editor_window import BackgroundRenderNotifier, ChatLineEdit, ViPl
 from .webengine_env import configure_linux_webengine_env
 from .diagram_recovery import load_recovery, remove_recovery, write_recovery
 from .merge_conflict_dialog import MergeConflictDialog
+from .diagram_file_save import read_diagram_revision, save_diagram_source
 
 _LOGGING = log_enabled("diagrams")
 
@@ -258,7 +260,7 @@ class MermaidEditorWindow(QMainWindow):
         self.save_btn = QToolButton()
         self.save_btn.setText("Save")
         self.save_btn.setAccessibleName("Save diagram")
-        self.save_btn.setToolTip("Save file (Ctrl+S or Ctrl+Enter)")
+        self.save_btn.setToolTip(shortcut_hint("Save file (Ctrl+S or Ctrl+Enter)"))
         self.save_btn.clicked.connect(self._save_file)
         self.header_controls.add_action(self.save_btn, "save.svg")
 
@@ -306,7 +308,7 @@ class MermaidEditorWindow(QMainWindow):
 
         self.render_btn = QToolButton()
         self.render_btn.setText("Render")
-        self.render_btn.setToolTip("Render diagram (Ctrl+S)")
+        self.render_btn.setToolTip(shortcut_hint("Render diagram (Ctrl+S)"))
         self.render_btn.clicked.connect(self._render)
         preview_section.addWidget(self.render_btn)
 
@@ -989,7 +991,7 @@ class MermaidEditorWindow(QMainWindow):
 
         self.ai_send_btn = QToolButton()
         self.ai_send_btn.setText("Send")
-        self.ai_send_btn.setToolTip("Send message to AI (Ctrl+Enter)")
+        self.ai_send_btn.setToolTip(shortcut_hint("Send message to AI (Ctrl+Enter)"))
         self.ai_send_btn.clicked.connect(self._on_ai_send)
         self.ai_send_btn.setFixedHeight(line_height * 3)
         layout.addWidget(self.ai_send_btn)
@@ -1456,7 +1458,7 @@ class MermaidEditorWindow(QMainWindow):
         if not hasattr(self, 'render_status_label'):
             return
         if not self._auto_render_enabled and self._editor_dirty:
-            self.render_status_label.setText("Ctrl+Enter to render...")
+            self.render_status_label.setText(shortcut_hint("Ctrl+Enter to render..."))
         else:
             self.render_status_label.setText("")
 
@@ -1562,11 +1564,12 @@ class MermaidEditorWindow(QMainWindow):
 
     def _load_file(self) -> None:
         disk_content = ""
-        if self.file_path.exists():
-            try:
-                disk_content = self.file_path.read_text(encoding="utf-8")
-            except Exception as exc:
-                QMessageBox.warning(self, "Error", f"Failed to load file: {exc}")
+        self._disk_revision = None
+        try:
+            self._disk_revision = read_diagram_revision(self.file_path)
+            disk_content = self._disk_revision.content
+        except Exception as exc:
+            QMessageBox.warning(self, "Error", f"Failed to load file: {exc}")
         self._last_saved_content = disk_content
         content = disk_content
         if not self.file_path.exists():
@@ -1615,25 +1618,7 @@ class MermaidEditorWindow(QMainWindow):
         return dialog.merged_text()
 
     def _save_file(self) -> bool:
-        try:
-            content = self.editor.toPlainText()
-            if self._on_save is not None:
-                ok, message = self._on_save(content)
-                if not ok:
-                    QMessageBox.critical(self, "Error", message or "Failed to save file.")
-                    return False
-            self.file_path.write_text(content, encoding="utf-8")
-            self._last_saved_content = content
-            self._editor_dirty = False
-            self.editor.document().setModified(False)
-            remove_recovery(self.file_path)
-            self._update_render_status_label()
-            self.fileSaved.emit(str(self.file_path))
-            self.statusBar().showMessage(f"Saved {self.file_path.name}", 2500)
-            return True
-        except Exception as exc:
-            QMessageBox.critical(self, "Error", f"Failed to save file: {exc}")
-            return False
+        return save_diagram_source(self)
 
     def _is_dirty(self) -> bool:
         current = self.editor.toPlainText()

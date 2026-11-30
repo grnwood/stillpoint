@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import re
+import sys
 from typing import Any, Callable, Optional
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QFileInfo, QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QKeyEvent, QColor, QImage, QMouseEvent, QPixmap, QTextCursor
+from PySide6.QtCore import QEvent, QFileInfo, QPoint, QSize, Qt, Signal, QTimer
+from PySide6.QtGui import QKeyEvent, QColor, QImage, QMouseEvent, QPixmap, QTextCursor, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -26,7 +27,28 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .keyboard_shortcuts import shortcut_hint
 from .theme import theme_color, theme_value
+
+
+def _activate_capture_application():
+    """A user-invoked global capture must activate the app as well as its tool window."""
+    if sys.platform != "darwin" or QGuiApplication.platformName() != "cocoa":
+        return
+    try:
+        import ctypes
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        address = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+        send_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(address)
+        application = send_id(objc.objc_getClass(b"NSApplication"), objc.sel_registerName(b"sharedApplication"))
+        send_bool = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)(address)
+        send_bool(application, objc.sel_registerName(b"activateIgnoringOtherApps:"), True)
+    except (OSError, AttributeError, TypeError):
+        pass  # Retain Qt activation when the native runtime is unavailable.
 
 
 class QuickCaptureInput(QTextEdit):
@@ -242,6 +264,10 @@ class QuickCaptureOverlay(QDialog):
         self.setWindowTitle("Quick Capture")
         self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setModal(False)
+        self._focus_on_activation = False
+        app = QApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.connect(self._focus_capture_input)
         self._on_capture = on_capture
         self._subtitle = subtitle
         self._vault_options = vault_options or []
@@ -366,7 +392,7 @@ class QuickCaptureOverlay(QDialog):
         layout.addLayout(controls)
 
         hint = QLabel(
-            "Ctrl+Enter capture · Ctrl+Shift+Enter capture another · Ctrl+P switch destination · Esc dismiss",
+            shortcut_hint("Ctrl+Enter capture · Ctrl+Shift+Enter capture another · Ctrl+P switch destination · Esc dismiss"),
             card,
         )
         hint.setStyleSheet(
@@ -602,6 +628,29 @@ class QuickCaptureOverlay(QDialog):
         if isinstance(receipt, dict) and self._on_open_capture:
             self._on_open_capture(receipt)
 
+    def present(self) -> None:
+        self._focus_on_activation = True
+        self.show()
+        _activate_capture_application()
+        self.raise_()
+        self.activateWindow()
+        handle = self.windowHandle()
+        if handle is not None:
+            handle.requestActivate()
+        self.input.setFocus(Qt.ShortcutFocusReason)
+        QTimer.singleShot(0, self, self._focus_capture_input)
+
+    def _focus_capture_input(self, *_args) -> None:
+        if (getattr(self, "_focus_on_activation", False) and self.isVisible()
+                and self.isActiveWindow() and QApplication.applicationState() == Qt.ApplicationActive):
+            self.input.setFocus(Qt.ShortcutFocusReason)
+            self._focus_on_activation = False
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.ActivationChange:
+            self._focus_capture_input()
+
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
         app = QApplication.instance()
@@ -611,6 +660,7 @@ class QuickCaptureOverlay(QDialog):
         self._sync_attachment_width()
 
     def hideEvent(self, event) -> None:  # type: ignore[override]
+        self._focus_on_activation = False
         app = QApplication.instance()
         if app is not None and self._app_filter_installed:
             app.removeEventFilter(self)

@@ -1005,6 +1005,7 @@ from .markdown_editor import (
     MarkdownEditor,
 )
 from .keyboard_shortcuts import (
+    shortcut_hint,
     is_vi_navigation_chord,
     history_cycle_modifier_release_key,
     history_cycle_sequences,
@@ -1029,7 +1030,6 @@ from .path_utils import (
 from .date_insert_dialog import DateInsertDialog, JournalDateJumpDialog
 from .open_vault_dialog import OpenVaultDialog, AddHomebaseVaultDialog, _persist_homebase_passphrase_settings
 from .vault_preferences_dialog import VaultPreferencesDialog
-from .quick_capture_overlay import QuickCaptureOverlay
 from .quick_capture_processor import QuickCaptureProcessorDialog
 from .page_editor_window import PageEditorWindow
 from .page_load_logger import (
@@ -3520,6 +3520,12 @@ class MainWindow(QMainWindow):
             task_window_action = QAction("Open Task Panel Window", self)
             task_window_action.triggered.connect(self._open_task_panel_window)
             view_menu.addAction(task_window_action)
+        self._action_task_board = QAction("Task Board (Kanban)", self)
+        self._action_task_board.setToolTip("Open or bring the running Kanban task board to the front")
+        self._action_task_board.triggered.connect(self._open_task_board)
+        view_menu.addAction(self._action_task_board)
+        view_menu.aboutToShow.connect(self._sync_task_board_action)
+        self._sync_task_board_action()
         self._action_calendar_window = QAction("Open Calendar Window", self)
         self._action_calendar_window.triggered.connect(self._open_calendar_panel_window)
         self._action_calendar_window.setVisible(self._feature_calendar_enabled)
@@ -3550,7 +3556,7 @@ class MainWindow(QMainWindow):
         webserver_action.triggered.connect(self._open_webserver_dialog)
         tools_menu.addAction(webserver_action)
         move_text_action = QAction("Move Text…", self)
-        move_text_action.setToolTip("Move selected text to another page (Ctrl+Shift+M)")
+        move_text_action.setToolTip(shortcut_hint("Move selected text to another page (Ctrl+Shift+M)"))
         move_text_action.setShortcut(QKeySequence("Ctrl+Shift+M"))
         move_text_action.setShortcutContext(Qt.ApplicationShortcut)
         move_text_action.triggered.connect(self.editor._move_text_via_jump_dialog)
@@ -3641,8 +3647,8 @@ class MainWindow(QMainWindow):
         ai_action.triggered.connect(self._focus_current_ai_chat)
         go_menu.addAction(ai_action)
 
-        jump_action = QAction("Jump To Page… (Ctrl+J)", self)
-        jump_action.setToolTip("Jump to a page (Ctrl+J)")
+        jump_action = QAction(shortcut_hint("Jump To Page… (Ctrl+J)"), self)
+        jump_action.setToolTip(shortcut_hint("Jump to a page (Ctrl+J)"))
         jump_action.triggered.connect(self._jump_to_page)
         go_menu.addAction(jump_action)
         self._action_jump_date = QAction("Jump To Journal Date…", self)
@@ -3652,8 +3658,8 @@ class MainWindow(QMainWindow):
         self._action_jump_date.setToolTip(f"Open a journal date picker ({jump_date_keys})")
         self._action_jump_date.triggered.connect(self._jump_to_journal_date)
         go_menu.addAction(self._action_jump_date)
-        jump_bookmark_action = QAction("Jump To Bookmark… (Ctrl+Alt+J)", self)
-        jump_bookmark_action.setToolTip("Jump to a bookmarked page (Ctrl+Alt+J)")
+        jump_bookmark_action = QAction(shortcut_hint("Jump To Bookmark… (Ctrl+Alt+J)"), self)
+        jump_bookmark_action.setToolTip(shortcut_hint("Jump to a bookmarked page (Ctrl+Alt+J)"))
         jump_bookmark_action.triggered.connect(self._jump_to_bookmark)
         go_menu.addAction(jump_bookmark_action)
 
@@ -3697,7 +3703,7 @@ class MainWindow(QMainWindow):
         print_page_action = QAction("Print Page", self)
         print_page_action.setShortcut(QKeySequence.Print)
         print_page_action.setShortcutContext(Qt.WindowShortcut)
-        print_page_action.setToolTip("Print or export current page to PDF (Ctrl+P)")
+        print_page_action.setToolTip(shortcut_hint("Print or export current page to PDF (Ctrl+P)"))
         print_page_action.triggered.connect(self._print_current_page)
         file_menu.addAction(print_page_action)
 
@@ -3709,7 +3715,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self._capture_screen_action)
 
         insert_link_action = QAction("Insert Link…", self)
-        insert_link_action.setToolTip("Insert a link to another page (Ctrl+L)")
+        insert_link_action.setToolTip(shortcut_hint("Insert a link to another page (Ctrl+L)"))
         insert_link_action.triggered.connect(self._insert_link)
         file_menu.addAction(insert_link_action)
 
@@ -4236,7 +4242,7 @@ class MainWindow(QMainWindow):
         # Search button (search across vault)
         search_action = QAction("Search", self)
         search_action.setIcon(search_icon if search_icon else self.style().standardIcon(QStyle.SP_FileDialogContentsView))
-        search_action.setToolTip("Search across vault (Ctrl+Shift+F)")
+        search_action.setToolTip(shortcut_hint("Search across vault (Ctrl+Shift+F)"))
         search_action.triggered.connect(self._show_search_dialog)
         self.toolbar.addAction(search_action)
         self._toolbar_search_action = search_action
@@ -4253,7 +4259,7 @@ class MainWindow(QMainWindow):
         
         # Bookmark button (bold blue plus symbol)
         self.bookmark_button = QAction("Add Bookmark", self)
-        self.bookmark_button.setToolTip("Toggle bookmark (Ctrl+Alt+B)")
+        self.bookmark_button.setToolTip(shortcut_hint("Toggle bookmark (Ctrl+Alt+B)"))
         self.bookmark_button.triggered.connect(self._add_bookmark)
         bookmark_icon = self._load_icon(self._find_asset("bookmark.svg"), icon_color, size=18)
         if bookmark_icon:
@@ -4283,7 +4289,7 @@ class MainWindow(QMainWindow):
             pass
 
         print_action = QAction("Print Page", self)
-        print_action.setToolTip("Print or export current page to PDF (Ctrl+P)")
+        print_action.setToolTip(shortcut_hint("Print or export current page to PDF (Ctrl+P)"))
         print_icon = self._load_icon(self._find_asset("print.svg"), icon_color, size=18)
         if print_icon:
             print_action.setIcon(print_icon)
@@ -4859,6 +4865,7 @@ class MainWindow(QMainWindow):
         return entries
 
     def _collect_menu_actions(self) -> list[tuple[str, QAction]]:
+        self._sync_task_board_action()
         entries: list[tuple[str, QAction]] = []
 
         def walk(menu: QMenu, path: list[str]) -> None:
@@ -4866,6 +4873,7 @@ class MainWindow(QMainWindow):
                 if action.isSeparator():
                     continue
                 if action in {
+                    getattr(self, "_action_task_board", None),
                     getattr(self, "_action_git_save_changes", None),
                     getattr(self, "_action_git_save_version", None),
                     getattr(self, "_action_git_get_updates", None),
@@ -6973,6 +6981,7 @@ class MainWindow(QMainWindow):
 
     def _apply_remote_mode_ui(self) -> None:
         """Toggle UI actions based on whether we're connected to a remote server."""
+        self._sync_task_board_action()
         if hasattr(self, "_record_screen_action"):
             self._record_screen_action.setEnabled(not self._remote_mode)
         guarded = [
@@ -14144,6 +14153,29 @@ class MainWindow(QMainWindow):
         filter_edit.setFocus()
         self._link_relations_picker = popup
 
+    def _finish_heading_picker(self, popup) -> None:
+        if getattr(self, "_heading_picker", None) is not popup:
+            return
+        self._heading_picker = None
+        self._heading_picker_active = False
+        resume = getattr(self, "_heading_picker_autosave_active", False)
+        self._heading_picker_autosave_active = False
+        if resume and not self._read_only:
+            self.autosave_timer.start()
+
+    def _heading_picker_is_open(self) -> bool:
+        if not getattr(self, "_heading_picker_active", False):
+            return False
+        popup = getattr(self, "_heading_picker", None)
+        try:
+            if popup is not None and popup.isVisible():
+                return True
+        except RuntimeError:
+            pass
+        # Recover from a hidden/deleted popup left behind by an older close path.
+        self._finish_heading_picker(popup)
+        return False
+
     def _show_heading_picker_popup(self, global_pos, prefer_above: bool = False) -> None:
         """Show a filterable heading picker near the cursor (vi 't')."""
         headings = self._toc_headings or []
@@ -14174,6 +14206,7 @@ class MainWindow(QMainWindow):
         self._heading_picker_autosave_active = self.autosave_timer.isActive()
         self.autosave_timer.stop()
         popup = QWidget(self, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self._heading_picker = popup
         popup.setStyleSheet(
             "QWidget { background: "
             f"{theme_value('main_window.picker_popup.bg', 'rgba(32,32,32,240)')}; "
@@ -14253,13 +14286,7 @@ class MainWindow(QMainWindow):
                 list_widget.setCurrentRow(0)
 
         def finish_picker() -> None:
-            self._heading_picker_active = False
-            if getattr(self, "_heading_picker_autosave_active", False) and not self._read_only:
-                try:
-                    self.autosave_timer.start()
-                except Exception:
-                    pass
-            self._heading_picker_autosave_active = False
+            self._finish_heading_picker(popup)
 
         def focus_picker_surface() -> None:
             surface = self.reading_view.browser if self._reading_view_enabled else self.editor
@@ -14307,6 +14334,8 @@ class MainWindow(QMainWindow):
                 return start  # stay put if no selectable item found
 
             def eventFilter(self, obj, ev):  # type: ignore[override]
+                if obj is popup and ev.type() in (QEvent.Hide, QEvent.Close):
+                    finish_picker()
                 if ev.type() == QEvent.KeyPress:
                     modifiers = ev.modifiers() & ~Qt.KeypadModifier
                     if ev.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -14338,6 +14367,7 @@ class MainWindow(QMainWindow):
                 return False
 
         filt = _PickerFilter(popup)
+        popup.installEventFilter(filt)
         filter_edit.installEventFilter(filt)
         list_widget.installEventFilter(filt)
         populate("")
@@ -14356,7 +14386,6 @@ class MainWindow(QMainWindow):
         popup.raise_()
         popup.activateWindow()
         filter_edit.setFocus()
-        self._heading_picker = popup
 
     def _request_heading_picker_popup(self) -> None:
         if not getattr(self, "editor", None):
@@ -16056,7 +16085,7 @@ class MainWindow(QMainWindow):
         allow_when_suspended: bool = False,
     ) -> None:
         self._last_save_failure_message = None
-        if getattr(self, "_heading_picker_active", False):
+        if getattr(self, "_heading_picker_active", False) and self._heading_picker_is_open():
             # Skip saves triggered while the heading picker popup is active (vi 't')
             if not auto:
                 self._report_save_failure("Save paused while the heading picker is open.")
@@ -16479,7 +16508,7 @@ class MainWindow(QMainWindow):
 
     def _save_dirty_page(self, reason: str = "dirty page") -> None:
         """Save the current page if there are unsaved edits."""
-        if getattr(self, "_heading_picker_active", False):
+        if getattr(self, "_heading_picker_active", False) and self._heading_picker_is_open():
             return
         if self._read_only:
             return
@@ -18718,7 +18747,7 @@ class MainWindow(QMainWindow):
                     sync_calendar=False,
                 )
             self.right_panel.refresh_tasks()
-            self.statusBar().showMessage("Quick Capture moved. Ctrl+Z to undo.", 5000)
+            self.statusBar().showMessage(shortcut_hint("Quick Capture moved. Ctrl+Z to undo."), 5000)
             return True
         except Exception as exc:
             QMessageBox.warning(self, "Move Quick Capture", str(exc))
@@ -18803,12 +18832,12 @@ class MainWindow(QMainWindow):
                 bar.setValue(max(0, min(original_scroll, bar.maximum())))
 
     def _show_quick_capture_overlay(self) -> None:
+        if self.property("_sp_closing"):
+            return
         app = QApplication.instance()
         existing = getattr(app, "_stillpoint_quick_capture_overlay", None)
         if existing is not None:
-            existing.raise_()
-            existing.activateWindow()
-            existing.input.setFocus()
+            existing.present()
             return
 
         targets = self._quick_capture_targets()
@@ -18821,9 +18850,6 @@ class MainWindow(QMainWindow):
             return
         selected_vault = next(iter(targets))
         target = targets[selected_vault]
-
-        def _on_capture(text: str, attachments: list[dict], _vault_path: Optional[str]) -> dict:
-            return _on_capture_with_destination(text, attachments, _vault_path, selected_destination)
 
         destination_options, selected_destination = quick_capture_destination_options(
             str(target.get("page_mode") or "today"),
@@ -18868,9 +18894,8 @@ class MainWindow(QMainWindow):
 
             return qc._undo_file_capture(capture_id)
 
-        overlay = QuickCaptureOverlay(
-            parent=None,
-            on_capture=_on_capture,
+        from sp.app.quick_capture_companion import QuickCaptureCompanion
+        state = dict(active_vault=config.get_active_vault(), options=dict(
             vault_options=[
                 {"name": self._quick_capture_vault_name(item), "path": ref}
                 for ref, item in targets.items()
@@ -18878,31 +18903,22 @@ class MainWindow(QMainWindow):
             selected_vault=selected_vault,
             destination_options=destination_options,
             selected_destination=selected_destination,
-            on_capture_with_destination=_on_capture_with_destination,
-            on_undo=_on_undo,
-            on_open_capture=self._open_quick_capture_receipt,
             capture_history=config.load_quick_capture_history(),
-        )
+        ))
+        try:
+            overlay = QuickCaptureCompanion(
+                self, state, capture=_on_capture_with_destination,
+                undo=_on_undo, open_capture=self._open_quick_capture_receipt,
+                select_vault=config.save_quick_capture_last_vault,
+            )
+        except Exception as exc:
+            self._quick_capture_fail(f"Could not open Quick Capture: {exc}")
+            return
         app._stillpoint_quick_capture_overlay = overlay
         overlay.setProperty("_sp_owner", self)
-        overlay.setAttribute(Qt.WA_DeleteOnClose)
-        overlay.finished.connect(lambda: setattr(app, "_stillpoint_quick_capture_overlay", None))
-        self.destroyed.connect(overlay.close)
-        overlay.vault_combo.activated.connect(
-            lambda: config.save_quick_capture_last_vault(overlay.vault_combo.currentData())
-        )
-        overlay.adjustSize()
-        screen = QGuiApplication.screenAt(QCursor.pos()) or self.screen()
-        geo = screen.availableGeometry()
-        overlay.winId()
-        overlay.windowHandle().setScreen(screen)
-        pos = geo.center() - overlay.rect().center()
-        pos.setY(pos.y() - int(geo.height() * 0.1))
-        overlay.move(pos)
-        overlay.show()
-        overlay.raise_()
-        overlay.activateWindow()
-        overlay.input.setFocus()
+        overlay.finished.connect(lambda: setattr(app, "_stillpoint_quick_capture_overlay", None)
+                                 if getattr(app, "_stillpoint_quick_capture_overlay", None) is overlay else None)
+        overlay.present()
 
     def _quick_capture_targets(self) -> dict[str, dict[str, Any]]:
         app = QApplication.instance()
@@ -20044,6 +20060,25 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.installEventFilter(close_filter)
         window._close_window_filter = close_filter  # type: ignore[attr-defined]
+
+    def _sync_task_board_action(self) -> None:
+        action = getattr(self, "_action_task_board", None)
+        if action is None:
+            return
+        available = (self._feature_tasks_enabled and config.load_task_boards_enabled()
+                     and not self._remote_mode)
+        action.setVisible(available)
+        action.setEnabled(available and bool(self.vault_root))
+
+    def _open_task_board(self) -> None:
+        self._sync_task_board_action()
+        if not self._action_task_board.isEnabled():
+            return
+        try:
+            from .task_board import launch
+            launch(Path(self.vault_root))
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, "Could not open Task Board", str(exc))
 
     def _open_task_panel_window(self) -> None:
         if not self._feature_tasks_enabled:
@@ -22327,7 +22362,7 @@ class MainWindow(QMainWindow):
             )
             self._editor_view_stack.setCurrentWidget(self.reading_view)
             self.reading_view.focus_reader()
-            self.statusBar().showMessage("Reading View — press Ctrl/Cmd+Space to edit", 3000)
+            self.statusBar().showMessage(shortcut_hint("Reading View — press Ctrl+Space to edit"), 3000)
             return
         reading_line, screen_y = self.reading_view.reading_view_position()
         moved = (
@@ -22379,11 +22414,11 @@ class MainWindow(QMainWindow):
             focus_button.setVisible(not reading)
         if reading:
             action.setText("Edit View")
-            action.setToolTip("Switch to edit mode (Ctrl/Cmd+Space)")
+            action.setToolTip(shortcut_hint("Switch to edit mode (Ctrl+Space)"))
             asset = "edit-mode.svg"
         else:
             action.setText("Reading View")
-            action.setToolTip("Switch to reading mode (Ctrl/Cmd+Space)")
+            action.setToolTip(shortcut_hint("Switch to reading mode (Ctrl+Space)"))
             asset = "read-mode.svg"
         icon = self._load_icon(
             self._find_asset(asset),
@@ -25741,6 +25776,9 @@ class MainWindow(QMainWindow):
         count = int(getattr(self, "_editor_word_count", 0))
         noun = "word" if count == 1 else "words"
         text = f"{count:,} {noun} · Ln {cursor.blockNumber() + 1}, Col {cursor.positionInBlock() + 1}"
+        heading = self.editor.current_heading_status()
+        if heading:
+            text += f" · {heading}"
         if cursor.hasSelection():
             text += f" · {len(cursor.selectedText().replace(chr(0x2029), chr(10))):,} selected"
         label.setText(text)

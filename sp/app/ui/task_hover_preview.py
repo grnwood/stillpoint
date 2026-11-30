@@ -1,0 +1,183 @@
+"""Shared, non-activating task inspector for lists and boards."""
+from __future__ import annotations
+
+import html
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, QEvent, QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QCursor, QFontDatabase, QTextOption
+from PySide6.QtWidgets import QFrame, QLabel, QTextBrowser, QTreeWidget, QVBoxLayout
+
+from sp.app.task_mutations import TaskMutationTarget, task_editor_notes
+from sp.server.adapters import files
+from .screen_positioning import popup_available_geometry, clamp_popup_top_left
+from .task_inspector_style import task_inspector_colors, task_source_location
+
+
+def read_task_notes(task, *, root=None, client=None):
+    if client is not None:
+        response = client.get("/api/file/raw", params={"path": task["path"]})
+        response.raise_for_status()
+        content = response.content.decode("utf-8")
+    elif root is not None:
+        content = files.read_file(Path(root), task["path"], create_missing=False)
+    else:
+        raise ValueError("No vault is open")
+    return task_editor_notes(content, TaskMutationTarget(
+        task["path"], int(task["line"]), task["text"], task["status"]))
+
+
+def _value_html(value):
+    lines = str(value).expandtabs(4).splitlines() or [""]
+    return "<br/>".join(
+        "&nbsp;" * (len(line) - len(line.lstrip(" "))) + html.escape(line.lstrip(" "))
+        for line in lines
+    )
+
+
+def task_inspector_html(task, notes, *, column="", error="", colors=None):
+    inspector = colors or task_inspector_colors()
+    priority = int(task.get("priority") or 0)
+    rows = [
+        ("TASK", task.get("text") or "—"),
+        ("NOTES", error or notes or "—"),
+        ("STATUS", "DONE" if task.get("status") == "done" else "OPEN"),
+        ("PRIORITY", f"{'!' * priority}  /  {priority}" if priority else "None"),
+    ]
+    if column:
+        rows.append(("COLUMN", column))
+    rows.extend([
+        ("TAGS", "  ".join("@" + str(tag).lstrip("@") for tag in task.get("tags", [])) or "—"),
+        ("START", task.get("starts") or task.get("start") or "—"),
+        ("DUE", task.get("due") or "—"),
+    ])
+    if "actionable" in task:
+        rows.append(("ACTIONABLE", "Yes" if task["actionable"] else "No"))
+    rows.append(("PAGE / LINE", task_source_location(task)))
+    return '<table width="100%" cellspacing="0" cellpadding="7">' + "".join(
+        f'<tr><td width="100" valign="top" style="color:{inspector.LABEL}; border-bottom:1px solid {inspector.DIVIDER};">'
+        + key + f'</td><td valign="top" style="color:{inspector.TEXT}; border-bottom:1px solid {inspector.DIVIDER};">'
+        + _value_html(value) + "</td></tr>" for key, value in rows
+    ) + "</table>"
+
+
+class _NotesSignals(QObject):
+    loaded = Signal(int, str, str)
+
+
+class _NotesRequest(QRunnable):
+    def __init__(self, signals, token, loader, task):
+        super().__init__()
+        self.signals, self.token, self.loader, self.task = signals, token, loader, task
+
+    def run(self):
+        try:
+            notes, error = self.loader(self.task), ""
+        except Exception:
+            notes, error = "", "Notes unavailable. Refresh the task or check the vault connection."
+        try:
+            self.signals.loaded.emit(self.token, notes, error)
+        except RuntimeError:
+            pass  # The source window was closed while reading its notes.
+
+
+class TaskHoverPreview(QFrame):
+    def __init__(self, view, notes_loader=None, column_label=None, *, loader_factory=None):
+        super().__init__(view, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+        self.view, self.notes_loader, self.column_label = view, notes_loader, column_label
+        self._viewport = view.viewport()
+        self.loader_factory = loader_factory
+        self._token = 0
+        self.setObjectName("taskHoverPreview")
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setAccessibleName("Task details")
+        self.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self._apply_style()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.addWidget(QLabel("▸ TASK // INSPECT"))
+        self.browser = QTextBrowser()
+        self.browser.setFont(self.font())
+        self.browser.setFocusPolicy(Qt.NoFocus)
+        self.browser.setOpenLinks(False)
+        self.browser.setOpenExternalLinks(False)
+        self.browser.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        layout.addWidget(self.browser)
+        self._signals = _NotesSignals(self)
+        self._signals.loaded.connect(self._notes_loaded)
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setInterval(150)
+        self._hover_timer.timeout.connect(self._check_pointer)
+        self._viewport.installEventFilter(self)
+        view.installEventFilter(self)
+        for bar in (view.verticalScrollBar(), view.horizontalScrollBar()):
+            bar.valueChanged.connect(self.hide)
+        view.model().modelReset.connect(self.hide)
+        view.model().rowsRemoved.connect(self.hide)
+
+    def _apply_style(self):
+        inspector = self._inspector_colors = task_inspector_colors(self.view)
+        self.setStyleSheet(
+            f"QFrame#taskHoverPreview {{ background:{inspector.BACKGROUND}; border:1px solid {inspector.ACCENT}; border-radius:8px; }}"
+            f"QLabel {{ color:{inspector.TITLE}; background:transparent; border:none; padding:3px; font-weight:bold; }}"
+            f"QTextBrowser {{ background:{inspector.SURFACE}; color:{inspector.TEXT}; border:none; }}"
+        )
+
+    def eventFilter(self, obj, event):
+        if obj is self._viewport and event.type() == QEvent.ToolTip:
+            item = self.view.itemAt(event.pos())
+            task = item.data(0, Qt.UserRole) if isinstance(self.view, QTreeWidget) and item else item.data(Qt.UserRole) if item else None
+            if task and task.get("status") in ("todo", "done") and task.get("path"):
+                rect = self.view.visualItemRect(item).intersected(self.view.viewport().rect())
+                rect.moveTopLeft(self.view.viewport().mapToGlobal(rect.topLeft()))
+                self.show_task(task, rect, pointer=event.globalPos())
+                event.accept()
+                return True
+            self.hide()
+        if event.type() in (QEvent.Hide, QEvent.KeyPress, QEvent.MouseButtonPress, QEvent.Wheel):
+            self.hide()
+        return False
+
+    def show_task(self, task, anchor, *, pointer=None):
+        self._apply_style()
+        self._token += 1
+        self._task, self._anchor = dict(task), QRect(anchor)
+        self._pointer = QPoint(pointer) if pointer is not None else self._anchor.center()
+        self._column = self.column_label(task) if self.column_label else ""
+        self._render("Loading notes…")
+        self.show()
+        self._hover_timer.start()
+        loader = self.loader_factory() if self.loader_factory else self.notes_loader
+        QThreadPool.globalInstance().start(_NotesRequest(
+            self._signals, self._token, loader, dict(task)))
+
+    def _render(self, notes, error=""):
+        self.browser.setHtml(task_inspector_html(self._task, notes, column=self._column, error=error, colors=self._inspector_colors))
+        bounds = popup_available_geometry(anchor=self._pointer, parent=self.view)
+        right_side = self._pointer.x() <= bounds.center().x()
+        below = self._pointer.y() <= bounds.center().y()
+        horizontal_room = (bounds.right() - self._pointer.x() if right_side else self._pointer.x() - bounds.left()) - 28
+        vertical_room = (bounds.bottom() - self._pointer.y() if below else self._pointer.y() - bounds.top()) - 28
+        width = max(1, min(580, horizontal_room))
+        self.browser.document().setTextWidth(max(1, width - 40))
+        height = min(round(self.browser.document().size().height()) + 62, vertical_room)
+        self.resize(width, max(1, height))
+        x = self._pointer.x() + 16 if right_side else self._pointer.x() - width - 16
+        y = self._pointer.y() + 16 if below else self._pointer.y() - self.height() - 16
+        self.move(clamp_popup_top_left(QPoint(x, y), self.size(), bounds, margin=12))
+
+    def _notes_loaded(self, token, notes, error):
+        if token == self._token and self.isVisible():
+            self._render(notes, error)
+
+    def _check_pointer(self):
+        point = QCursor.pos()
+        if (not self.view.isVisible() or not (
+                self.frameGeometry().contains(point) or self._anchor.adjusted(-14, -14, 14, 14).contains(point))):
+            self.hide()
+
+    def hideEvent(self, event):
+        self._token += 1
+        self._hover_timer.stop()
+        super().hideEvent(event)

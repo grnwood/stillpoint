@@ -15,6 +15,113 @@ from sp.app.ui.task_board import TaskBoardWindow, moved_tags, parse_filter, plac
 from sp.app.ui.task_panel import TaskPanel
 
 
+def test_board_restores_window_geometry_after_relaunch(qtbot, tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    token = config.push_active_vault_context(str(vault))
+    try:
+        board = TaskBoardWindow(vault)
+        qtbot.addWidget(board)
+        board.show()
+        board.setGeometry(10, 50, 760, 600)
+        QTest.qWait(20)
+        expected = board.geometry()
+        board.close()
+        assert config.load_dialog_geometry("task_board")
+        reopened = TaskBoardWindow(vault)
+        qtbot.addWidget(reopened)
+        reopened.show()
+        QTest.qWait(20)
+        assert reopened.geometry() == expected
+        reopened.close()
+    finally:
+        config.reset_active_vault_context(token)
+
+
+def test_card_task_keys_dispatch_without_modified_key_conflicts(qtbot):
+    from PySide6.QtWidgets import QListWidgetItem
+    calls = []
+    board = SimpleNamespace(lists=[], _refreshing=False,
+                            task_command=lambda task, command: calls.append((task, command)))
+    cards = task_board.BoardList(board, 0)
+    board.lists.append(cards)
+    qtbot.addWidget(cards)
+    item = QListWidgetItem("Task")
+    task = {"id": "1"}
+    item.setData(Qt.UserRole, task)
+    cards.addItem(item)
+    cards.setCurrentItem(item)
+    for key, command in ((Qt.Key_E, "edit"), (Qt.Key_D, "due"), (Qt.Key_S, "start"),
+                         (Qt.Key_T, "tags"), (Qt.Key_R, "remove_indicators")):
+        QTest.keyClick(cards, key)
+        assert calls[-1] == (task, command)
+    QTest.keyClick(cards, Qt.Key_M)
+    assert len(calls) == 5
+
+
+@pytest.mark.parametrize("key", [Qt.Key_L, Qt.Key_Right])
+def test_enter_opens_lone_card_after_cross_column_navigation(qtbot, key):
+    from PySide6.QtWidgets import QListWidgetItem
+    calls = []
+    board = SimpleNamespace(lists=[], _refreshing=False, edit_task=calls.append)
+    for lane in range(3):
+        cards = task_board.BoardList(board, lane)
+        board.lists.append(cards)
+        qtbot.addWidget(cards)
+    task = {"id": "second-column"}
+    item = QListWidgetItem("Only card")
+    item.setData(Qt.UserRole, task)
+    board.lists[1].addItem(item)
+    QTest.keyClick(board.lists[0], key)
+    assert board.lists[1].currentItem() is item
+    QTest.keyClick(board.lists[1], Qt.Key_Return)
+    assert calls == [task]
+    # A lone card must remain keyboard-accessible even if Qt loses its index.
+    board.lists[1].setCurrentRow(-1)
+    QTest.keyClick(board.lists[1], Qt.Key_Enter)
+    assert calls == [task, task]
+
+
+def test_board_task_editor_receives_vi_and_notes_without_page_move(qapp, tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    page = vault / "Tasks" / "Tasks.md"
+    destination = vault / "Projects" / "Launch" / "Launch.md"
+    for path in (page, destination):
+        path.parent.mkdir(parents=True)
+    page.write_text("- [ ] Call Sarah @phone\n\tAn existing note\n")
+    destination.write_text("# Launch\n")
+    token = config.push_active_vault_context(str(vault))
+    try:
+        indexer.index_page("/Tasks/Tasks.md", page.read_text())
+        indexer.index_page("/Projects/Launch/Launch.md", destination.read_text())
+        monkeypatch.setattr(config, "load_task_board_filter", lambda: "")
+        monkeypatch.setattr(config, "load_vi_mode_enabled", lambda: True)
+        monkeypatch.setattr(config, "load_vault_accent_color", lambda: "#bd5895")
+        board = TaskBoardWindow(vault)
+        try:
+            calls = []
+            class Editor:
+                def __init__(self, item, parent, **kwargs):
+                    assert item["notes"] == "\tAn existing note"
+                    calls.append(kwargs)
+                def exec(self): return 0
+            monkeypatch.setattr(task_board, "TaskQuickEditor", Editor)
+            task = next(iter(board.tasks.values()))
+            board.task_command(task, "edit")
+            assert calls[0]["vi_mode"]
+            assert calls[0]["vault_accent_color"] == "#bd5895"
+            assert calls[0]["focus_field"] == "text"
+            assert "phone" in calls[0]["known_tags"]
+            assert "page_search" not in calls[0]
+            labels = [action.text() for action in board.lists[0]._card_menu(task).actions()]
+            assert "Set Due Date… (D)" in labels
+            assert "Move… (M)" not in labels
+        finally:
+            board.close()
+    finally:
+        config.reset_active_vault_context(token)
+
+
 def test_board_filter_and_stage_tags_use_task_own_tags():
     assert parse_filter("@ProjectX @phase1 draft") == ("draft", ["projectx", "phase1"])
     stages = ["@stage_next", "@stage_doing", "@stage_blocked"]
@@ -25,6 +132,74 @@ def test_board_filter_and_stage_tags_use_task_own_tags():
     ]
     assert stage_for_task({"status": "done"}, "- [x] Child @stage_next\n", stages) == 4
     assert place_task(["a", "hidden", "b"], "b", ["a"], 0) == ["b", "a", "hidden"]
+
+
+@pytest.mark.parametrize("light", [False, True])
+def test_board_task_editor_matches_main_window_appearance(qapp, tmp_path, monkeypatch, light):
+    from PySide6.QtGui import QColor, QPalette
+    from PySide6.QtWidgets import QLabel, QWidget
+    from sp.app.ui import theme
+    from sp.app.ui.task_quick_editor import TaskQuickEditor
+
+    vault = tmp_path / "vault"
+    page = vault / "Tasks" / "Tasks.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("- [ ] Call Sarah\n\tAn existing note\n")
+    token = config.push_active_vault_context(str(vault))
+    original_palette, original_font = qapp.palette(), qapp.font()
+    background, surface, text = ("#f4f0e8", "#ffffff", "#242126") if light else ("#242129", "#16151b", "#eee9f1")
+    overrides = {"page_editor_window.base.bg": background,
+                 "markdown_editor.base.bg": surface, "markdown_editor.base.text": text}
+    original_theme_value = theme.theme_value
+    monkeypatch.setattr(theme, "theme_value", lambda key, default=None:
+                        overrides.get(key, original_theme_value(key, default)))
+    monkeypatch.setattr(config, "load_vault_accent_color", lambda: "#bd5895")
+    monkeypatch.setattr(config, "load_application_font", lambda: original_font.family())
+    monkeypatch.setattr(config, "load_application_font_size", lambda: 16)
+    monkeypatch.setattr(config, "load_task_board_filter", lambda: "")
+    board = main_parent = main_editor = None
+    try:
+        indexer.index_page("/Tasks/Tasks.md", page.read_text())
+        board = TaskBoardWindow(vault)
+        assert board.palette().color(QPalette.Window).name() == background
+        assert qapp.font().pointSize() == 16
+        task = next(iter(board.tasks.values()))
+        # The main window applies this same application palette before editing.
+        main_parent = QWidget()
+        main_editor = TaskQuickEditor(dict(task, notes="\tAn existing note"), main_parent,
+                                      vault_accent_color="#bd5895")
+        # A stale parent palette must not leak into a newly opened board editor.
+        stale = board.palette()
+        stale.setColor(QPalette.Window, QColor("#ff0000"))
+        board.setPalette(stale)
+        inspected = []
+
+        def inspect_editor(editor):
+            inspected.append(editor)
+            qapp.processEvents()
+            assert editor.styleSheet() == main_editor.styleSheet()
+            assert editor.size() == main_editor.size()
+            assert editor.font() == main_editor.font()
+            for role in (QPalette.Window, QPalette.Base, QPalette.Text, QPalette.Highlight):
+                assert editor.palette().color(role) == main_editor.palette().color(role)
+            assert editor.text_edit.toPlainText() == main_editor.text_edit.toPlainText()
+            assert [label.text() for label in editor.findChildren(QLabel, "taskInspectorKey")] == [
+                label.text() for label in main_editor.findChildren(QLabel, "taskInspectorKey")]
+            return 0
+
+        monkeypatch.setattr(TaskQuickEditor, "exec", inspect_editor)
+        board.edit_task(task)
+        assert len(inspected) == 1
+    finally:
+        if main_editor is not None:
+            main_editor.close()
+        if main_parent is not None:
+            main_parent.close()
+        if board is not None:
+            board.close()
+        qapp.setPalette(original_palette)
+        qapp.setFont(original_font)
+        config.reset_active_vault_context(token)
 
 
 def test_board_filters_moves_and_undoes_markdown_tasks(qapp, tmp_path: Path, monkeypatch):
@@ -73,6 +248,7 @@ def test_board_filters_moves_and_undoes_markdown_tasks(qapp, tmp_path: Path, mon
 
 def test_board_launches_independent_process(tmp_path: Path, monkeypatch):
     calls = []
+    monkeypatch.setattr(task_board, "activate_running_board", lambda: False)
     monkeypatch.setattr(task_board.subprocess, "Popen", lambda command, **kwargs: calls.append((command, kwargs)))
     task_board.launch(tmp_path)
     command, kwargs = calls[0]
@@ -470,6 +646,62 @@ def test_date_filters_and_escape_clear_from_cards_and_search(board_setup):
     assert [task["text"] for task in board.tasks.values()] == ["Second"]
 
 
+@pytest.mark.parametrize("focus", ["cards", "toolbar", "filter"])
+def test_escape_selects_first_card_then_tag_typing_focuses_filter(board_setup, monkeypatch, focus):
+    board, _, _ = board_setup
+    monkeypatch.setattr(board, "task_command", lambda *args: pytest.fail("Typing a tag invoked a card action"))
+    board.filter_edit.setText("First")
+    board._filter_timer.stop()
+    board._filter_changed()
+    target = {"cards": board.lists[1], "toolbar": board.save_filter_button,
+              "filter": board.filter_edit}[focus]
+    target.setFocus()
+    QTest.keyClick(target, Qt.Key_Escape)
+    first = next(cards for cards in board.lists if cards.count())
+    assert first.hasFocus()
+    assert first.currentRow() == 0
+    assert board.filter_edit.text() == ""
+    QTest.keyClicks(board.focusWidget(), "@")
+    assert board.filter_edit.hasFocus()
+    assert board.filter_edit.text() == "@"
+    QTest.keyClicks(board.focusWidget(), "stage_next")
+    assert board.filter_edit.text() == "@stage_next"
+    board._filter_timer.stop()
+    board._filter_changed()
+    assert board.filter_edit.hasFocus()
+    assert len(board.tasks) == 4
+
+
+def test_find_shortcut_focuses_filter_and_typing_preserves_card_navigation(board_setup):
+    from PySide6.QtGui import QKeySequence
+    board, _, _ = board_setup
+    board.clear_filters()
+    cards = board.lists[1]
+    QTest.keyClick(cards, Qt.Key_J)
+    assert cards.currentRow() == 1
+    assert cards.hasFocus()
+    QTest.keyClicks(cards, "w")
+    assert board.filter_edit.hasFocus()
+    assert board.filter_edit.text() == "w"
+    board.clear_filters()
+    QTest.keySequence(board.focusWidget(), QKeySequence(QKeySequence.Find))
+    assert board.filter_edit.hasFocus()
+    QTest.keyClicks(board.filter_edit, "filter")
+    assert board.filter_edit.text() == "filter"
+
+
+def test_escape_on_empty_board_keeps_card_area_ready_for_typing(board_setup):
+    board, page, _ = board_setup
+    page.write_text("# No tasks\n")
+    indexer.index_page("/Project/Project.md", page.read_text())
+    board.clear_filters()
+    assert board.lists[0].hasFocus()
+    assert not any(cards.count() for cards in board.lists)
+    QTest.keyClicks(board.focusWidget(), "@")
+    assert board.filter_edit.hasFocus()
+    assert board.filter_edit.text() == "@"
+
+
 def test_vi_enter_and_saved_filter_chooser_with_modified_keys(board_setup, monkeypatch):
     board, _, _ = board_setup
     cards = board.lists[1]
@@ -493,6 +725,82 @@ def test_vi_enter_and_saved_filter_chooser_with_modified_keys(board_setup, monke
     assert board.filter_edit.text() == "Second"
     assert [task["text"] for task in board.tasks.values()] == ["Second"]
     assert not board.windowIcon().isNull()
+
+
+def test_refresh_preserves_current_card_when_board_list_loses_focus(board_setup, monkeypatch):
+    board, _, _ = board_setup
+    cards = board.lists[1]
+    cards.setCurrentRow(1)
+    task = cards.currentItem().data(Qt.UserRole)
+    board.filter_edit.setFocus()
+    board.refresh()
+    assert cards.currentItem() is not None
+    assert cards.currentItem().data(Qt.UserRole)["id"] == task["id"]
+    opened = []
+    monkeypatch.setattr(board, "edit_task", opened.append)
+    cards.setFocus()
+    QTest.keyClick(cards, Qt.Key_Return)
+    assert opened[0]["id"] == task["id"]
+
+
+@pytest.mark.parametrize("right,left", [(Qt.Key_L, Qt.Key_H), (Qt.Key_Right, Qt.Key_Left)])
+@pytest.mark.parametrize("modifiers", [Qt.NoModifier, Qt.KeypadModifier])
+def test_one_key_moves_to_adjacent_column(board_setup, qapp, right, left, modifiers):
+    board, _, _ = board_setup
+    source = board.lists[1]
+    source.setFocus()
+    source.setCurrentRow(0)
+    qapp.processEvents()
+    for key, expected in ((right, 2), (right, 3), (left, 2), (left, 1), (left, 1), (right, 2)):
+        QTest.keyClick(qapp.focusWidget(), key, modifiers)
+        qapp.processEvents()
+        assert qapp.focusWidget() is board.lists[expected]
+        if board.lists[expected].count():
+            assert board.lists[expected].currentItem() is not None
+            assert board.lists[expected].currentItem().isSelected()
+
+
+@pytest.mark.parametrize("right,left", [(Qt.Key_L, Qt.Key_H), (Qt.Key_Right, Qt.Key_Left)])
+@pytest.mark.parametrize("modifiers", [Qt.NoModifier, Qt.KeypadModifier])
+def test_horizontal_card_navigation_skips_empty_columns(qtbot, qapp, right, left, modifiers):
+    from PySide6.QtWidgets import QMainWindow, QWidget, QHBoxLayout, QListWidgetItem
+    board = QMainWindow()
+    board.lists = []
+    board._refreshing = False
+    body = QWidget()
+    layout = QHBoxLayout(body)
+    board.setCentralWidget(body)
+    for lane in range(5):
+        cards = task_board.BoardList(board, lane)
+        board.lists.append(cards)
+        layout.addWidget(cards)
+        if lane in (0, 2, 4):
+            item = QListWidgetItem(f"Card in {lane}")
+            item.setData(Qt.UserRole, {"id": str(lane)})
+            cards.addItem(item)
+    qtbot.addWidget(board)
+    board.lists[0].setFocus()
+    board.lists[0].setCurrentRow(0)
+    qapp.processEvents()
+    for key, expected in ((right, 2), (right, 4), (right, 4), (left, 2), (left, 0), (left, 0)):
+        QTest.keyClick(qapp.focusWidget(), key, modifiers)
+        qapp.processEvents()
+        assert qapp.focusWidget() is board.lists[expected]
+        selected = [(index, cards.row(item)) for index, cards in enumerate(board.lists) for item in cards.selectedItems()]
+        assert selected == [(expected, 0)]
+
+
+@pytest.mark.parametrize("key,modifiers", [(Qt.Key_L, Qt.NoModifier), (Qt.Key_Right, Qt.KeypadModifier)])
+def test_window_navigation_resumes_from_last_column(board_setup, qapp, key, modifiers):
+    board, _, _ = board_setup
+    board.lists[2].setFocus()
+    board.lists[2].setCurrentRow(0)
+    qapp.processEvents()
+    # Reproduce a navigation key arriving at the window after toolbar focus.
+    board.save_filter_button.setFocus()
+    QTest.keyClick(qapp.focusWidget(), key, modifiers)
+    qapp.processEvents()
+    assert qapp.focusWidget() is board.lists[3]
 
 
 def test_multi_page_move_done_and_undo_restore_every_page(board_setup):

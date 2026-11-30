@@ -96,8 +96,7 @@ _GROUPS = {
         ("Zoom in / out", "Ctrl++ / Ctrl+-", ""),
     ),
     "Task editor and review": (
-        ("Task editor: save and open next task", "Ctrl+Enter", ""),
-        ("Task editor: focus destination", "Ctrl+L", ""),
+        ("Task editor: save and close", "Ctrl+Enter", ""),
         ("Git diff: next / previous change", "Ctrl+J / Ctrl+K / Shift+J / Shift+K", ""),
         ("Quick Capture review: move", "M", ""),
         ("Quick Capture review: undo", "Ctrl+Z", ""),

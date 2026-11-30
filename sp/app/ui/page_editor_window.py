@@ -42,7 +42,7 @@ from PySide6.QtCore import QSize
 from .find_replace_bar import FindReplaceBar
 from .markdown_editor import MarkdownEditor, MARKDOWN_IMAGE_WIDTH_OPTIONS
 from .markdown_preview import MarkdownReadingView
-from .keyboard_shortcuts import is_vi_navigation_chord, primary_modifier_label
+from .keyboard_shortcuts import is_vi_navigation_chord, primary_modifier_label, shortcut_hint
 from .canvas_navigation import install_primary_wheel_zoom
 from .insert_link_dialog import InsertLinkDialog
 from .date_insert_dialog import DateInsertDialog
@@ -440,10 +440,10 @@ class PageEditorWindow(QMainWindow):
         def dispatch(command):
             if not self._prepare_task_action():
                 return
-            if command in ("edit", "tags", "move"):
+            if command in ("edit", "tags"):
                 self._edit_task_from_page_editor(
                     block_number, anchor_pos,
-                    focus_field={"tags": "tags", "move": "destination"}.get(command),
+                    focus_field={"tags": "tags"}.get(command),
                 )
             elif command in ("due", "start"):
                 self._show_task_date_menu(task, command, anchor_pos)
@@ -583,6 +583,9 @@ class PageEditorWindow(QMainWindow):
             task["path"] = self._source_path
             task["line"] = line_index + 1
             task["id"] = f"{self._source_path}:{line_index + 1}"
+            from sp.app.task_mutations import TaskMutationTarget, task_editor_notes
+            task["notes"] = task_editor_notes(self.editor.to_markdown(),
+                TaskMutationTarget(self._source_path, line_index + 1, task["text"], task["status"]))
         except Exception as exc:
             QMessageBox.warning(self, "Edit Task", str(exc))
             return
@@ -592,7 +595,6 @@ class PageEditorWindow(QMainWindow):
             self,
             focus_field=focus_field,
             known_tags=self._task_editor_known_tags(),
-            page_search=self._task_destination_pages,
             anchor_pos=anchor_pos if isinstance(anchor_pos, QPoint) else None,
             vi_mode=bool(self._vi_enabled),
             vault_accent_color=getattr(self.editor, "_vault_accent_color", None),
@@ -620,7 +622,8 @@ class PageEditorWindow(QMainWindow):
             "tags": values["tags"],
             "start": values["start"],
             "due": values["due"],
-            "destination": self._normalize_task_destination(values.get("destination")),
+            "notes": values.get("notes", task["notes"]),
+            "expected_notes": values.get("expected_notes", task["notes"]),
         }
         if not self._mutate_task_from_page_editor(task, changes):
             return
@@ -912,7 +915,7 @@ class PageEditorWindow(QMainWindow):
         self._reading_action.blockSignals(True)
         self._reading_action.setChecked(enabled)
         self._reading_action.blockSignals(False)
-        self._reading_action.setToolTip("Switch to editing" if enabled else "Switch to Reading View (Ctrl+Space)")
+        self._reading_action.setToolTip(shortcut_hint("Switch to editing" if enabled else "Switch to Reading View (Ctrl+Space)"))
         self._reading_theme_action.setVisible(enabled)
         self._reading_options_action.setVisible(enabled)
         if persist:

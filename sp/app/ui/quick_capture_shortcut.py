@@ -10,6 +10,7 @@ from PySide6.QtGui import QKeySequence
 from sp.app import config
 
 from .recording_hotkeys import RecordingHotkeys
+from .keyboard_shortcuts import shortcut_hint, shortcut_modifiers_label
 
 
 def quick_capture_hotkey_error(keys: QKeySequence) -> str:
@@ -17,10 +18,11 @@ def quick_capture_hotkey_error(keys: QKeySequence) -> str:
         return ""
     modifiers = keys[0].keyboardModifiers()
     key = keys[0].key()
-    if keys.count() != 1 or not modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
-        return "Choose one shortcut using Ctrl, Alt, or the system modifier."
+    function_key = Qt.Key_F1 <= key <= Qt.Key_F12
+    if keys.count() != 1 or (not function_key and not modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)):
+        return f"Choose F1–F12, or one shortcut using {shortcut_modifiers_label()}."
     if modifiers == Qt.AltModifier and Qt.Key_A <= key <= Qt.Key_Z:
-        return "Alt+letter shortcuts are reserved for menu access."
+        return shortcut_hint("Alt+letter shortcuts are reserved for menu access.")
     if not (
         Qt.Key_A <= key <= Qt.Key_Z or Qt.Key_0 <= key <= Qt.Key_9 or Qt.Key_F1 <= key <= Qt.Key_F12
         or key in (Qt.Key_Space, Qt.Key_Tab, Qt.Key_Return, Qt.Key_Enter)

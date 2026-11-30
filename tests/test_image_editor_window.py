@@ -225,6 +225,84 @@ def test_canvas_save_shortcut_and_tool_buttons_work_in_window(qtbot, image_path)
     window.close()
 
 
+def test_toolbar_stays_in_header_and_selected_tool_stays_checked(qtbot, qapp, image_path):
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    toolbar = window.canvas.toolbar
+    for tool, button in window.canvas.tool_buttons.items():
+        button.click()
+        qapp.processEvents()
+        assert window.canvas.tool == tool
+        assert button.isChecked()
+        assert all(other.isChecked() == (name == tool) for name, other in window.canvas.tool_buttons.items())
+        assert toolbar.isVisible()
+        assert toolbar.geometry().bottom() < window.scroll.geometry().top()
+        assert all(other.isVisible() for other in window.canvas.tool_buttons.values())
+    window.close()
+
+
+@pytest.mark.parametrize("target_name", ["viewport", "canvas", "toolbar", "text"])
+@pytest.mark.parametrize("modifier", [Qt.ControlModifier, Qt.MetaModifier])
+def test_macos_image_editor_quit_closes_only_image_window(qtbot, qapp, monkeypatch, image_path, target_name, modifier):
+    from PySide6.QtGui import QAction, QKeySequence
+    from PySide6.QtWidgets import QMainWindow
+    import shiboken6
+    monkeypatch.setattr(screen_capture.sys, "platform", "darwin")
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    host = QMainWindow()
+    qtbot.addWidget(host)
+    quits = []
+    quit_action = QAction("Quit StillPoint", host)
+    quit_action.setShortcut(QKeySequence("Ctrl+Q"))
+    quit_action.setShortcutContext(Qt.ApplicationShortcut)
+    quit_action.triggered.connect(lambda: quits.append(True))
+    host.addAction(quit_action)
+    window = module.ImageEditorWindow(image_path, host)
+    qtbot.addWidget(window)
+    assert window.parentWidget() is None
+    assert window.windowModality() == Qt.NonModal
+    assert not window.testAttribute(Qt.WA_QuitOnClose)
+    target = {"viewport": window.scroll.viewport(), "canvas": window.canvas,
+              "toolbar": window.save_as_button, "text": window.canvas.text_editor}[target_name]
+    if target_name == "text":
+        window.canvas._begin_text(QPointF(40, 70))
+        QTest.keyClicks(target, "A draft")
+    window.activateWindow()
+    target.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(target, Qt.Key_Q, modifier)
+    assert not shiboken6.isValid(window) or not window.isVisible()
+    assert host.isVisible()
+    assert not quits
+    host.activateWindow()
+    host.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(host, Qt.Key_Q, Qt.ControlModifier)
+    assert quits == [True]
+
+
+def test_macos_image_close_honors_cancel_and_native_quit(qtbot, qapp, monkeypatch, image_path):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QMainWindow
+    monkeypatch.setattr(screen_capture.sys, "platform", "darwin")
+    host = QMainWindow()
+    qtbot.addWidget(host)
+    window = module.ImageEditorWindow(image_path, host)
+    qtbot.addWidget(window)
+    add_line(window)
+    window.activateWindow()
+    window.canvas.setFocus()
+    qapp.processEvents()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+    QTest.keyClick(window.canvas, Qt.Key_Q, Qt.ControlModifier)
+    assert window.isVisible()
+    assert host.isVisible()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    assert window._save_keys.eventFilter(qapp, QEvent(QEvent.Quit))
+    assert not window.isVisible()
+    assert host.isVisible()
+
+
 def test_zoomed_view_maps_drawing_to_original_pixels_and_ctrl_s_saves(qtbot, image_path):
     window = module.ImageEditorWindow(image_path)
     qtbot.addWidget(window)

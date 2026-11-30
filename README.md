@@ -469,6 +469,8 @@ While StillPoint is running, press **Ctrl+Alt+Space** (macOS **Control+Option+Sp
 
 Choose a vault and destination in the capture window. StillPoint remembers the last vault you picked across app restarts. You can also open Quick Capture from the **Tools** menu.
 
+Quick Capture runs in a separate companion process on macOS, Linux, and Windows, so its shortcut can bring forward the capture window without raising the main StillPoint window. Repeated invocations focus the existing capture window and retain its draft. Vault access, attachments, capture history, and undo still use the running StillPoint instance.
+
 Scripts can still send text to the main StillPoint executable:
 
 ```bash

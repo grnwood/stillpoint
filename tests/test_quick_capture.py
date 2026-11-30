@@ -114,6 +114,39 @@ def test_quick_capture_overlay_uses_persistent_tool_window_flags(qtbot) -> None:
     assert overlay.isModal() is False
 
 
+def test_quick_capture_present_focuses_input_after_async_activation(qtbot, qapp, monkeypatch):
+    from PySide6.QtCore import QEvent
+    from sp.app.ui import quick_capture_overlay as capture
+    activations = []
+    monkeypatch.setattr(capture, "_activate_capture_application", lambda: activations.append(True))
+    monkeypatch.setattr(capture.QApplication, "applicationState", lambda: Qt.ApplicationActive)
+    overlay = QuickCaptureOverlay(parent=None, on_capture=lambda *args: None)
+    qtbot.addWidget(overlay)
+    active = [False]
+    monkeypatch.setattr(overlay, "isActiveWindow", lambda: active[0])
+    overlay.input.setPlainText("An unfinished thought")
+    overlay.present()
+    assert activations == [True]
+    assert overlay._focus_on_activation
+    overlay.capture_btn.setFocus()
+    active[0] = True
+    overlay.changeEvent(QEvent(QEvent.ActivationChange))
+    assert overlay.focusWidget() is overlay.input
+    assert not overlay._focus_on_activation
+    # Later activation must not steal focus from a destination being edited.
+    overlay.capture_btn.setFocus()
+    overlay.changeEvent(QEvent(QEvent.ActivationChange))
+    assert overlay.focusWidget() is overlay.capture_btn
+    # Invoking capture again explicitly restores the input, retaining the draft.
+    overlay.present()
+    qapp.processEvents()
+    assert len(activations) == 2
+    assert overlay.focusWidget() is overlay.input
+    assert overlay.input.toPlainText() == "An unfinished thought"
+    overlay.hide()
+    assert not overlay._focus_on_activation
+
+
 def test_quick_capture_overlay_stays_visible_when_focus_moves(qtbot) -> None:
     overlay = QuickCaptureOverlay(parent=None, on_capture=lambda text, attachments, vault_path: None)
     other = QWidget()

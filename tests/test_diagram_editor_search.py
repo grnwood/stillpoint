@@ -44,6 +44,23 @@ def test_primary_find_and_replace_use_stillpoint_bar(surface):
     assert surface.editor.toPlainText() == original
 
 
+def test_vi_escape_keeps_edit_position_then_moves_to_line_start(surface):
+    editor = surface.editor
+    editor.set_vi_mode_enabled(True)
+    cursor = editor.textCursor()
+    cursor.setPosition(len("node one\nnode "))
+    editor.setTextCursor(cursor)
+    QTest.keyClick(editor, Qt.Key_I)
+    QTest.keyClicks(editor, "new ")
+    position = editor.textCursor().position()
+    QTest.keyClick(editor, Qt.Key_Escape)
+    assert not editor._vi_insert_mode
+    assert editor.textCursor().position() == position
+    QTest.keyClick(editor, Qt.Key_Escape)
+    assert editor.textCursor().blockNumber() == 1
+    assert editor.textCursor().positionInBlock() == 0
+
+
 def test_vi_slash_find_repeat_and_previous_preserve_navigation_mode(surface, monkeypatch):
     monkeypatch.setattr(config, "load_vi_mode_enabled", lambda: True)
     surface.editor.set_vi_mode_enabled(True)

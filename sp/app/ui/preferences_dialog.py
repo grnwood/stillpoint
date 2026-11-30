@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QWidget,
     QFileDialog,
-    QKeySequenceEdit,
     QFrame,
     QRadioButton,
     QToolButton,
@@ -43,6 +42,7 @@ from PySide6.QtGui import QFontDatabase, QFont, QKeySequence
 from PySide6.QtWidgets import QApplication
 
 from sp.app import config
+from .global_hotkey_edit import GlobalHotkeyEdit
 from sp.app.external_launch import open_path_in_system
 from sp.logging_flags import log_enabled
 from . import theme as theme_module
@@ -275,7 +275,7 @@ class PreferencesDialog(QDialog):
 
         row_capture_hotkey = QHBoxLayout()
         row_capture_hotkey.addWidget(QLabel("Quick Capture Hotkey (global):"))
-        self.quick_capture_hotkey_edit = QKeySequenceEdit()
+        self.quick_capture_hotkey_edit = GlobalHotkeyEdit()
         self.quick_capture_hotkey_edit.setMaximumSequenceLength(1)
         self.quick_capture_hotkey_edit.setToolTip("Works while StillPoint is running. Clear to disable.")
         self.quick_capture_hotkey_edit.setKeySequence(config.load_quick_capture_app_hotkey())

@@ -151,6 +151,58 @@ def test_screen_recording_action_is_beside_voice_note_and_in_palette(qapp, monke
     win.close()
 
 
+def test_task_board_view_action_is_found_by_board_and_kanban(qapp, monkeypatch, tmp_path):
+    from sp.app.ui import task_board
+    monkeypatch.setattr("sp.app.ui.main_window.config.load_task_boards_enabled", lambda: True)
+    monkeypatch.setattr("sp.app.ui.main_window.config.load_feature_tasks_enabled", lambda: True)
+    win = _build_main_window(qapp, monkeypatch)
+    win.vault_root = str(tmp_path)
+    win._remote_mode = False
+    calls = []
+    monkeypatch.setattr(task_board, "launch", calls.append)
+    try:
+        entries = win._collect_menu_actions()
+        action = win._action_task_board
+        assert ("View / Task Board (Kanban)", action) in entries
+        assert action.isVisible() and action.isEnabled()
+        for query in ("board", "kanban"):
+            win._command_bar.open(entries, query=query)
+            labels = [win._command_bar._list.item(row).text() for row in range(win._command_bar._list.count())]
+            assert "View / Task Board (Kanban)" in labels
+        action.trigger()
+        assert calls == [tmp_path]
+    finally:
+        win._command_bar.hide()
+        win.vault_root = None
+        win.close()
+
+
+def test_task_board_action_tracks_availability_in_menu_and_palette(qapp, monkeypatch, tmp_path):
+    enabled = [True]
+    monkeypatch.setattr("sp.app.ui.main_window.config.load_task_boards_enabled", lambda: enabled[0])
+    win = _build_main_window(qapp, monkeypatch)
+    win._feature_tasks_enabled = True
+    win.vault_root = str(tmp_path)
+    win._remote_mode = False
+    try:
+        assert any(action is win._action_task_board for _, action in win._collect_menu_actions())
+        for setting in ("preference", "remote", "tasks"):
+            enabled[0] = setting != "preference"
+            win._remote_mode = setting == "remote"
+            win._feature_tasks_enabled = setting != "tasks"
+            assert not any(action is win._action_task_board for _, action in win._collect_menu_actions())
+            assert not win._action_task_board.isVisible()
+        enabled[0] = True
+        win._remote_mode = False
+        win._feature_tasks_enabled = True
+        win.vault_root = None
+        win._sync_task_board_action()
+        assert not win._action_task_board.isEnabled()
+    finally:
+        win.vault_root = None
+        win.close()
+
+
 def test_global_recording_start_uses_current_page_and_checks_writability(qapp, monkeypatch):
     win = _build_main_window(qapp, monkeypatch)
     calls = []

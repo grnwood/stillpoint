@@ -8,6 +8,23 @@ from PySide6.QtCore import QCoreApplication
 from sp.app.ui import recording_hotkeys as hotkeys
 
 
+@pytest.mark.parametrize("sequence, modifiers", [("F1", set()), ("F12", set()),
+    ("Ctrl+F1", {"CTRL"}), ("P", {"CTRL", "ALT", "SHIFT"})])
+def test_function_shortcuts_keep_their_explicit_modifiers(sequence, modifiers):
+    assert hotkeys._binding_key(sequence) == (modifiers, sequence.split("+")[-1])
+    if sequence.startswith("F"):
+        assert hotkeys._binding_description(sequence) == sequence
+        assert hotkeys._portal_trigger(sequence) == sequence
+
+
+@pytest.mark.parametrize("sequence, valid", [("F1", True), ("F12", True), ("Ctrl+A", True),
+    ("A", False), ("Shift+A", False)])
+def test_quick_capture_validation_allows_bare_function_keys(sequence, valid):
+    from PySide6.QtGui import QKeySequence
+    from sp.app.ui.quick_capture_shortcut import quick_capture_hotkey_error
+    assert bool(quick_capture_hotkey_error(QKeySequence(sequence))) != valid
+
+
 def test_manager_registers_debounces_and_releases_native_bindings(qapp, monkeypatch):
     instances = []
 

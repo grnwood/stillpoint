@@ -1,10 +1,55 @@
 from __future__ import annotations
 
+import pytest
+
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QTreeWidgetItem
 
 from sp.app.ui.task_panel import TaskDateQuickMenu, TaskPanel, _shortcut_table_html
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_task_editor_loads_and_saves_notes_without_move(qtbot, monkeypatch, tmp_path, remote):
+    from types import SimpleNamespace
+    from sp.app import config
+    from sp.app.ui import task_panel as module
+    from sp.app.task_mutations import mutate_task, TaskMutationTarget
+    from PySide6.QtWidgets import QDialog
+    page = tmp_path / "Page" / "Page.md"
+    page.parent.mkdir()
+    page.write_text("☐ Task\n\tOld note\n☐ Next\n")
+    token = config.push_active_vault_context(str(tmp_path))
+    try:
+        panel = TaskPanel()
+        qtbot.addWidget(panel)
+        panel.vault_root = tmp_path
+        if remote:
+            def get(path, params):
+                assert path == "/api/file/raw"
+                assert params == {"path": "/Page/Page.md"}
+                return SimpleNamespace(raise_for_status=lambda: None, content=page.read_bytes())
+            panel._http_client = SimpleNamespace(get=get)
+        monkeypatch.setattr(panel, "_known_tags_for_editor", lambda: [])
+        class Editor:
+            save_and_next = False
+            def __init__(self, item, *args, **kwargs):
+                assert item["notes"] == "\tOld note"
+                assert kwargs["anchor_rect"] == panel._task_editor_anchor_rect()
+            def exec(self): return QDialog.Accepted
+            def values(self):
+                return {"text": "Task", "notes": "\tOld note\n\tNew note", "expected_notes": "\tOld note",
+                        "status": "todo", "priority": 0, "tags": [], "start": "", "due": ""}
+        monkeypatch.setattr(module, "TaskQuickEditor", Editor)
+        def apply(tasks, *, restore_list_focus, **changes):
+            assert "destination" not in changes
+            mutate_task(tmp_path, TaskMutationTarget("/Page/Page.md", 1, "Task", "todo"), **changes)
+            return True
+        monkeypatch.setattr(panel, "_apply_task_mutation", apply)
+        assert panel.edit_task({"path": "/Page/Page.md", "line": 1, "text": "Task", "status": "todo"})
+        assert page.read_text() == "☐ Task\n\tOld note\n\tNew note\n☐ Next\n"
+    finally:
+        config.reset_active_vault_context(token)
 
 
 def _add_task(
@@ -119,7 +164,7 @@ def test_e_opens_keyboard_editor(qtbot, monkeypatch) -> None:
     assert opened == [True]
 
 
-def test_m_opens_full_editor_with_destination_focused(qtbot, monkeypatch) -> None:
+def test_m_does_not_open_move_in_task_editor(qtbot, monkeypatch) -> None:
     panel = TaskPanel()
     qtbot.addWidget(panel)
     _add_task(panel)
@@ -128,7 +173,7 @@ def test_m_opens_full_editor_with_destination_focused(qtbot, monkeypatch) -> Non
 
     QTest.keyClick(panel.task_tree, Qt.Key_M)
 
-    assert opened == [{"focus_field": "destination"}]
+    assert opened == []
 
 
 def test_r_removes_selected_task_indicators(qtbot, monkeypatch) -> None:

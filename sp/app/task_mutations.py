@@ -181,7 +181,7 @@ def _task_block_end(lines: list[str], start: int) -> int:
     match = TASK_LINE_RE.match(lines[start])
     if not match:
         return start + 1
-    base_indent = len((match.group("indent") or "").replace("\t", "    "))
+    base_indent = len((match.group("indent") or "").expandtabs(4))
     end = start + 1
     while end < len(lines):
         line = lines[end]
@@ -189,7 +189,7 @@ def _task_block_end(lines: list[str], start: int) -> int:
             end += 1
             continue
         child = TASK_LINE_RE.match(line)
-        indent = len((line[: len(line) - len(line.lstrip())]).replace("\t", "    "))
+        indent = len((line[: len(line) - len(line.lstrip())]).expandtabs(4))
         if child and indent > base_indent:
             end += 1
             continue
@@ -198,6 +198,40 @@ def _task_block_end(lines: list[str], start: int) -> int:
             continue
         break
     return end
+
+
+def _task_notes_end(lines: list[str], start: int) -> int:
+    """A task owns continuation lines, never the next task's body."""
+    indent = TASK_LINE_RE.match(lines[start]).group("indent")
+    base_width = len(indent.expandtabs(4))
+    end = start + 1
+    while end < len(lines):
+        line = lines[end]
+        if line.strip():
+            leading = line[:len(line) - len(line.lstrip())]
+            if TASK_LINE_RE.match(line) or line.lstrip().startswith("#") or len(leading.expandtabs(4)) <= base_width:
+                break
+        end += 1
+    return end
+
+
+def task_editor_notes(content: str, target: TaskMutationTarget) -> str:
+    """Read the indented task body relative to the task's own indentation."""
+    lines = content.splitlines(keepends=True)
+    start = _locate_task_line(lines, target)
+    indent = TASK_LINE_RE.match(lines[start]).group("indent")
+    tail = lines[start + 1:_task_notes_end(lines, start)]
+    relative_lines = []
+    for line in tail:
+        if line.startswith(indent):
+            relative_lines.append(line[len(indent):])
+        elif line.strip():
+            # Tabs and spaces may express the same parent indentation.
+            leading = line[:len(line) - len(line.lstrip())]
+            relative_lines.append(leading.expandtabs(4)[len(indent.expandtabs(4)):] + line[len(leading):])
+        else:
+            relative_lines.append(line)
+    return "".join(relative_lines).rstrip("\r\n")
 
 
 def mutate_task(
@@ -213,6 +247,8 @@ def mutate_task(
     destination: Optional[str] = None,
     delete: bool = False,
     remove_indicators: bool = False,
+    notes: Optional[str] = None,
+    expected_notes: Optional[str] = None,
 ) -> dict:
     source_path = _normalized_path(target.path)
     resolved_source = files._resolve(vault_root, source_path)
@@ -238,6 +274,29 @@ def mutate_task(
     before_line = lines[line_index]
     block_end = _task_block_end(lines, line_index)
     original_tail = lines[line_index + 1 : block_end]
+    current_notes = task_editor_notes(content, target) if notes is not None else ""
+    if notes is not None and expected_notes is not None and current_notes != expected_notes:
+        raise TaskConflictError("The task notes changed while the editor was open. Reopen the task and try again.")
+    updated_tail = original_tail
+    if notes is not None and notes != current_notes:
+        indent = TASK_LINE_RE.match(before_line).group("indent")
+        notes_end = _task_notes_end(lines, line_index)
+        original_notes = lines[line_index + 1:notes_end]
+        # Preserve blank separators before the following page content.
+        separators = []
+        for tail_line in reversed(original_notes):
+            if tail_line.strip():
+                break
+            separators.insert(0, tail_line)
+        updated_tail = []
+        for note in notes.rstrip("\r\n").splitlines():
+            if not note.strip():
+                updated_tail.append("\n")
+            else:
+                relative = note if note[:1].isspace() else "\t" + note
+                updated_tail.append(indent + relative + "\n")
+        updated_tail.extend(separators)
+        updated_tail.extend(lines[notes_end:block_end])
     updated_line = ""
     if remove_indicators:
         updated_line = remove_task_indicators(before_line)
@@ -257,13 +316,15 @@ def mutate_task(
         del lines[line_index:block_end]
         after_files = {source_path: "".join(lines)}
     elif destination_path == source_path:
-        lines[line_index] = updated_line
+        if updated_tail and not updated_line.endswith("\n"):
+            updated_line += "\n"
+        lines[line_index:block_end] = [updated_line, *updated_tail]
         after_files = {source_path: "".join(lines)}
     else:
         destination_content = files.read_file(vault_root, destination_path, create_missing=False)
         before_files[destination_path] = destination_content
         del lines[line_index:block_end]
-        moved_block = updated_line + "".join(original_tail)
+        moved_block = updated_line + "".join(updated_tail)
         after_files = {
             source_path: "".join(lines),
             destination_path: _append_under_tasks(destination_content, moved_block),

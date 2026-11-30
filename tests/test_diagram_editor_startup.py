@@ -312,6 +312,89 @@ def test_plantuml_and_mermaid_save_source_and_emit_refresh_signal(
         window.close()
 
 
+@pytest.mark.parametrize("editor_class,suffix", [(PlantUMLEditorWindow, ".puml"), (MermaidEditorWindow, ".mmd")])
+@pytest.mark.parametrize("choice,external", [("cancel", "changed"), ("local", "changed"),
+    ("remote", "changed"), ("merged", "changed"), ("again", "changed"),
+    ("cancel", "deleted"), ("cancel", "same_timestamp")])
+def test_diagram_save_reviews_external_changes_and_preserves_versions(
+        qapp, qtbot, monkeypatch, tmp_path, editor_class, suffix, choice, external):
+    import os
+    from sp.app.ui import diagram_file_save
+    from sp.app.ui.diagram_recovery import load_recovery
+
+    _patch_common_editor_deps(monkeypatch)
+    monkeypatch.setenv("STILLPOINT_DIAGRAM_RECOVERY_DIR", str(tmp_path / "recovery"))
+    monkeypatch.setattr(editor_class, "_render", lambda self: None)
+    monkeypatch.setattr(mermaid_editor_window, "_inline_preview_preference_enabled", lambda: True)
+    monkeypatch.setattr(mermaid_editor_window, "_should_use_web_preview", lambda: False)
+    path = tmp_path / ("drawing" + suffix)
+    path.write_text("initial\n")
+    window = editor_class(str(path))
+    qtbot.addWidget(window)
+    if isinstance(window, PlantUMLEditorWindow):
+        _wait_for(qapp, lambda: window._startup_initialized)
+    window.editor.setPlainText("my edits\n")
+    baseline = window._disk_revision
+    old_stat = path.stat()
+    if external == "deleted":
+        path.unlink()
+        latest = ""
+    else:
+        path.write_text("changed\n")
+        latest = "changed\n"
+        if external == "same_timestamp":
+            os.utime(path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+    callbacks, dialogs, warnings = [], [], []
+    window._on_save = lambda content: (callbacks.append(content) is None, None)
+    monkeypatch.setattr(diagram_file_save.QMessageBox, "warning", lambda *args: warnings.append(args[1]))
+    class Review:
+        def __init__(self, disk, edits, *_args, **kwargs):
+            assert disk == latest
+            assert edits == "my edits\n"
+            assert kwargs["window_title"] == "Diagram Changed on Disk"
+            dialogs.append(True)
+            self.selected_source = "remote" if choice == "again" else choice
+        def exec(self):
+            if choice == "again":
+                path.write_text("another edit during review\n")
+            return 0 if choice == "cancel" else 1
+        def merged_text(self):
+            return "changed\nmy edits\n" if choice == "merged" else "my edits\n"
+    monkeypatch.setattr(diagram_file_save, "MergeConflictDialog", Review)
+    result = window._save_file()
+    assert dialogs == [True]
+    if choice in ("cancel", "again"):
+        assert not result
+        assert callbacks == []
+        assert window._disk_revision == baseline
+        assert window.editor.toPlainText() == "my edits\n"
+        assert window._is_dirty()
+        assert load_recovery(path).content == "my edits\n"
+        if external == "deleted":
+            assert not path.exists()
+        else:
+            assert path.read_text() == ("another edit during review\n" if choice == "again" else latest)
+        assert warnings == (["Diagram Changed Again"] if choice == "again" else [])
+        if choice == "cancel":
+            monkeypatch.setattr(window, "_confirm_close_changes", lambda: "save")
+            close_event = QCloseEvent()
+            window.closeEvent(close_event)
+            assert not close_event.isAccepted()
+            assert window.editor.toPlainText() == "my edits\n"
+            assert load_recovery(path).content == "my edits\n"
+            assert callbacks == []
+    else:
+        assert result
+        expected = latest if choice == "local" else "changed\nmy edits\n" if choice == "merged" else "my edits\n"
+        assert path.read_text() == expected
+        assert window.editor.toPlainText() == expected
+        assert not window._is_dirty()
+        assert callbacks == ([] if choice == "local" else [expected])
+        assert load_recovery(path) is None
+    monkeypatch.setattr(window, "_confirm_close_changes", lambda: "discard")
+    window.close()
+
+
 def test_diagram_recovery_snapshot_is_atomic_and_tracks_baseline(
         monkeypatch, tmp_path: Path) -> None:
     from sp.app.ui.diagram_recovery import (

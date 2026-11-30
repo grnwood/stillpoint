@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from markdown import markdown
 import platform
 
+from .keyboard_shortcuts import shortcut_hint
 from sp.app import config
 from .theme import theme_value
 
@@ -66,7 +67,7 @@ class OneShotChatInput(QTextEdit):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setPlaceholderText("Refine…  (Ctrl+Enter to send)")
+        self.setPlaceholderText(shortcut_hint("Refine…  (Ctrl+Enter to send)"))
         self.setAcceptRichText(False)
         self.setTabChangesFocus(False)
 
@@ -346,7 +347,7 @@ class OneShotPromptOverlay(QDialog):
         self.zoom_in_btn.clicked.connect(lambda: self._set_font_size(self._font_size + 1))
         input_row.addWidget(self.zoom_in_btn)
         self.send_btn = QToolButton(self)
-        self.send_btn.setToolTip("Send (Ctrl/Cmd+Enter)")
+        self.send_btn.setToolTip(shortcut_hint("Send (Ctrl+Enter)"))
         icon_path = _find_asset("send-message.svg")
         if icon_path:
             self.send_btn.setIcon(_load_tinted_icon(icon_path, size=18))
@@ -372,7 +373,7 @@ class OneShotPromptOverlay(QDialog):
         self.original_view.setPlainText(selected_text)
         self.review_tabs.setTabVisible(1, True)
         self.review_tabs.setCurrentIndex(1)
-        self.input.setPlaceholderText("How should this selection change? (Ctrl/Cmd+Enter to send)")
+        self.input.setPlaceholderText(shortcut_hint("How should this selection change? (Ctrl+Enter to send)"))
         self.accept_btn.setText("Replace Selection")
         self._status.setText("Enter an instruction to revise the selection")
         self._api_messages.append({"role": "system", "content":

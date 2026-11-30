@@ -41,6 +41,7 @@ from sp.markdown_html import vault_link_href, decode_vault_link_href
 import html
 
 # Use stillpoint_config for global config storage
+from .keyboard_shortcuts import shortcut_hint
 from sp.app import config, config as stillpoint_config
 from .theme import apply_menu_theme, theme_color, theme_value
 from .canvas_navigation import install_primary_wheel_zoom
@@ -2182,7 +2183,7 @@ class AIChatPanel(QtWidgets.QWidget):
         self.stop_btn.clicked.connect(self._cancel_active_operation)
         self.stop_btn.setFixedWidth(28)
         self.send_btn = QtWidgets.QToolButton()
-        self.send_btn.setToolTip("Send message (Ctrl+Enter)")
+        self.send_btn.setToolTip(shortcut_hint("Send message (Ctrl+Enter)"))
         send_icon = _load_icon("send-message.svg", QSize(10, 10))
         self.send_btn.setIcon(send_icon)
         self.send_btn.setIconSize(QSize(10, 10))

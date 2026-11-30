@@ -43,7 +43,7 @@ python -m sp.app.folder_navigator /path/to/folder
 - **View -> Show Hidden Files** controls dotfiles and other platform-hidden items.
 - A folder filter temporarily makes a subtree the visible navigation and search root. Press `Escape` in the tree to clear the filter; without a filter, `Escape` collapses the tree.
 
-When vi mode is enabled, use `h`, `j`, `k`, and `l` in the tree. In an editor, the first `Escape` leaves insert mode; from vi navigation mode, `Escape` returns focus to the tree and reselects the active file.
+When vi mode is enabled, use `h`, `j`, `k`, and `l` in the tree. In an editor, the first `Escape` leaves insert mode without moving the cursor. Another `Escape` moves to column zero of the current line; at column zero, `Escape` returns focus to the tree and reselects the active file. Markdown status footers show the current heading line as `(Heading 2 - ##)`, with the corresponding level and marker.
 
 ## Quick Open, Search, and the Folder Picker
 

@@ -1296,15 +1296,23 @@ class MarkdownReadingView(QWidget):
         for position, source_line in self._source_positions:
             cursor = QTextCursor(self.browser.document())
             cursor.setPosition(position)
-            # Tables own multiple rendered blocks; preserve their internal
-            # layout rather than treating them as paragraphs.
-            if cursor.currentTable() is not None or cursor.blockFormat().nonBreakableLines():
-                continue
             blank_lines = 0
             index = source_line - 2
             while index >= 0 and not lines[index].strip():
                 blank_lines += 1
                 index -= 1
+            table = cursor.currentTable()
+            if table is not None:
+                # Rules use a one-cell table for a full-width line. Match the
+                # editor's source gap instead of treating them as data tables.
+                if lines[source_line - 1].strip() in ("---", "***", "___"):
+                    fmt = table.format()
+                    fmt.setTopMargin(blank_lines * (self._editor_line_spacing or self.browser.fontMetrics().height()) + 6)
+                    fmt.setBottomMargin(6)
+                    table.setFormat(fmt)
+                continue
+            if cursor.blockFormat().nonBreakableLines():
+                continue
             fmt = cursor.blockFormat()
             fmt.setTopMargin(blank_lines * (self._editor_line_spacing or self.browser.fontMetrics().height()))
             fmt.setBottomMargin(0)
@@ -1504,16 +1512,6 @@ class MarkdownReadingView(QWidget):
         else:
             self.browser.document().setBaseUrl(QUrl())
         body = render_markdown_html(self.last_markdown, source_anchors=True)
-        body = re.sub(
-            r'<hr\s+id="(?P<anchor>[^"]+)"\s*/>\s*'
-            r'(?P<opening><(?P<tag>(?!hr\b)[a-zA-Z0-9]+)\b[^>]*>)',
-            lambda match: (
-                '<hr />\n'
-                + match.group("opening")
-                + f'<span id="{match.group("anchor")}">&#8203;</span>'
-            ),
-            body,
-        )
         body = re.sub(
             r'<hr(?:\s+id="(?P<anchor>[^"]+)")?\s*/>',
             lambda match: (

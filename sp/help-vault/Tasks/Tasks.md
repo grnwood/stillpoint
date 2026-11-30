@@ -52,12 +52,11 @@ The Tasks panel shows all tasks from your vault.
 When focus is in the task list:
 
 - `Space`: complete or reopen selected tasks.
-- `E` or `F2`: edit task text, status, priority, dates, tags, or destination.
+- `E` or `F2`: edit task text, indented notes, status, priority, dates, or tags.
 - `D` / `S`: open the due/start date menu.
 - `[` / `]`: move the due date one day; hold `Shift` to move one week.
 - `P`: cycle priority.
 - `T`: edit tags.
-- `M`: open the full task editor with **Move/File to** focused.
 - `R`: remove task indicators and convert the selected task to a plain dash item.
 - `Delete`: delete after confirmation.
 - `Ctrl+Z`: safely undo the last Tasks-panel change when the affected pages have not changed.
@@ -65,9 +64,13 @@ When focus is in the task list:
 
 Task-list edits keep keyboard focus in the list. If an edit removes the current row, the next row at the same position is selected, so repeated completion and cleanup commands can continue without refocusing the pane. Changes to the page already open in the editor are refreshed together after a short pause rather than flashing the editor after every command.
 
-The task editor opens beside the selected row and shows page locations with colon paths. Long task names wrap for readability, and the focused input has a vault-accent border. `Up` / `Down` cycle through fields. In vi mode, Task text begins in `NAV` with a vault-accent block cursor showing its position: use `h/j/k/l` or `w/b` to move, and `i` or `a` to enter `INSERT`. `Ctrl+Shift+J` / `Ctrl+Shift+K` (on macOS: `Control+J` / `Control+K`) cycle editor fields except while a tag, select, or **Move/File to** dropdown is active, when they navigate its choices. If the focused field has changed, the first `Esc` restores its value from when the editor opened and leaves the editor open; press `Esc` again to cancel the editor. In an unchanged Task text field, `Esc` leaves vi insert mode before it cancels the editor. `Ctrl+Enter` saves and advances, and `Ctrl+L` focuses the destination field. Date fields accept ISO dates, words such as `tomorrow` and `fri`, relative values such as `+3d`, and `clear`, or can be filled from the calendar button. Tags autocomplete from known vault-wide tags, and **Move/File to** searches the full page index even when Tasks is filtered. In the `D` and `S` date-option menus, vi mode supports `j/k` and `Ctrl+Shift+J/K` (on macOS: `Control+J` / `Control+K`), with `Enter` to apply and `Esc` to cancel.
+The task editor opens beside the selected row and shows page locations with colon paths. The first line is the task; subsequent lines are notes stored indented beneath it in the Markdown page. `Enter` inserts a newline and carries the current indentation forward; `Tab` adds indentation. Use `Ctrl+D` (`Cmd+D` on macOS) or `Meta/Win+D` to open the date picker at the text cursor when that shortcut is available from the desktop. The popup uses the main Markdown editor and its vi cursor setting. In vi navigation mode, `dd` or `Delete` removes the current line and `u` undoes the edit. Only immediately following indented notes (tabs or spaces) load with the task; the next task, heading, or unindented text ends its scope. Nested tasks keep their own notes outside the popup. Task-to-page Move is not offered in the editor.
+
+`Ctrl+Shift+J` / `Ctrl+Shift+K` (`Cmd+Shift+J/K` on macOS) cycle fields in displayed order, including when a dropdown is open. In the Task box, `Up` / `Down` move within the text. In vi mode, the bottom-right indicator shows `NAV` or `INSERT`: use `h/j/k/l` or `w/b` to navigate and `i` or `a` to insert. `Esc` leaves insert mode while keeping your edits and cursor position. Another `Esc` moves to column zero; `Esc` at column zero cancels the popup. `Ctrl+Enter` (or `Cmd+Enter` on macOS) saves the task and closes the editor; the Save button does the same. In other changed fields, the first `Esc` restores the original field value before a later `Esc` cancels the editor. Start and Due accept ISO dates, words such as `tomorrow` and `fri`, relative values such as `+3d`, and `clear`; press `Enter` in either field to open its calendar. Tags autocomplete from known vault-wide tags.
 
 In the main Markdown editor, press `F12` to complete or reopen the task on the cursor line, or press `Ctrl+Alt+E` to open its Task Editor. In vi navigation mode, `Space` and `e` are the shorter equivalents. Vi navigation mode also shows a pencil button in the left rail when the mouse is over a task; select it to open the same Task Editor for that line. Press `Ctrl+Alt+R` to remove task indicators from the task at the cursor or every selected task; the task marker, tags, priority, and start/due dates are stripped and each line becomes a plain dash item. In vi navigation mode, bare `r` is the shorter equivalent for the current task. In the Tasks pane, use `R` on the focused task or choose **Remove Task Indicators** from its context menu. The button is hidden in vi insert mode.
+
+In the task editor's vi navigation mode, `o` opens an indented line below the cursor and enters `INSERT`. `O` opens a line above the current note. On the first line, both keep the task title in place and start a note beneath it.
 
 ## Process Quick Captures
 
@@ -134,6 +137,14 @@ Enable **Use boards in Tasks** under Preferences → Tasks and define the stage 
 Enter tags such as `@projectx @phase1` in the board filter to show tasks with **both** tags; add ordinary words to search task text. **Unsorted** contains matching open tasks without an explicit stage tag. The middle columns use the configured stage tags. **Done** contains completed tasks. Tags inherited from a parent task can match the filter, but the board reads a stage tag from each task's own line.
 
 Drag a card within or between columns. A dashed card-sized target shows the insertion point at the top, between cards, or at the bottom of a column. The pointer carries a shadowed image of the card while dragging. The board saves card order per vault. Hover over a card to see its source page in StillPoint colon notation, such as `app:page`. Right-click a card and choose **Go to page** to open its source in StillPoint, or **Move to** to place it at the end of another column. Cross-column moves rewrite the task's stage tag in its source page; moving to Done checks its checkbox, and moving from Done reopens it. Double-click a card to edit it. **Undo move** restores the last move, provided the source page has not changed since a cross-column move. Boards currently work with local vaults.
+
+Use `Left` / `Right` or `h` / `l` to move to the next column containing cards, skipping empty columns, then `Enter` to edit the current card. Card selection remains keyboard-accessible after board refreshes. Modified shortcuts that move cards still target the adjacent column, including empty columns.
+
+Only one task board runs at a time. Opening Task Board again restores and raises the existing board, retaining its vault, filters, and selection.
+
+`Esc` clears the text and date filters and selects the first card in the first visible column containing cards. Start typing `@tag` or a search word to focus the text filter; card action and navigation keys keep their shortcuts until the filter has focus. `Ctrl+F` (`Cmd+F` on macOS) focuses the text filter directly, and `f` opens saved filters.
+
+Hover over a board card or a row in Tasks to inspect the full task, its immediately following indented notes, status, priority, tags, dates, and source page in a terminal-style key/value table. The same preview works in attached, detached, and full-screen task panels. It opens beside the pointer on the current monitor, scrolls long notes, and leaves keyboard focus on the task list. Notes load in the background; nested tasks keep their own notes separate.
 
 ## Tips
 - Keep tasks near the notes they relate to.

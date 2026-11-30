@@ -63,6 +63,7 @@ from .tabular import (
     update_workbook_cell,
 )
 from sp.app.ui.keyboard_shortcuts import (
+    shortcut_hint,
     history_cycle_modifier_release_key,
     history_cycle_sequences,
     is_vi_navigation_chord,
@@ -2249,7 +2250,7 @@ class SpreadsheetView(QWidget):
         controls = QHBoxLayout()
         self.sheet_selector = QComboBox()
         self.sheet_selector.setAccessibleName("Worksheet")
-        self.sheet_selector.setToolTip("Choose worksheet (Ctrl/Cmd+T)")
+        self.sheet_selector.setToolTip(shortcut_hint("Choose worksheet (Ctrl+T)"))
         self.sheet_selector.currentTextChanged.connect(self._sheet_changed)
         controls.addWidget(self.sheet_selector)
         self.first_row_header = QCheckBox("First row contains headers")
@@ -3032,7 +3033,7 @@ class Tab(QWidget):
         toggle.setText("")
         toggle.setIcon(_folder_navigator_asset_icon(asset, toggle))
         toggle.setAccessibleName(action)
-        toggle.setToolTip(f"{action} (Ctrl/Cmd+Space)")
+        toggle.setToolTip(shortcut_hint(f"{action} (Ctrl+Space)"))
 
     def show_notice(self, message):
         self.notice.setText(message)
@@ -3047,6 +3048,10 @@ class Tab(QWidget):
             selected = cursor.selectedText().replace("\u2029", "\n")
             position += f"  ·  {len(selected):,} selected"
         position += f"  ·  {self.editor.document().blockCount():,} lines"
+        if hasattr(self.editor, "current_heading_status"):
+            heading = self.editor.current_heading_status()
+            if heading:
+                position += f"  ·  {heading}"
         self.cursor_status.setText(position)
 
         suffix = self.path.suffix.casefold()
@@ -4998,8 +5003,8 @@ class Window(QMainWindow):
         self.tabs.tabBar().setContextMenuPolicy(Qt.CustomContextMenu)
         self.tabs.tabBar().customContextMenuRequested.connect(self._tab_menu)
         self.welcome = QLabel(
-            f"{self.root.name}\n\nSelect a file to preview · Enter to focus\n"
-            "Shift+Enter or double-click to keep open · Ctrl+J to find a file"
+            shortcut_hint(f"{self.root.name}\n\nSelect a file to preview · Enter to focus\n"
+            "Shift+Enter or double-click to keep open · Ctrl+J to find a file")
         )
         self.welcome.setAlignment(Qt.AlignCenter)
         self.content = QSplitter(Qt.Vertical)
@@ -6231,9 +6236,9 @@ class Window(QMainWindow):
             return
         tab.set_reading_view(bool(enabled))
         self.statusBar().showMessage(
-            "Reading View — press Ctrl/Cmd+Space to edit"
+            shortcut_hint("Reading View — press Ctrl+Space to edit"
             if enabled
-            else "Markdown editor",
+            else "Markdown editor"),
             2500,
         )
 
@@ -8299,7 +8304,8 @@ class Window(QMainWindow):
                 return super().eventFilter(obj, event)
             editor = tab.editor if tab is not None else None
             if (editor is not None and getattr(editor, "_vi_feature_enabled", False)
-                    and getattr(editor, "_vi_insert_mode", False)):
+                    and (getattr(editor, "_vi_insert_mode", False)
+                         or editor.textCursor().positionInBlock() > 0)):
                 return super().eventFilter(obj, event)
             if tab is not None:
                 self.reveal_tree(tab.path)
@@ -8323,10 +8329,10 @@ class Window(QMainWindow):
                 and getattr(obj, "_vi_feature_enabled", False)
                 and getattr(obj, "_vi_mode_active", False)
                 and not getattr(obj, "_vi_insert_mode", False)):
-            # Markdown's normal-mode Escape also clears selections and empty
-            # line transforms. In Folder Navigator, an already-normal editor
-            # has no deeper mode to leave, so the first Escape is the pane
-            # handoff regardless of those transient cursor states.
+            if obj.textCursor().positionInBlock() > 0:
+                obj._move_to_line_start_on_escape()
+                return True
+            # At column zero, another Escape returns to file navigation.
             tab = next((candidate for candidate in self.all_tabs()
                         if candidate.editor is obj), None)
             if tab is not None:

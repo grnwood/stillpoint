@@ -39,7 +39,7 @@ def test_page_editor_owns_inline_task_editor_and_mutation(qtbot, monkeypatch) ->
         callback=lambda path, **kwargs: refreshed_main.append((path, kwargs)),
     )
     qtbot.addWidget(window)
-    window.editor.set_markdown("- [ ] Call Sarah !! @phone >2026-08-20 <2026-08-21\n")
+    window.editor.set_markdown("- [ ] Call Sarah !! @phone >2026-08-20 <2026-08-21\n\tOriginal note\n")
     window._last_saved_content = window.editor.to_markdown()
 
     opened: list[dict] = []
@@ -61,6 +61,8 @@ def test_page_editor_owns_inline_task_editor_and_mutation(qtbot, monkeypatch) ->
         def values(self) -> dict:
             return {
                 "text": "Call Alex",
+                "notes": "\tOriginal note\n\t2026-11-30 Followed up",
+                "expected_notes": "\tOriginal note",
                 "status": "done",
                 "priority": 3,
                 "tags": ["phone", "followup"],
@@ -119,6 +121,10 @@ def test_page_editor_owns_inline_task_editor_and_mutation(qtbot, monkeypatch) ->
         }
     ]
     assert payload["text"] == "Call Alex"
+    assert opened[0]["task"]["notes"] == "\tOriginal note"
+    assert payload["notes"] == "\tOriginal note\n\t2026-11-30 Followed up"
+    assert payload["expected_notes"] == "\tOriginal note"
+    assert "destination" not in payload
     assert payload["status"] == "done"
     assert reloads == ["/Page/Page.md"]
     assert refreshed_main == [
@@ -187,7 +193,7 @@ def test_page_editor_context_menu_matches_shared_task_menu(qtbot, monkeypatch):
     assert window._task_context_menu(1, QPoint(10, 10)) is None
 
 
-@pytest.mark.parametrize("label,field", [("Edit Task", None), ("Edit Tags", "tags"), ("Move…", "destination")])
+@pytest.mark.parametrize("label,field", [("Edit Task", None), ("Edit Tags", "tags")])
 def test_page_editor_context_edit_uses_local_task_dialog(qtbot, monkeypatch, label, field):
     window = _new_window(monkeypatch)
     qtbot.addWidget(window)
@@ -197,6 +203,7 @@ def test_page_editor_context_edit_uses_local_task_dialog(qtbot, monkeypatch, lab
     monkeypatch.setattr(window, "_edit_task_from_page_editor", lambda *args, **kwargs: edits.append((args, kwargs)))
     anchor = QPoint(50, 50)
     menu = window._task_context_menu(1, anchor)
+    assert not any(action.text().startswith("Move…") for action in menu.actions())
     next(action for action in menu.actions() if action.text().startswith(label)).trigger()
     assert edits == [((1, anchor), {"focus_field": field})]
 

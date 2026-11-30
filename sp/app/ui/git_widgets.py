@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from .keyboard_shortcuts import shortcut_hint
+
 from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QKeySequence, QPalette, QShortcut, QTextCursor, QTextFormat
 from PySide6.QtWidgets import (
@@ -851,13 +853,13 @@ class GitDiffEditor(QWidget):
         header.addWidget(title_label, 1)
         self.previous_change_button = QToolButton()
         self.previous_change_button.setText("↑")
-        self.previous_change_button.setToolTip("Previous change (Up or Ctrl/Shift+K)")
+        self.previous_change_button.setToolTip(shortcut_hint("Previous change (Up, Ctrl+K, or Shift+K)"))
         self.previous_change_button.clicked.connect(lambda: self.move_change(-1))
         self.change_count_label = QLabel("No line changes")
         self.change_count_label.setObjectName("gitDiffChangeCount")
         self.next_change_button = QToolButton()
         self.next_change_button.setText("↓")
-        self.next_change_button.setToolTip("Next change (Down or Ctrl/Shift+J)")
+        self.next_change_button.setToolTip(shortcut_hint("Next change (Down, Ctrl+J, or Shift+J)"))
         self.next_change_button.clicked.connect(lambda: self.move_change(1))
         header.addWidget(self.previous_change_button)
         header.addWidget(self.change_count_label)

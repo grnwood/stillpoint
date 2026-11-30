@@ -24,6 +24,30 @@ def has_table(frame):
     return isinstance(frame, QTextTable) or any(has_table(child) for child in frame.childFrames())
 
 
+def test_body_popup_vi_escape_keeps_position_then_moves_to_column_zero(panel, monkeypatch):
+    from PySide6.QtGui import QTextCursor
+    monkeypatch.setattr(config, "load_vi_mode_enabled", lambda: True)
+    panel._edit_selected_body()
+    popup = panel._body_editor
+    popup.set_reading_view(False)
+    popup.editor.setPlainText("Some content here")
+    popup.editor._vi_pending_activation = False
+    popup.editor._enter_vi_navigation_mode()
+    cursor = popup.editor.textCursor()
+    cursor.setPosition(5)
+    popup.editor.setTextCursor(cursor)
+    QTest.keyClick(popup.editor, Qt.Key_I)
+    QTest.keyClicks(popup.editor, "new ")
+    position = popup.editor.textCursor().position()
+    QTest.keyClick(popup.editor, Qt.Key_Escape)
+    assert not popup.editor._vi_insert_mode
+    assert popup.editor.textCursor().position() == position
+    QTest.keyClick(popup.editor, Qt.Key_Escape)
+    assert popup.editor.textCursor().positionInBlock() == 0
+    assert panel._body_editor is popup
+    popup.reject()
+
+
 def test_enter_opens_rendered_table_and_second_enter_edits(panel):
     original = panel._current_markdown
     QTest.keyClick(panel.preview_label, Qt.Key_Return)

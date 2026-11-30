@@ -4,12 +4,16 @@ from __future__ import annotations
 import re
 import math
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSettings, QSize, QThread, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QGuiApplication, QIcon, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QFormLayout,
-    QGridLayout, QPlainTextEdit, QFrame, QKeySequenceEdit, QLabel, QMessageBox, QPushButton, QWidget)
+    QGridLayout, QPlainTextEdit, QFrame, QLabel, QMessageBox, QPushButton, QWidget)
+
+from .keyboard_shortcuts import shortcut_hint, shortcut_modifiers_label
+from .global_hotkey_edit import GlobalHotkeyEdit
 
 
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
@@ -48,14 +52,20 @@ def _text_font(value):
 
 class ImageSaveKeyFilter(QObject):
     """Claim image editing keys before the main page's shortcuts."""
-    def __init__(self, owner, callback, canvas=None):
+    def __init__(self, owner, callback, canvas=None, *, close_callback=None):
         super().__init__(owner)
         self.owner = owner
         self.callback = callback
         self.canvas = canvas
+        self.close_callback = close_callback
         QApplication.instance().installEventFilter(self)
 
     def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Quit and sys.platform == "darwin" and self.close_callback is not None
+                and self.owner.isVisible() and QApplication.activeWindow() is self.owner):
+            event.ignore()
+            self.close_callback()
+            return True
         if event.type() not in (QEvent.ShortcutOverride, QEvent.KeyPress):
             return False
         if not self.owner.isVisible() or not isinstance(watched, QWidget):
@@ -69,6 +79,13 @@ class ImageSaveKeyFilter(QObject):
         if not belongs:
             return False
         modifiers = event.modifiers()
+        if (self.close_callback is not None
+                and (event.key() == Qt.Key_W or (sys.platform == "darwin" and event.key() == Qt.Key_Q))
+                and (modifiers & ~Qt.KeypadModifier) in (Qt.ControlModifier, Qt.MetaModifier)):
+            event.accept()
+            if event.type() == QEvent.ShortcutOverride and not event.isAutoRepeat():
+                self.close_callback()
+            return True
         if (event.key() not in (Qt.Key_S, Qt.Key_C, Qt.Key_V) or not modifiers & (Qt.ControlModifier | Qt.MetaModifier)
                 or modifiers & (Qt.ShiftModifier | Qt.AltModifier)):
             return False
@@ -117,18 +134,18 @@ class ScreenCapturePreferences(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         form = QFormLayout(self)
-        self.hotkey = QKeySequenceEdit(QSettings("StillPoint", "StillPoint").value("screenCapture/hotkey", "Alt+Shift+S"))
+        self.hotkey = GlobalHotkeyEdit(QSettings("StillPoint", "StillPoint").value("screenCapture/hotkey", "Alt+Shift+S"))
         self.hotkey.setMaximumSequenceLength(1)
         form.addRow("Capture region hotkey:", self.hotkey)
-        hint = QLabel("Capture a region, annotate it, then Ctrl+C to copy or Ctrl+S to attach to the current page.")
+        hint = QLabel(shortcut_hint("Capture a region, annotate it, then Ctrl+C to copy or Ctrl+S to attach to the current page."))
         hint.setWordWrap(True)
         form.addRow(hint)
 
     def save(self):
-        sequence = self.hotkey.keySequence().toString()
+        sequence = self.hotkey.keySequence().toString(QKeySequence.PortableText)
         if sequence and (not re.fullmatch(r"(?:(?:Ctrl|Alt|Shift|Meta)\+)+[A-Za-z0-9]", sequence)
                          or not any(mod in sequence for mod in ("Ctrl+", "Alt+", "Meta+"))):
-            QMessageBox.warning(self, "Capture hotkey", "Choose one letter or number with Ctrl, Alt, or Meta (and optionally Shift), or clear the shortcut to disable it.")
+            QMessageBox.warning(self, "Capture hotkey", f"Choose one letter or number with {shortcut_modifiers_label()} (and optionally Shift), or clear the shortcut to disable it.")
             return False
         QSettings("StillPoint", "StillPoint").setValue("screenCapture/hotkey", sequence)
         return True
@@ -211,8 +228,8 @@ class ScreenCaptureOverlay(QWidget):
             button.setFocusPolicy(Qt.NoFocus)
             button.setStyleSheet("background: #252525; color: white; border: 1px solid #777;")
             button.clicked.connect(lambda checked=False, step=delta: self._change_text_size(step))
-        self.text_smaller.setToolTip("Decrease text size (Ctrl/Cmd+scroll)")
-        self.text_larger.setToolTip("Increase text size (Ctrl/Cmd+scroll)")
+        self.text_smaller.setToolTip(shortcut_hint("Decrease text size (Ctrl+scroll)"))
+        self.text_larger.setToolTip(shortcut_hint("Increase text size (Ctrl+scroll)"))
         self.text_smaller.setAccessibleName("Decrease text size")
         self.text_larger.setAccessibleName("Increase text size")
         self.text_frame.hide()
@@ -235,10 +252,10 @@ class ScreenCaptureOverlay(QWidget):
     def _toolbar_button(self, label):
         button = QPushButton()
         key = TOOL_KEYS.get(label) or ACTION_KEYS.get(label)
-        button.setToolTip(f"{label} ({key})" if key else label)
+        button.setToolTip(shortcut_hint(f"{label} ({key})" if key else label))
         if label in ("Highlight", "Pixelate"):
-            button.setToolTip(f"{label} ({key}) · Ctrl/Cmd+scroll to change size")
-        button.setAccessibleName(label)
+            button.setToolTip(shortcut_hint(f"{label} ({key}) · Ctrl+scroll to change size"))
+        button.setAccessibleName(shortcut_hint(label))
         asset = TOOLBAR_ICONS.get(label)
         if asset:
             icon = QIcon(str(ASSETS / asset))
@@ -253,7 +270,7 @@ class ScreenCaptureOverlay(QWidget):
             button.setIconSize(QSize(24, 24))
             button.setFixedSize(40, 40)
         else:
-            button.setText(label)
+            button.setText(shortcut_hint(label))
             button.setMinimumHeight(40)
         return button
 
@@ -271,7 +288,7 @@ class ScreenCaptureOverlay(QWidget):
     def _update_brush_indicator(self):
         width = self._highlight_width if self.tool == "Highlight" else self._pixelate_width
         self.brush_size_label.setText(f"{width} px")
-        self.brush_size_label.setToolTip("Ctrl/Cmd+scroll to change brush size")
+        self.brush_size_label.setToolTip(shortcut_hint("Ctrl+scroll to change brush size"))
         self.brush_size_label.setVisible(self.tool in ("Highlight", "Pixelate"))
         if self._selected:
             self._position_toolbar()
@@ -384,7 +401,7 @@ class ScreenCaptureOverlay(QWidget):
         if delta:
             self._highlight_width = max(4, min(144, self._highlight_width + (2 if delta > 0 else -2)))
             self.tool_buttons["Highlight"].setToolTip(
-                f"Highlight (H) · {self._highlight_width} px · Ctrl/Cmd+scroll to change thickness")
+                shortcut_hint(f"Highlight (H) · {self._highlight_width} px · Ctrl+scroll to change thickness"))
             self._update_brush_indicator()
             self.update()
         event.accept()
@@ -401,7 +418,7 @@ class ScreenCaptureOverlay(QWidget):
         if delta:
             self._pixelate_width = max(12, min(144, self._pixelate_width + (4 if delta > 0 else -4)))
             self.tool_buttons["Pixelate"].setToolTip(
-                f"Pixelate (P) · {self._pixelate_width} px · Ctrl/Cmd+scroll to change size")
+                shortcut_hint(f"Pixelate (P) · {self._pixelate_width} px · Ctrl+scroll to change size"))
             self._update_brush_indicator()
             self.update()
         event.accept()
@@ -822,7 +839,7 @@ class ScreenCaptureOverlay(QWidget):
         if image is None:
             return
         if self.save_image is None:
-            QMessageBox.information(self, "Capture screen", "Open a writable page to save this capture as an attachment. You can still copy it with Ctrl+C.")
+            QMessageBox.information(self, "Capture screen", shortcut_hint("Open a writable page to save this capture as an attachment. You can still copy it with Ctrl+C."))
             return
         try:
             name = self.save_image(image)
@@ -922,11 +939,15 @@ class _PortalScreenshotWorker(QThread):
 
 def start_capture(parent, save_image, opened):
     from PySide6.QtCore import QTimer, QUrl
+    if QApplication.activeModalWidget() is not None:
+        return
     # Snapshot the pointer's display before the deferred capture or portal
     # prompt, which may move focus (or the pointer) to another display.
     target = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
     # Give command palette/popups time to disappear before freezing the desktop.
     def show(desktop, geometry):
+        if QApplication.activeModalWidget() is not None:
+            return
         overlay = ScreenCaptureOverlay(desktop, geometry, save_image)
         screen = QGuiApplication.screenAt(geometry.center())
         if screen is not None:
@@ -939,6 +960,8 @@ def start_capture(parent, save_image, opened):
     def failed(message):
         QMessageBox.warning(parent, "Screen capture unavailable", message)
     def begin():
+        if QApplication.activeModalWidget() is not None:
+            return
         screen = target if target in QGuiApplication.screens() else QGuiApplication.primaryScreen()
         if screen is None:
             failed("No display is available for screen capture.")

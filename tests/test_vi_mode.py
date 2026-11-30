@@ -7,6 +7,30 @@ from PySide6.QtTest import QTest
 from sp.app.ui.markdown_editor import MarkdownEditor
 
 
+@pytest.mark.parametrize("level", range(1, 7))
+def test_heading_status_tracks_raw_heading_at_cursor(qtbot, level):
+    editor = MarkdownEditor()
+    qtbot.addWidget(editor)
+    editor.setPlainText("#" * level + " Title\nOrdinary text")
+    assert editor.current_heading_status() == f"(Heading {level} - {'#' * level})"
+    cursor = editor.textCursor()
+    cursor.movePosition(QTextCursor.End)
+    editor.setTextCursor(cursor)
+    assert editor.current_heading_status() == ""
+
+
+def test_heading_status_tracks_rendered_heading_and_ignores_code(qtbot):
+    editor = MarkdownEditor()
+    qtbot.addWidget(editor)
+    editor.set_markdown("## Title\n\n```python\n## comment\n```\n")
+    assert editor.current_heading_status() == "(Heading 2 - ##)"
+    editor.setPlainText("```python\n## comment\n```\n")
+    editor.highlighter.rehighlight()
+    cursor = editor.document().find("comment")
+    editor.setTextCursor(cursor)
+    assert editor.current_heading_status() == ""
+
+
 def _force_initial_paint(widget: MarkdownEditor, app: QApplication) -> None:
     widget.resize(400, 300)
     widget.show()
@@ -287,10 +311,45 @@ def test_escape_returns_to_column_one_without_changing_text(qtbot, mode, line):
     QTest.keyClick(editor, Qt.Key_Escape)
 
     assert editor.textCursor().blockNumber() == 1
-    assert editor.textCursor().positionInBlock() == 0
+    assert editor.textCursor().positionInBlock() == (len(line) if mode == "insert" else 0)
     assert editor.toPlainText() == text
     if mode == "insert":
         assert not editor._vi_insert_mode
+        QTest.keyClick(editor, Qt.Key_Escape)
+        assert editor.textCursor().blockNumber() == 1
+        assert editor.textCursor().positionInBlock() == 0
+
+
+@pytest.mark.parametrize("cursor_style", ["line", "block"])
+def test_vi_insert_escape_keeps_middle_of_line_edit_position(qtbot, cursor_style):
+    editor = MarkdownEditor()
+    qtbot.addWidget(editor)
+    editor.setPlainText("First line\nalpha beta gamma")
+    editor.set_vi_mode_enabled(True)
+    editor._vi_pending_activation = False
+    editor._enter_vi_navigation_mode()
+    editor.set_vi_cursor_style(cursor_style)
+    cursor = editor.textCursor()
+    cursor.setPosition(len("First line\nalpha "))
+    editor.setTextCursor(cursor)
+    navigation_escapes = []
+    editor.navigationEscapePressed.connect(lambda: navigation_escapes.append(True))
+
+    QTest.keyClick(editor, Qt.Key_I)
+    QTest.keyClicks(editor, "new ")
+    edit_position = editor.textCursor().position()
+    QTest.keyClick(editor, Qt.Key_Escape)
+
+    assert not editor._vi_insert_mode
+    assert editor.textCursor().position() == edit_position
+    assert editor.toPlainText() == "First line\nalpha new beta gamma"
+    assert navigation_escapes == []
+
+    QTest.keyClick(editor, Qt.Key_Escape)
+
+    assert editor.textCursor().blockNumber() == 1
+    assert editor.textCursor().positionInBlock() == 0
+    assert navigation_escapes == [True]
 
 
 def test_ctrl_alt_r_removes_task_indicators_without_editor_escape(

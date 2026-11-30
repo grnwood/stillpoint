@@ -10,7 +10,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QItemSelectionModel, QMimeData, QPoint, QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QDate, QEvent, QItemSelectionModel, QMimeData, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QIcon, QKeySequence, QShortcut, QDrag, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -18,13 +18,17 @@ from PySide6.QtWidgets import (
     QStyle, QToolButton, QVBoxLayout, QWidget,
 )
 
+from .keyboard_shortcuts import shortcut_hint
 from sp.app import config, indexer
-from sp.app.task_mutations import TAG_RE, TaskConflictError, TaskMutationTarget, mutate_task, undo_file_mutation
+from sp.app.task_mutations import TAG_RE, TaskConflictError, TaskMutationTarget, mutate_task, undo_file_mutation, task_editor_notes
 from sp.server.adapters import files
 from .task_quick_editor import TaskQuickEditor
+from .task_hover_preview import TaskHoverPreview, read_task_notes
+from .task_context_menu import build_task_context_menu
 from .path_utils import path_to_colon
 from .task_board_navigation import launch_stillpoint_page, request_open_page
-from .theme import apply_qt_palette
+from .task_board_instance import TaskBoardInstance, activate_running_board, surface_board
+from .theme import apply_qt_palette, reload_theme
 
 MIME = "application/x-stillpoint-board-task"
 FILTER_TAG_RE = re.compile(r"(?<![\w.+-])@([A-Za-z0-9_]+)")
@@ -220,10 +224,38 @@ class BoardList(QListWidget):
         self.itemDoubleClicked.connect(lambda item: board.edit_task(item.data(Qt.UserRole)))
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_menu)
+        self.task_preview = TaskHoverPreview(self,
+            lambda task: read_task_notes(task, root=self.board.vault_root),
+            lambda task: self.board.headers[self.lane].text().rsplit(" (", 1)[0])
+
+    def _current_card(self):
+        item = self.currentItem()
+        if item is not None and item.data(Qt.UserRole):
+            return item
+        # A refresh can leave a selected card without a current model index.
+        item = next((item for item in self.selectedItems() if item.data(Qt.UserRole)), None)
+        if item is None and self.count() == 1 and self.item(0).data(Qt.UserRole):
+            item = self.item(0)
+        if item is not None:
+            self.setCurrentItem(item)
+        return item
+
+    def focusInEvent(self, event):
+        self.board._last_board_lane = self.lane
+        super().focusInEvent(event)
 
     def keyPressEvent(self, event):
         key = event.key()
-        modifiers = event.modifiers()
+        # Cocoa marks physical arrow keys as keypad keys too.
+        modifiers = event.modifiers() & ~Qt.KeypadModifier
+        commands = {Qt.Key_E: "edit", Qt.Key_D: "due", Qt.Key_S: "start", Qt.Key_T: "tags",
+                    Qt.Key_R: "remove_indicators", Qt.Key_Delete: "delete"}
+        if modifiers == Qt.NoModifier and key in commands:
+            item = self._current_card()
+            if item is not None and item.data(Qt.UserRole):
+                self.board.task_command(item.data(Qt.UserRole), commands[key])
+            event.accept()
+            return
         if (key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_H, Qt.Key_L)
                 and modifiers & Qt.ShiftModifier
                 and modifiers & (Qt.ControlModifier | Qt.MetaModifier)
@@ -243,29 +275,44 @@ class BoardList(QListWidget):
             # like Shift+Down/Up and can extend or shrink the selected range.
             from PySide6.QtGui import QKeyEvent
             mapped = QKeyEvent(event.type(), Qt.Key_Down if key == Qt.Key_J else Qt.Key_Up,
-                               event.modifiers())
+                               modifiers)
             super().keyPressEvent(mapped)
+            event.accept()
             return
-        if key in (Qt.Key_H, Qt.Key_L):
-            lane = max(0, min(len(self.board.lists)-1, self.lane + (1 if key == Qt.Key_L else -1)))
+        if key in (Qt.Key_H, Qt.Key_L, Qt.Key_Left, Qt.Key_Right) and modifiers == Qt.NoModifier:
+            direction = 1 if key in (Qt.Key_L, Qt.Key_Right) else -1
+            lane = self.lane + direction
+            # Focus in an empty column leaves the old highlighted card behind,
+            # making the first keypress appear to do nothing. Navigate cards.
+            while 0 <= lane < len(self.board.lists) and not self.board.lists[lane].count():
+                lane += direction
+            event.accept()
+            if not 0 <= lane < len(self.board.lists):
+                return
             target = self.board.lists[lane]
             row = max(0, min(target.count()-1, self.currentRow()))
-            if target.count():
-                target.setCurrentRow(row)
-            target.setFocus()
+            target.setFocus(Qt.ShortcutFocusReason)
+            target.setCurrentRow(row, QItemSelectionModel.ClearAndSelect)
+            target.scrollToItem(target.currentItem())
+            target.viewport().update()
             return
         if key in (Qt.Key_Return, Qt.Key_Enter):
-            item = self.currentItem()
-            if item and item.data(Qt.UserRole):
+            item = self._current_card()
+            if item is not None:
                 self.board.edit_task(item.data(Qt.UserRole))
+            event.accept()
             return
         if key == Qt.Key_F and event.modifiers() == Qt.NoModifier:
             self.board.open_saved_filters()
+            return
+        type_filter = getattr(self.board, "_type_filter_text", None)
+        if type_filter is not None and type_filter(event):
             return
         super().keyPressEvent(event)
 
     def _selection_changed(self):
         if not getattr(self.board, "_refreshing", False) and self.selectedItems():
+            self.board._last_board_lane = self.lane
             for other in self.board.lists:
                 if other is not self:
                     other.clearSelection()
@@ -278,10 +325,10 @@ class BoardList(QListWidget):
         menu.exec(self.mapToGlobal(position))
 
     def _card_menu(self, task: dict) -> QMenu:
-        menu = QMenu(self)
+        menu = build_task_context_menu(self, [{"task": task}],
+            lambda command: self.board.task_command(task, command))
         menu.addAction("Go to page", lambda _checked=False: self.board.go_to_page(task))
-        menu.addAction("Edit task", lambda _checked=False: self.board.edit_task(task))
-        move_menu = menu.addMenu("Move to")
+        move_menu = menu.addMenu("Move to column")
         labels = ["Unsorted"] + [tag.lstrip("@").replace("stage_", "").replace("_", " ").title()
                                  for tag in self.board.stages] + ["Done"]
         for lane, label in enumerate(labels):
@@ -422,6 +469,8 @@ class TaskBoardWindow(QMainWindow):
     def __init__(self, vault_root: Path):
         super().__init__()
         self.vault_root = vault_root
+        self._appearance_signature = None
+        self._sync_appearance()
         self.stages = config.load_task_board_stages()
         self.tasks: dict[str, dict] = {}
         self._task_lanes: dict[str, int] = {}
@@ -461,6 +510,8 @@ class TaskBoardWindow(QMainWindow):
         self._clear_filter_shortcut.activated.connect(self.clear_filters)
         self._saved_filters_shortcut = QShortcut(QKeySequence("F"), self)
         self._saved_filters_shortcut.activated.connect(self.open_saved_filters)
+        self._find_filter_shortcut = QShortcut(QKeySequence(QKeySequence.Find), self)
+        self._find_filter_shortcut.activated.connect(self._focus_filter)
         self.preset_combo = QComboBox()
         self.preset_combo.setMinimumWidth(150)
         self.preset_combo.setToolTip("Apply a saved task filter")
@@ -481,7 +532,7 @@ class TaskBoardWindow(QMainWindow):
         self.undo_button.clicked.connect(self.undo_move)
         toolbar.addWidget(self.undo_button)
         layout.addLayout(toolbar)
-        self.hint = QLabel("h/l columns · j/k cards · Shift+Up/Down selects · Ctrl/Cmd+Shift+←/→ or H/L moves selected · Enter edits · f saved filters · Esc clears filters")
+        self.hint = QLabel(shortcut_hint("←/→ or h/l skips empty columns · ↑/↓ or j/k cards · Shift+Up/Down selects · Ctrl+Shift+←/→ or H/L moves selected · Enter edits · Type @tag to filter · Ctrl+F search · f saved filters · Esc clears filters and selects first card"))
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
         self.scroll = QScrollArea()
@@ -503,18 +554,62 @@ class TaskBoardWindow(QMainWindow):
         self._refresh_timer.timeout.connect(self._poll)
         self._refresh_timer.start()
         self.refresh()
+        for button in self.findChildren(QPushButton) + self.findChildren(QToolButton):
+            button.installEventFilter(self)
         first_lane = next((cards for cards in self.lists if cards.count()), self.lists[0])
         if first_lane.count():
             first_lane.setCurrentRow(0)
         first_lane.setFocus()
+        geometry = config.load_dialog_geometry("task_board")
+        if geometry:
+            self.restoreGeometry(QByteArray.fromBase64(geometry.encode("ascii")))
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.KeyPress and watched.window() is self
+                and event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L,
+                                    Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)
+                and (event.modifiers() & ~Qt.KeypadModifier) == Qt.NoModifier):
+            # Buttons otherwise consume arrows for their own focus traversal.
+            self.keyPressEvent(event)
+            return True
+        if (event.type() == QEvent.KeyPress and watched.window() is self
+                and self._type_filter_text(event)):
+            return True
+        return super().eventFilter(watched, event)
+
+    def _focus_filter(self):
+        self.filter_edit.setFocus(Qt.ShortcutFocusReason)
+        self.filter_edit.selectAll()
+
+    def _type_filter_text(self, event):
+        modifiers = event.modifiers() & ~Qt.KeypadModifier
+        text = event.text()
+        if modifiers not in (Qt.NoModifier, Qt.ShiftModifier) or not text or not text.isprintable():
+            return False
+        self.filter_edit.setFocus(Qt.ShortcutFocusReason)
+        self.filter_edit.deselect()
+        self.filter_edit.setCursorPosition(len(self.filter_edit.text()))
+        self.filter_edit.insert(text)
+        event.accept()
+        return True
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_F and event.modifiers() == Qt.NoModifier:
+        modifiers = event.modifiers() & ~Qt.KeypadModifier
+        if event.key() == Qt.Key_F and modifiers == Qt.NoModifier:
             self.open_saved_filters()
+            event.accept()
             return
-        if event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L):
-            self.lists[0].setFocus()
-            self.lists[0].keyPressEvent(event)
+        if event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L,
+                           Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down) and modifiers == Qt.NoModifier:
+            # Toolbar/window focus must resume at the user's last column,
+            # rather than consuming a key to jump back through column zero.
+            lane = getattr(self, "_last_board_lane", 0)
+            target = self.lists[max(0, min(lane, len(self.lists) - 1))]
+            target.setFocus(Qt.ShortcutFocusReason)
+            target.keyPressEvent(event)
+            event.accept()
+            return
+        if self._type_filter_text(event):
             return
         super().keyPressEvent(event)
 
@@ -560,6 +655,12 @@ class TaskBoardWindow(QMainWindow):
         self.date_filter_button.setChecked(False)
         self.date_filter_button.setToolTip("Filter tasks by start or due date")
         self._filter_changed()
+        first = next((cards for cards in self.lists if not cards.isHidden() and cards.count()), self.lists[0])
+        first.setFocus(Qt.ShortcutFocusReason)
+        if first.count():
+            first.setCurrentRow(0, QItemSelectionModel.ClearAndSelect)
+            first.scrollToItem(first.currentItem())
+        self.scroll.ensureWidgetVisible(first)
 
     def set_date_filter(self, start=None, end=None, preset=None):
         if start and end and start > end:
@@ -670,6 +771,7 @@ class TaskBoardWindow(QMainWindow):
     def closeEvent(self, event):
         self._filter_timer.stop()
         config.save_task_board_filter(self.filter_edit.text())
+        config.save_dialog_geometry("task_board", self.saveGeometry().toBase64().data().decode("ascii"))
         super().closeEvent(event)
 
     def _reload_filter_presets(self, selected_name: str | None = None):
@@ -735,7 +837,31 @@ class TaskBoardWindow(QMainWindow):
         config.save_task_board_filter_presets(presets)
         self._reload_filter_presets()
 
+    def _sync_appearance(self, *, force=False):
+        accent = config.load_vault_accent_color()
+        family = config.load_application_font()
+        size = config.load_application_font_size()
+        signature = (config.load_effective_theme_preference(), accent, family, size)
+        changed = signature != self._appearance_signature
+        if changed:
+            reload_theme()
+        if changed or force:
+            app = QApplication.instance()
+            apply_qt_palette(app)
+            # The detached process bypasses the main window's font setup.
+            # Apply the same preferences before constructing the shared editor.
+            font = app.font()
+            if family:
+                font.setFamily(family)
+            if size is not None:
+                font.setPointSize(max(6, size))
+            app.setFont(font)
+            self.setPalette(app.palette())
+            self._vault_accent_color = accent
+            self._appearance_signature = signature
+
     def _poll(self):
+        self._sync_appearance()
         stages = config.load_task_board_stages()
         if stages != self.stages:
             self.stages = stages
@@ -760,8 +886,9 @@ class TaskBoardWindow(QMainWindow):
         selected = {item.data(Qt.UserRole)["board_key"] for task_list in self.lists
                     for item in task_list.selectedItems() if item.data(Qt.UserRole)}
         focused = next((task_list.lane for task_list in self.lists if task_list.hasFocus()), None)
-        current = next((task_list.currentItem().data(Qt.UserRole)["board_key"] for task_list in self.lists
-                        if task_list.hasFocus() and task_list.currentItem() and task_list.currentItem().data(Qt.UserRole)), None)
+        current = {task_list.lane: task_list.currentItem().data(Qt.UserRole)["board_key"]
+                   for task_list in self.lists if task_list.currentItem() is not None
+                   and task_list.currentItem().data(Qt.UserRole)}
         self._refreshing = True
         query, tags = parse_filter(self.filter_edit.text())
         # The index preserves tag spelling; compare case-insensitively so a
@@ -823,7 +950,7 @@ class TaskBoardWindow(QMainWindow):
             self.lists[lane].addItem(item)
             if task["board_key"] in selected:
                 item.setSelected(True)
-            if task["board_key"] == current:
+            if task["board_key"] == current.get(lane):
                 self.lists[lane].setCurrentItem(item, QItemSelectionModel.NoUpdate)
         self._refreshing = False
         if focused is not None:
@@ -920,25 +1047,54 @@ class TaskBoardWindow(QMainWindow):
         except (OSError, ValueError, files.FileAccessError) as exc:
             QMessageBox.warning(self, "Could not undo move", str(exc))
 
-    def edit_task(self, task: dict):
+    def task_command(self, task: dict, command: str):
+        if command in ("edit", "due", "start", "tags"):
+            self.edit_task(task, focus_field={"edit": "text"}.get(command, command))
+            return
+        if command == "delete" and QMessageBox.question(self, "Delete task", "Delete this task?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        changes = {"complete": {"status": "done"}, "reopen": {"status": "todo"},
+                   "remove_indicators": {"remove_indicators": True}, "delete": {"delete": True}}.get(command)
+        if changes is None:
+            return
+        try:
+            result = mutate_task(self.vault_root,
+                TaskMutationTarget(task["path"], task["line"], task["text"], task["status"]), **changes)
+            self._undo_receipt = result
+            self._undo_order = list(self._order_keys)
+            self.undo_button.setEnabled(True)
+            self.refresh()
+        except (OSError, ValueError, files.FileAccessError) as exc:
+            QMessageBox.warning(self, "Could not edit task", str(exc))
+
+    def edit_task(self, task: dict, *, focus_field=None):
+        self._sync_appearance(force=True)
         try:
             line = self._source_line(task)
+            content = files.read_file(self.vault_root, task["path"], create_missing=False)
+            notes = task_editor_notes(content,
+                TaskMutationTarget(task["path"], task["line"], task["text"], task["status"]))
         except (OSError, ValueError, files.FileAccessError) as exc:
             QMessageBox.warning(self, "Task changed", str(exc))
             self.refresh()
             return
-        editable = dict(task, tags=own_tags(line))
-        dialog = TaskQuickEditor(editable, self)
+        editable = dict(task, tags=own_tags(line), notes=notes)
+        dialog = TaskQuickEditor(editable, self, focus_field=focus_field,
+            vi_mode=config.load_vi_mode_enabled(),
+            vault_accent_color=self._vault_accent_color,
+            known_tags=sorted({tag for tag, _count in config.fetch_task_tags()} |
+                              {tag for tag, _count in config.fetch_tag_summary()}))
         if not dialog.exec():
             return
         try:
             values = dialog.values()
-            destination = values.pop("destination")
+            values.pop("destination", None)
             values.pop("action", None)
             result = mutate_task(
                 self.vault_root,
                 TaskMutationTarget(task["path"], task["line"], task["text"], task["status"]),
-                destination=destination, **values,
+                **values,
             )
             self._undo_receipt = result
             self._undo_order = list(self._order_keys)
@@ -962,10 +1118,12 @@ class TaskBoardWindow(QMainWindow):
             QMessageBox.warning(self, "Could not open page", str(exc))
 
 
-def launch(vault_root: Path) -> subprocess.Popen:
+def launch(vault_root: Path) -> subprocess.Popen | None:
     root = vault_root.expanduser().resolve()
     if not root.is_dir():
         raise ValueError(f"Vault does not exist: {root}")
+    if activate_running_board():
+        return None
     command = ([sys.executable, "--task-board", str(root)] if getattr(sys, "frozen", False)
                else [sys.executable, "-m", "sp.app.ui.task_board", str(root)])
     env = os.environ.copy()
@@ -988,12 +1146,19 @@ def main(argv: list[str] | None = None) -> int:
     vault_root = Path(args.vault).expanduser().resolve()
     if not vault_root.is_dir():
         parser.error("Vault folder does not exist")
-    config.push_active_vault_context(str(vault_root))
     app = QApplication([])
-    apply_qt_palette(app)
+    instance = TaskBoardInstance(app)
+    if not instance.claim():
+        return 0
+    app.aboutToQuit.connect(instance.close)
+    config.push_active_vault_context(str(vault_root))
     window = TaskBoardWindow(vault_root)
+    instance.activated.connect(lambda: surface_board(window))
     window.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        instance.close()
 
 
 if __name__ == "__main__":

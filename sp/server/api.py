@@ -1243,6 +1243,8 @@ class TaskMutationPayload(BaseModel):
     destination: Optional[str] = None
     delete: bool = False
     remove_indicators: bool = False
+    notes: Optional[str] = None
+    expected_notes: Optional[str] = None
 
 
 class TriageProcessPayload(BaseModel):
@@ -5076,6 +5078,8 @@ def api_mutate_tasks(
                 destination=payload.destination,
                 delete=payload.delete,
                 remove_indicators=payload.remove_indicators,
+                notes=payload.notes,
+                expected_notes=payload.expected_notes,
             )
         except TaskConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

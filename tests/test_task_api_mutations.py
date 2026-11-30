@@ -6,6 +6,21 @@ from sp.app.capture_triage import capture_header
 from sp.server import api
 
 
+def test_task_mutation_api_saves_notes_and_undoes_them(tmp_path, monkeypatch):
+    page = tmp_path / "Page" / "Page.md"
+    page.parent.mkdir()
+    original = "☐ Task @work\n☐ Next task\n"
+    page.write_text(original)
+    monkeypatch.setattr(api, "_get_vault_root", lambda: tmp_path)
+    monkeypatch.setattr(api, "_clear_task_cache", lambda: None)
+    result = api.api_mutate_tasks(api.TaskMutationPayload(
+        targets=[api.TaskMutationTargetPayload(path="/Page/Page.md", line=1, expected_text="Task")],
+        notes="\t2026-11-30 Called Sarah", expected_notes=""), user=None)
+    assert page.read_text() == "☐ Task @work\n\t2026-11-30 Called Sarah\n☐ Next task\n"
+    api.api_undo_task_mutation(result["undo_id"], user=None)
+    assert page.read_text() == original
+
+
 def test_task_mutation_api_and_undo(tmp_path: Path, monkeypatch) -> None:
     page = tmp_path / "Page" / "Page.md"
     page.parent.mkdir()

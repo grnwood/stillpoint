@@ -18,6 +18,7 @@ _ICON_STEMS = {
     "mindmap": "Mindmap",
     "focus": "Focus",
     "audience": "Audience",
+    "quick_capture": "StillPoint",
 }
 
 _DISPLAY_NAMES = {
@@ -27,6 +28,7 @@ _DISPLAY_NAMES = {
     "mindmap": "StillPoint Map",
     "focus": "StillPoint Focus",
     "audience": "StillPoint Audience",
+    "quick_capture": "StillPoint Quick Capture",
 }
 
 
@@ -50,7 +52,7 @@ def _icon_candidates(editor: str) -> list[Path]:
     except KeyError as exc:
         raise ValueError(f"Unknown diagram editor: {editor}") from exc
 
-    png = f"linux-png/{editor}-512x512.png"
+    png = f"linux-png/{'stillpoint' if editor == 'quick_capture' else editor}-512x512.png"
     if sys.platform == "win32":
         names = (f"{stem}.ico", png)
     elif sys.platform == "darwin":

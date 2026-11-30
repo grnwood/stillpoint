@@ -842,6 +842,8 @@ class AttachmentsPanel(QWidget):
         return names
 
     def _capture_screen(self):
+        if QApplication.activeModalWidget() is not None:
+            return
         from .screen_capture import start_capture
         existing = getattr(self, "_capture_overlay", None)
         if existing is not None:
@@ -1331,7 +1333,8 @@ class AttachmentsPanel(QWidget):
                 self._refresh_attachments()
                 if not remote:
                     self.attachmentsModified.emit("image edited")
-            return open_image_editor(path, self, read_only=read_only, save_callback=callback, on_saved=saved)
+            return open_image_editor(path, self, read_only=read_only, save_callback=callback, on_saved=saved,
+                                     vault_root=self.vault_root, source_path=_item_path(item) if remote else None)
         except (OSError, httpx.HTTPError) as exc:
             QMessageBox.warning(self, "Could not open image", str(exc))
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import platform
+import re
 
 from PySide6.QtCore import Qt
 
@@ -10,6 +11,26 @@ from PySide6.QtCore import Qt
 def primary_modifier_label() -> str:
     """Name the primary shortcut modifier without Qt's macOS Ctrl/Cmd swap."""
     return "Cmd" if platform.system() == "Darwin" else "Ctrl"
+
+
+def shortcut_modifiers_label() -> str:
+    system = platform.system()
+    if system == "Darwin":
+        return "Cmd, Option, or Control"
+    return "Ctrl, Alt, or Windows" if system == "Windows" else "Ctrl, Alt, or Super"
+
+
+def shortcut_hint(text: str) -> str:
+    """Format human-facing Qt shortcut hints, never shortcut registrations.
+
+    Qt's Ctrl modifier means Command on macOS. Explicit physical Control
+    labels and native global-hotkey descriptions are kept separate.
+    """
+    text = text.replace("Ctrl/Cmd", "Ctrl").replace("Cmd/Ctrl", "Ctrl")
+    if platform.system() == "Darwin":
+        text = re.sub(r"\bCtrl(?=[+\-])", "Cmd", text)
+        text = re.sub(r"\bAlt(?=[+\-])", "Option", text)
+    return text
 
 
 def vi_navigation_sequences() -> tuple[str, str]:

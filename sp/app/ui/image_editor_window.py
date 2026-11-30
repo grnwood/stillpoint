@@ -1,4 +1,5 @@
 """Windowed image annotation using the screen capture canvas and tools."""
+
 from pathlib import Path
 import mimetypes
 
@@ -7,7 +8,9 @@ from PySide6.QtGui import QAction, QColor, QIcon, QImageReader, QImageWriter, QK
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QGraphicsScene, QGraphicsView,
     QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
+from .keyboard_shortcuts import shortcut_hint
 from .screen_capture import ASSETS, ImageSaveKeyFilter, ScreenCaptureOverlay
+from .path_utils import path_to_colon
 
 
 def _light_icon(asset, size=24):
@@ -89,6 +92,18 @@ class ImageCanvas(ScreenCaptureOverlay):
             if shortcut.key() in (QKeySequence("Ctrl+S"), QKeySequence("Ctrl+C")):
                 shortcut.setKey(QKeySequence())
 
+    def _position_toolbar(self):
+        if self.toolbar.parentWidget() is self:
+            super()._position_toolbar()
+            return
+        # The popup owns this toolbar in its header layout. Region-capture
+        # positioning uses image coordinates and would move it off the window.
+        self.toolbar.show()
+        self.toolbar.updateGeometry()
+        layout = self.toolbar.parentWidget().layout()
+        if layout is not None:
+            layout.activate()
+
     def copy_image(self):
         QApplication.clipboard().setImage(self.rendered_image())
         self.editor_window.statusBar().showMessage("Image copied", 3000)
@@ -132,11 +147,18 @@ class ImageView(QGraphicsView):
 class ImageEditorWindow(QMainWindow):
     saved = Signal(str)
 
-    def __init__(self, path, parent=None, *, read_only=False, save_callback=None):
-        super().__init__(parent, Qt.Window)
+    def __init__(self, path, parent=None, *, read_only=False, save_callback=None,
+                 vault_root=None, source_path=None):
+        super().__init__(None, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setAttribute(Qt.WA_NativeWindow)
+        self.setAttribute(Qt.WA_QuitOnClose, False)
+        self.setWindowModality(Qt.NonModal)
         self.setWindowIcon(get_image_editor_icon())
         self.path = Path(path).resolve()
+        self._vault_root = Path(vault_root).resolve() if vault_root else None
+        self._source_path = source_path
+        self._source_file = self.path
         self.read_only = read_only
         self._save_callback = save_callback
         reader = QImageReader(str(self.path))
@@ -154,7 +176,7 @@ class ImageEditorWindow(QMainWindow):
         body = QWidget()
         layout = QVBoxLayout(body)
         header = QHBoxLayout()
-        self.path_label = QLabel(str(self.path))
+        self.path_label = QLabel()
         self.path_label.setTextFormat(Qt.PlainText)
         self.path_label.setWordWrap(True)
         header.addWidget(self.path_label, 1)
@@ -171,14 +193,14 @@ class ImageEditorWindow(QMainWindow):
         self.save_as_button.setIcon(_light_icon("save-as.svg"))
         self.save_as_button.setIconSize(QSize(24, 24))
         self.save_as_button.setFixedSize(40, 40)
-        self.save_as_button.setToolTip("Save As (Ctrl/Cmd+Shift+S)")
+        self.save_as_button.setToolTip(shortcut_hint("Save As (Ctrl+Shift+S)"))
         self.save_as_button.setAccessibleName("Save As")
         self.save_as_button.clicked.connect(self.save_as)
         for button in buttons:
-            if button.accessibleName() == "Attach (Ctrl+S)":
+            if button.accessibleName() == shortcut_hint("Attach (Ctrl+S)"):
                 self.save_button = button
                 button.setIcon(_light_icon("save.svg"))
-                button.setToolTip("Save image (Ctrl/Cmd+S)")
+                button.setToolTip(shortcut_hint("Save image (Ctrl+S)"))
                 button.setAccessibleName("Save image")
         buttons.insert(len(buttons)-1, self.save_as_button)
         self.zoom_out_button = QPushButton("−", self.canvas.toolbar)
@@ -187,7 +209,7 @@ class ImageEditorWindow(QMainWindow):
                                       (self.zoom_in_button, "Zoom in", 1.2)):
             button.setFixedSize(40, 40)
             button.setAccessibleName(title)
-            button.setToolTip(title + " (Ctrl/Cmd+scroll)")
+            button.setToolTip(shortcut_hint(title + " (Ctrl+scroll)"))
             button.clicked.connect(lambda checked=False, amount=factor: self.set_zoom(self.zoom * amount))
         self.zoom_label = QLabel("100%", self.canvas.toolbar)
         self.zoom_label.setAlignment(Qt.AlignCenter)
@@ -216,10 +238,16 @@ class ImageEditorWindow(QMainWindow):
             action.setShortcut(QKeySequence(sequence))
             action.triggered.connect(callback)
             self.addAction(action)
-        self._save_keys = ImageSaveKeyFilter(self, lambda: self.save_changes(), self.canvas)
+        close_action = QAction("Close image editor", self)
+        close_action.setMenuRole(QAction.NoRole)
+        close_action.setShortcut(QKeySequence.Close)
+        close_action.triggered.connect(self.close)
+        self.addAction(close_action)
+        self._save_keys = ImageSaveKeyFilter(self, lambda: self.save_changes(), self.canvas,
+                                             close_callback=self.close)
         self.resize(1100, 760)
         self._update_title()
-        self.statusBar().showMessage("Annotate with the toolbar · Ctrl/Cmd+S to save · Ctrl/Cmd+C to copy")
+        self.statusBar().showMessage(shortcut_hint("Annotate with the toolbar · Ctrl+S to save · Ctrl+C to copy"))
 
     def set_zoom(self, zoom, viewport_position=None):
         zoom = max(.1, min(8.0, zoom))
@@ -236,7 +264,13 @@ class ImageEditorWindow(QMainWindow):
 
     def _update_title(self):
         self.setWindowTitle(f"Edit image — {self.path.name}" + (" (read only)" if self.read_only else ""))
-        self.path_label.setText(str(self.path))
+        relative = self._source_path if self.path == self._source_file else None
+        if not relative and self._vault_root is not None:
+            try:
+                relative = self.path.relative_to(self._vault_root).as_posix()
+            except ValueError:
+                pass
+        self.path_label.setText(":" + path_to_colon(relative or self.path.name).lstrip(":"))
 
     def _save_to(self, target, *, original=False):
         try:
@@ -327,7 +361,8 @@ def refresh_open_image_resources(path):
                 widget.viewport().update()
 
 
-def open_image_editor(path, parent=None, *, read_only=False, save_callback=None, on_saved=None):
+def open_image_editor(path, parent=None, *, read_only=False, save_callback=None, on_saved=None,
+                      vault_root=None, source_path=None):
     app = QApplication.instance()
     windows = getattr(app, "_stillpoint_image_editors", None)
     if windows is None:
@@ -341,7 +376,8 @@ def open_image_editor(path, parent=None, *, read_only=False, save_callback=None,
         return existing
     try:
         window = ImageEditorWindow(path, parent.window() if parent else None,
-                                   read_only=read_only, save_callback=save_callback)
+                                   read_only=read_only, save_callback=save_callback,
+                                   vault_root=vault_root, source_path=source_path)
     except (OSError, RuntimeError) as exc:
         QMessageBox.warning(parent, "Image editor unavailable", str(exc))
         return None
