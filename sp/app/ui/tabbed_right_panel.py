@@ -57,6 +57,8 @@ class TabbedRightPanel(QWidget):
     linkBackRequested = Signal()
     linkForwardRequested = Signal()
     linkHomeRequested = Signal()
+    linkUpRequested = Signal()
+    linkDownRequested = Signal()
     attachmentContextChanged = Signal(object)  # active page or attachment refresh
     
     def __init__(
@@ -825,6 +827,8 @@ class TabbedRightPanel(QWidget):
         self.link_panel.backRequested.connect(self.linkBackRequested)
         self.link_panel.forwardRequested.connect(self.linkForwardRequested)
         self.link_panel.homeRequested.connect(self.linkHomeRequested)
+        self.link_panel.upRequested.connect(self.linkUpRequested)
+        self.link_panel.downRequested.connect(self.linkDownRequested)
         self.link_panel.set_vault_accent_color(self._vault_accent_color)
         self.link_panel.apply_theme()
 

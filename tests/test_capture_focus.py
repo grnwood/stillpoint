@@ -51,3 +51,20 @@ def test_focus_backend_failure_does_not_block_capture(monkeypatch):
         raise OSError("unavailable")
     monkeypatch.setattr(capture_focus, "_MacFocus", unavailable)
     assert capture_focus.capture_focus_restore() is None
+
+
+def test_helper_process_may_return_focus_to_original_app(monkeypatch):
+    state = [(1, 200)]
+    activated = []
+    class Backend:
+        def foreground(self): return state[0]
+        def activate(self, target): activated.append(target)
+    monkeypatch.setattr(capture_focus.sys, "platform", "darwin")
+    monkeypatch.setattr(capture_focus.QGuiApplication, "platformName", lambda: "cocoa")
+    monkeypatch.setattr(capture_focus.os, "getpid", lambda: 100)
+    monkeypatch.setattr(capture_focus, "_MacFocus", Backend)
+    restore = capture_focus.capture_focus_restore()
+    restore.allow_process(150)
+    state[0] = (2, 150)
+    restore()
+    assert activated == [(1, 200)]

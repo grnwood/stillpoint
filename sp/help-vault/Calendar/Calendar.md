@@ -1,5 +1,11 @@
 # Calendar
 
+## Separate Calendar Window
+
+Right-click the Calendar icon in the top toolbar and choose **Open in New Window**. The calendar runs in a separate process with a calendar badge on the StillPoint icon. It appears independently in Alt+Tab (Cmd+Tab on macOS), restores its saved size and position for the vault, and reuses its existing window when opened again. Closing it does not quit StillPoint.
+
+The separate window retains day navigation, page lists, tasks, and task editing. Calendar API calls use the running StillPoint instance's connection and authentication. Task-date changes coordinate with the main editor before saving, and active-vault/page changes synchronize when the window is refreshed or activated.
+
 ![paste_image_001](./paste_image_001.png)
 
 

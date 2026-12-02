@@ -12,6 +12,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QPoint,
+    QPointF,
     QRect,
     QSize,
     QPropertyAnimation,
@@ -109,6 +110,22 @@ class _ReadingBrowser(QTextBrowser):
 
     searchRequested = Signal()
     headingPickerRequested = Signal()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            position = QPointF(event.pos()) + QPointF(
+                self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+            hit = self.document().documentLayout().hitTest(position, Qt.ExactHit)
+            if hit >= 0:
+                cursor = QTextCursor(self.document())
+                cursor.setPosition(hit)
+                cursor.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor)
+                fmt = cursor.charFormat()
+                if fmt.isImageFormat():
+                    self._clipboard_view._open_image_editor(fmt.toImageFormat().name())
+                    event.accept()
+                    return
+        super().mouseDoubleClickEvent(event)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -453,6 +470,17 @@ class MarkdownReadingView(QWidget):
 
     editRequested = Signal()
     linkActivated = Signal(str)
+
+    def _open_image_editor(self, source):
+        editor_ref = getattr(self, "_source_editor", None)
+        editor = editor_ref() if editor_ref is not None else None
+        if editor is None:
+            return
+        url = QUrl(source)
+        original = url.toLocalFile() if url.isLocalFile() else source
+        resolved = editor._resolve_image_path(original)
+        if resolved is not None and resolved.exists():
+            editor._open_image_editor(resolved, original)
 
     def clipboard_source_selection(self, cursor):
         """Use exact source for complete blocks; retain partial selections as-is."""
@@ -1210,6 +1238,7 @@ class MarkdownReadingView(QWidget):
 
     def match_editor_layout(self, editor) -> None:
         """Keep text widths and typography familiar when switching from edit mode."""
+        self._source_editor = weakref.ref(editor)
         self._zoom_render_timer.stop()
         self._zoom_css_dirty = False
         self._editor_font_family = json.dumps(editor.font().family())

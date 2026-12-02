@@ -7,8 +7,9 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Optional
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, Signal, QVariantAnimation, QEasingCurve, QTimer
-from PySide6.QtGui import QColor, QFont, QBrush, QKeyEvent, QNativeGestureEvent, QPalette, QPen, QPainter, QPolygonF
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, Signal, QVariantAnimation, QEasingCurve, QTimer, QSize
+from PySide6.QtGui import QColor, QFont, QBrush, QKeyEvent, QNativeGestureEvent, QPalette, QPen, QPainter, QPolygonF, QIcon
+from pathlib import Path
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
@@ -27,13 +28,15 @@ from PySide6.QtWidgets import (
     QMenu,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
+    QToolButton,
 )
 
 from sp.app import config
 from sp.app.external_launch import open_path_in_system
 from sp.server.adapters.files import strip_page_suffix
 from .path_utils import path_to_colon
-from .canvas_navigation import native_zoom_steps, wheel_action, zoom_factor
+from .canvas_navigation import native_zoom_steps, zoom_factor
 from .theme import apply_menu_theme, theme_value
 from .page_load_logger import measure_performance
 
@@ -197,11 +200,11 @@ class _GalaxyEdge(QGraphicsLineItem):
 class GalaxyGraphView(QGraphicsView):
     nodeActivated = Signal(str, bool)
     attachmentActivated = Signal(str)
-    blankCanvasClicked = Signal(QPoint)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setFocusPolicy(Qt.StrongFocus)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.setRenderHint(self.renderHints().Antialiasing)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -228,6 +231,8 @@ class GalaxyGraphView(QGraphicsView):
         self._link_distance_scale = 0.6
         self._selected_path: Optional[str] = None
         self._is_panning = False
+        self._pan_horizontal = False
+        self._suppress_pan_menu = False
         self._pan_start_pos = None
         self._vault_accent_color: Optional[str] = None
         self._active_bg = QColor(47, 111, 237)
@@ -247,6 +252,8 @@ class GalaxyGraphView(QGraphicsView):
         self._pending_hover_leave = None
         self._selected_path = None
         self._is_panning = False
+        self._pan_horizontal = False
+        self._suppress_pan_menu = False
         self._pan_start_pos = None
         self._base_positions.clear()
         if self._spread_anim:
@@ -261,21 +268,20 @@ class GalaxyGraphView(QGraphicsView):
             self.apply_theme()
 
     def wheelEvent(self, event) -> None:  # type: ignore[override]
-        action = wheel_action(event)
-        if action.is_zoom:
-            self._apply_zoom_steps(action.zoom_steps, event.position())
+        pixels = event.pixelDelta()
+        modifiers = event.modifiers()
+        if modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.MetaModifier):
+            delta = ((pixels.y() or pixels.x()) if not pixels.isNull()
+                     else (event.angleDelta().y() or event.angleDelta().x()) / 3.0)
+            bar = self.horizontalScrollBar() if modifiers & Qt.ShiftModifier else self.verticalScrollBar()
+            bar.setValue(bar.value() - round(delta))
             event.accept()
             return
-        if action.is_pan:
-            self.horizontalScrollBar().setValue(
-                self.horizontalScrollBar().value() - round(action.pan.x())
-            )
-            self.verticalScrollBar().setValue(
-                self.verticalScrollBar().value() - round(action.pan.y())
-            )
-            event.accept()
-            return
-        super().wheelEvent(event)
+        # Unmodified scrolling zooms on every platform, including trackpads.
+        steps = pixels.y() / 40.0 if not pixels.isNull() else event.angleDelta().y() / 120.0
+        if steps:
+            self._apply_zoom_steps(steps, event.position())
+        event.accept()
 
     def _apply_zoom_steps(self, steps: float, anchor=None) -> None:
         target = max(0.2, min(4.0, self._zoom * zoom_factor(steps)))
@@ -314,20 +320,29 @@ class GalaxyGraphView(QGraphicsView):
         return super().event(event)
 
     def viewportEvent(self, event) -> bool:  # type: ignore[override]
+        if event.type() == QEvent.ContextMenu and (self._suppress_pan_menu or event.modifiers() & Qt.ShiftModifier):
+            event.accept()
+            return True
         # Native gestures target QAbstractScrollArea's viewport on macOS.
         if self._handle_native_zoom(event):
             return True
         return super().viewportEvent(event)
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
-        if event.button() in (Qt.MiddleButton, Qt.RightButton):
+        shift_right = event.button() == Qt.RightButton and bool(event.modifiers() & Qt.ShiftModifier)
+        if event.button() == Qt.RightButton:
+            self._suppress_pan_menu = shift_right
+        if event.button() == Qt.MiddleButton or shift_right:
             self._is_panning = True
+            self._pan_horizontal = shift_right
             self._pan_start_pos = self._event_global_pos(event)
             self.setCursor(Qt.ClosedHandCursor)
             event.accept()
             return
         if event.button() == Qt.LeftButton:
             item = self.itemAt(event.position().toPoint())
+            while item is not None and not isinstance(item, _GalaxyNodeItem):
+                item = item.parentItem()
             if isinstance(item, _GalaxyNodeItem) and item.data.kind == "page":
                 self._set_selected_path(item.data.path, center=True)
                 self.nodeActivated.emit(item.data.path, bool(event.modifiers() & Qt.ShiftModifier))
@@ -338,10 +353,6 @@ class GalaxyGraphView(QGraphicsView):
                 self.attachmentActivated.emit(item.data.path)
                 event.accept()
                 return
-            if item is None:
-                self.blankCanvasClicked.emit(event.position().toPoint())
-                event.accept()
-                return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
@@ -349,7 +360,8 @@ class GalaxyGraphView(QGraphicsView):
             current = self._event_global_pos(event)
             delta = current - self._pan_start_pos
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
-            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
+            if not self._pan_horizontal:
+                self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
             self._pan_start_pos = current
             event.accept()
             return
@@ -358,6 +370,7 @@ class GalaxyGraphView(QGraphicsView):
     def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
         if event.button() in (Qt.MiddleButton, Qt.RightButton) and self._is_panning:
             self._is_panning = False
+            self._pan_horizontal = False
             self._pan_start_pos = None
             self.setCursor(Qt.ArrowCursor)
             event.accept()
@@ -366,7 +379,9 @@ class GalaxyGraphView(QGraphicsView):
 
     def mouseDoubleClickEvent(self, event) -> None:  # type: ignore[override]
         item = self.itemAt(event.position().toPoint())
-        if isinstance(item, _GalaxyNodeItem):
+        while item is not None and not isinstance(item, _GalaxyNodeItem):
+            item = item.parentItem()
+        if event.button() == Qt.LeftButton and isinstance(item, _GalaxyNodeItem):
             self._set_selected_path(item.data.path, center=True)
             self.nodeActivated.emit(item.data.path, bool(event.modifiers() & Qt.ShiftModifier))
             event.accept()
@@ -848,6 +863,8 @@ class LinkNavigatorPanel(QWidget):
     backRequested = Signal()
     forwardRequested = Signal()
     homeRequested = Signal()
+    upRequested = Signal()
+    downRequested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:  # type: ignore[override]
         super().__init__(parent)
@@ -866,8 +883,7 @@ class LinkNavigatorPanel(QWidget):
         self.graph_view.set_vault_accent_color(self._vault_accent_color)
         self.graph_view.nodeActivated.connect(self.pageActivated.emit)
         self.graph_view.attachmentActivated.connect(self._open_attachment_node)
-        self.graph_view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
-        self.graph_view.blankCanvasClicked.connect(self._open_graph_menu)
+        self.graph_view.customContextMenuRequested.connect(self._open_graph_menu)
 
         self.raw_view = QTextBrowser()
         self.raw_view.setOpenLinks(False)
@@ -1177,22 +1193,51 @@ class LinkNavigatorPanel(QWidget):
     def _open_graph_menu(self, pos) -> None:
         menu = QMenu(self)
         self._apply_link_menu_theme(menu)
-        menu.addAction("Back", self.backRequested.emit)
-        menu.addAction("Forward", self.forwardRequested.emit)
-        menu.addAction("Home", self.homeRequested.emit)
+        self._add_navigation_menu(menu)
         menu.addSeparator()
         menu.addAction("Show Raw Links", self._show_raw_links)
-        menu.exec(self.graph_view.mapToGlobal(pos))
+        menu.exec(self.graph_view.viewport().mapToGlobal(pos))
 
     def _open_raw_menu(self, pos) -> None:
         menu = QMenu(self)
         self._apply_link_menu_theme(menu)
-        menu.addAction("Back", self.backRequested.emit)
-        menu.addAction("Forward", self.forwardRequested.emit)
-        menu.addAction("Home", self.homeRequested.emit)
+        self._add_navigation_menu(menu)
         menu.addSeparator()
         menu.addAction("Show Graph", self._show_graph)
-        menu.exec(self.raw_view.mapToGlobal(pos))
+        menu.exec(self.raw_view.viewport().mapToGlobal(pos))
+
+    def _add_navigation_menu(self, menu: QMenu) -> None:
+        row = QWidget(menu)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(8)
+        for name, tooltip, asset, signal in (
+            ("Back", "Back", "left.svg", self.backRequested),
+            ("Forward", "Forward", "right.svg", self.forwardRequested),
+            ("Up", "Up to parent page", "up.svg", self.upRequested),
+            ("Down", "Down to child page", "down.svg", self.downRequested),
+        ):
+            button = QToolButton(row)
+            button.setObjectName(f"linkNavigate{name}")
+            button.setAccessibleName(tooltip)
+            button.setToolTip(tooltip)
+            button.setAutoRaise(True)
+            button.setIconSize(QSize(18, 18))
+            pixmap = QIcon(str(Path(__file__).resolve().parents[2] / "assets" / asset)).pixmap(QSize(18, 18))
+            if not pixmap.isNull():
+                painter = QPainter(pixmap)
+                painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+                painter.fillRect(pixmap.rect(), menu.palette().color(QPalette.WindowText))
+                painter.end()
+                button.setIcon(QIcon(pixmap))
+            else:
+                button.setText({"Back": "←", "Forward": "→", "Up": "↑", "Down": "↓"}[name])
+            button.clicked.connect(lambda checked=False, request=signal: (menu.close(), request.emit()))
+            layout.addWidget(button)
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(row)
+        menu.addAction(action)
+        menu.addAction("Home", self.homeRequested.emit)
 
     def _apply_link_menu_theme(self, menu: QMenu) -> None:
         apply_menu_theme(menu, self)

@@ -165,11 +165,12 @@ class StandaloneGeometryStore(QObject):
             return QByteArray.fromBase64(str(value).encode("ascii"))
         return QByteArray()
 
-    def restore(self) -> None:
+    def restore(self) -> bool:
         geometry = self.settings.value(f"{self.prefix}/geometry", "")
         geometry = geometry or self.initial_geometry
         if geometry:
-            self.window.restoreGeometry(self._bytes(geometry))
+            return bool(self.window.restoreGeometry(self._bytes(geometry)))
+        return False
 
     def restore_splitters(self) -> None:
         horizontal = self.settings.value(f"{self.prefix}/hsplit", "")

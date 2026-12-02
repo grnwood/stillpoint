@@ -73,7 +73,7 @@ else
     echo "ℹ️  No Folder Navigator icon found at $FOLDER_NAV_ICON_SOURCE — skipping icon install"
 fi
 
-for editor in plantuml mermaid excalidraw; do
+for editor in plantuml mermaid excalidraw link_navigator tasks calendar ai; do
     editor_icon_source="$DIST_DIR/_internal/sp/assets/icons/linux-png/$editor-512x512.png"
     editor_icon_target="/usr/share/icons/stillpoint-$editor.png"
     if [[ -f "$editor_icon_source" ]]; then
@@ -127,11 +127,15 @@ chmod 644 "$FOLDER_NAV_DESKTOP_FILE"
 
 # These hidden entries give standalone diagram-editor processes distinct
 # application identities in GNOME, KDE, and other Linux task switchers.
-for editor in plantuml mermaid excalidraw; do
+for editor in plantuml mermaid excalidraw link_navigator tasks calendar ai; do
     case "$editor" in
         plantuml) editor_name="StillPoint PlantUML" ;;
         mermaid) editor_name="StillPoint Mermaid" ;;
         excalidraw) editor_name="StillPoint Excalidraw" ;;
+        link_navigator) editor_name="StillPoint Link Navigator" ;;
+        tasks) editor_name="StillPoint Tasks" ;;
+        calendar) editor_name="StillPoint Calendar" ;;
+        ai) editor_name="StillPoint AI Chat" ;;
     esac
     editor_desktop_file="/usr/share/applications/stillpoint-$editor.desktop"
     cat > "$editor_desktop_file" <<EOF

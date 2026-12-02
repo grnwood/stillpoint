@@ -36,7 +36,7 @@ def test_editor_icon_path_prefers_native_platform_format(
     assert selected.name == expected_name
 
 
-@pytest.mark.parametrize("editor", ["plantuml", "mermaid", "excalidraw", "mindmap", "focus", "audience"])
+@pytest.mark.parametrize("editor", ["plantuml", "mermaid", "excalidraw", "mindmap", "focus", "audience", "link_navigator", "tasks", "calendar", "ai"])
 def test_generated_editor_icon_assets_exist_and_load(qapp, editor: str) -> None:
     icon_path = icons.get_diagram_editor_icon_path(editor)
 

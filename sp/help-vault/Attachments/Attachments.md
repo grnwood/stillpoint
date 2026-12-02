@@ -6,6 +6,7 @@ Attachments keep files in context with the page you are working on.
 - Instead of asking "Where is that file?", open the page and the files are right there.
 
 ## Core Workflow
+- Right-click the toolbar paperclip and choose **Open in New Window** for a larger attachment browser. It follows the main window's active page, retains paste/drop and media controls, and reuses the same window when opened again.
 - Drag and drop files into the editor to attach them.
 - Drag one or more files onto the Attachments pane to save them without inserting links into the note. Drops copy the files and refresh the list; existing filenames get a suffix such as `report (1).pdf`.
 - Use the `+` button in the Attachments panel to add files from your system.
@@ -27,7 +28,11 @@ The microphone and video-record buttons in this panel create new recordings for 
 
 While typing an annotation in region capture, `Escape` finishes the text and returns to Select mode without ending the capture. The annotation remains on the canvas. Press `Escape` again outside the text box to cancel the capture.
 
+In image editing and region capture, `U` undoes and `Y` redoes an annotation change. Standard `Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`, and `Ctrl/Cmd+Y` also work. Making a new annotation change after undo starts a new history branch.
+
 When capture was started from another application, closing it after cancel, copying the image, or saving an attachment attempts to restore that application's focus on macOS, Windows, and X11. If you switched to a different application during capture, that choice is preserved. Wayland leaves focus restoration to the desktop compositor.
+
+Region capture freezes the display under the pointer before opening its annotation window in a separate helper process. The helper can take keyboard focus without bringing the main StillPoint window forward. Clipboard images and saved attachments are handed back to the running StillPoint process, and closing the helper returns focus to the original application when it is still available.
 
 ## Paste into the Attachment Pane
 

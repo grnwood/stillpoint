@@ -27,6 +27,26 @@ def overlay(qtbot, save=None, scale=1):
     return widget
 
 
+def test_y_redoes_and_new_annotation_discards_redo(qtbot):
+    widget = overlay(qtbot)
+    widget._set_tool("Line")
+    QTest.mousePress(widget, Qt.LeftButton, pos=QPoint(40, 60))
+    QTest.mouseRelease(widget, Qt.LeftButton, pos=QPoint(120, 100))
+    original = list(widget.annotations)
+    assert len(original) == 1
+    QTest.keyClick(widget, Qt.Key_U)
+    assert widget.annotations == []
+    QTest.keyClick(widget, Qt.Key_Y)
+    assert widget.annotations == original
+    QTest.keyClick(widget, Qt.Key_U)
+    QTest.mousePress(widget, Qt.LeftButton, pos=QPoint(50, 70))
+    QTest.mouseRelease(widget, Qt.LeftButton, pos=QPoint(130, 110))
+    changed = list(widget.annotations)
+    QTest.keyClick(widget, Qt.Key_Y)
+    assert widget.annotations == changed
+    assert changed != original
+
+
 def test_capture_desktop_isolates_selected_display_with_native_scale(qapp, monkeypatch):
     from types import SimpleNamespace
     geometry = QRect(-300, -100, 300, 200)
@@ -60,16 +80,11 @@ def test_capture_uses_pointer_display_at_invocation(qtbot, monkeypatch):
         return QPixmap(400, 300), screen.geometry()
     monkeypatch.setattr(screen_capture, "capture_desktop", capture)
     class Overlay:
-        def __init__(self, desktop, geometry, save):
+        def __init__(self, parent, desktop, geometry, save, restore):
             self.geometry = geometry
-        def setScreen(self, screen):
-            self.screen = screen
-        def setGeometry(self, geometry):
-            self.geometry = geometry
-        def show(self): pass
-        def raise_(self): pass
-        def activateWindow(self): pass
-    monkeypatch.setattr(screen_capture, "ScreenCaptureOverlay", Overlay)
+            self.restore = restore
+        def present(self): pass
+    monkeypatch.setattr(screen_capture, "ScreenCaptureCompanion", Overlay)
     snapshots = []
     restore = lambda: None
     monkeypatch.setattr(screen_capture, "capture_focus_restore", lambda: snapshots.append(True) or restore)
@@ -80,9 +95,8 @@ def test_capture_uses_pointer_display_at_invocation(qtbot, monkeypatch):
     pointer[0] = QPoint(100, 100)
     pending.pop()()
     assert captured == [other]
-    assert shown[0].screen is other
     assert shown[0].geometry == QRect(-400, 0, 400, 300)
-    assert shown[0]._restore_capture_focus is restore
+    assert shown[0].restore is restore
 
 
 @pytest.mark.parametrize("tool", ["Line", "Arrow", "Circle", "Box", "Highlight", "Pixelate", "Numbering", "Text overlay", "Draw"])

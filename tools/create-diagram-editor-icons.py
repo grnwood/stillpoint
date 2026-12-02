@@ -25,13 +25,32 @@ EDITORS = {
     "mindmap": (ASSETS / "mindmap.svg", "Mindmap"),
     "focus": (ASSETS / "focus-mode.svg", "Focus"),
     "audience": (ASSETS / "present-mode.svg", "Audience"),
+    "link_navigator": (ASSETS / "link-navigator.svg", "LinkNavigator"),
+    "tasks": (ASSETS / "complete-task.svg", "Tasks"),
+    "calendar": (ASSETS / "calendar-days.svg", "Calendar"),
+    "ai": (ASSETS / "ai.svg", "AIChat"),
 }
 
 
 def render_svg(source: Path, destination: Path) -> None:
     inkscape = shutil.which("inkscape")
     if not inkscape:
-        raise SystemExit("Inkscape is required to render the editor SVG assets")
+        from PySide6.QtCore import QRectF, Qt
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtSvg import QSvgRenderer
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        renderer = QSvgRenderer(str(source))
+        if not renderer.isValid():
+            raise SystemExit(f"Invalid SVG: {source}")
+        image = QImage(390, 390, QImage.Format_ARGB32)
+        image.fill(Qt.transparent)
+        painter = QPainter(image)
+        renderer.render(painter, QRectF(0, 0, 390, 390))
+        painter.end()
+        if not image.save(str(destination)):
+            raise SystemExit(f"Could not write {destination}")
+        return
     subprocess.run(
         [
             inkscape,
@@ -110,6 +129,12 @@ def main() -> None:
             svg_path, display_name = EDITORS[slug]
             rendered = temp / f"{slug}.png"
             render_svg(svg_path, rendered)
+            if slug == "ai":
+                # The toolbar glyph is white; use the badge's dark blue ink.
+                with Image.open(rendered) as source:
+                    mark = Image.new("RGBA", source.size, (18, 61, 112, 255))
+                    mark.putalpha(source.convert("RGBA").getchannel("A"))
+                    mark.save(rendered)
             write_editor_assets(slug, display_name, composite(rendered))
     print(f"Created diagram editor icons in {ICON_DIR}")
 

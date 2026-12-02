@@ -2980,6 +2980,8 @@ class MainWindow(QMainWindow):
         self.right_panel.linkBackRequested.connect(self._navigate_history_back)
         self.right_panel.linkForwardRequested.connect(self._navigate_history_forward)
         self.right_panel.linkHomeRequested.connect(self._go_home)
+        self.right_panel.linkUpRequested.connect(self._navigate_hierarchy_up)
+        self.right_panel.linkDownRequested.connect(self._navigate_hierarchy_down)
         try:
             self.right_panel.attachments_panel.plantumlEditorRequested.connect(self._open_plantuml_editor)
             if log_enabled("startup"):
@@ -4200,6 +4202,8 @@ class MainWindow(QMainWindow):
     def _build_toolbar(self) -> None:
         self.toolbar = self.addToolBar("Main")
         self.toolbar.setMovable(False)
+        self.toolbar.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.toolbar.customContextMenuRequested.connect(self._show_toolbar_panel_menu)
         self._configure_main_toolbar_geometry()
         icon_color = self._main_icon_color()
 
@@ -4388,7 +4392,7 @@ class MainWindow(QMainWindow):
         for key, title, asset, callback in (
             ("tasks", "Tasks", "complete-task.svg", self._focus_tasks_search),
             ("calendar", "Calendar", "calendar-days.svg", self._focus_calendar_tab),
-            ("links", "Link Navigator", "link.svg", self._focus_link_navigator),
+            ("links", "Link Navigator", "link-navigator.svg", self._focus_link_navigator),
             ("map", "Map", "mindmap.svg", self._focus_map_tab),
             ("ai", "AI Chat", "ai.svg", self._focus_ai_header_tab),
         ):
@@ -4396,6 +4400,7 @@ class MainWindow(QMainWindow):
             action.setObjectName(f"rightHeader_{key}")
             action.setToolTip(f"Show {title}")
             action.setProperty("headerIconAsset", asset)
+            action.setProperty("panelWindow", key)
             icon = self._load_icon(self._find_asset(asset), icon_color, size=18)
             if icon:
                 action.setIcon(icon)
@@ -4411,6 +4416,7 @@ class MainWindow(QMainWindow):
         if attachment_icon:
             self._attachment_indicator.setIcon(attachment_icon)
         self.toolbar.addAction(self._attachment_indicator)
+        self._attachment_indicator.setProperty("panelWindow", "attachments")
 
         # Preferences/settings cog icon
         prefs_action = QAction("Preferences", self)
@@ -4426,6 +4432,35 @@ class MainWindow(QMainWindow):
 
         self.toolbar.setStyleSheet(self._main_toolbar_stylesheet())
         self._sync_filter_toolbar_toggle(bool(getattr(self, "_nav_filter_path", None)))
+
+    def createPopupMenu(self):
+        """Keep Qt's toolbar-visibility menu out of the application UI."""
+        return None
+
+    def _show_toolbar_panel_menu(self, pos: QPoint) -> None:
+        target = self.toolbar.actionAt(pos)
+        key = target.property("panelWindow") if target is not None else None
+        if not key:
+            return
+        menu = QMenu(self)
+        apply_menu_theme(menu, self.toolbar)
+        action = menu.addAction("Open in New Window")
+        action.setIcon(target.icon())
+        action.triggered.connect(lambda: self._open_toolbar_panel_window(key))
+        menu.exec(self.toolbar.mapToGlobal(pos))
+
+    def _open_toolbar_panel_window(self, key: str) -> None:
+        callbacks = {
+            "tasks": self._open_task_panel_window,
+            "calendar": self._open_calendar_panel_window,
+            "links": self._open_link_panel_window,
+            "map": self._open_map_panel_window,
+            "ai": lambda: self._open_ai_chat_window(detached_only=True),
+            "attachments": self._open_attachments_panel_window,
+        }
+        callback = callbacks.get(key)
+        if callback is not None:
+            callback()
 
     def _update_main_utility_identity(self) -> None:
         """Keep compact toolbar and Vault-panel identity in sync."""
@@ -13885,6 +13920,8 @@ class MainWindow(QMainWindow):
 
     def _sync_detached_task_filters(self, filter_path: Optional[str]) -> None:
         """Ensure detached task windows stay in sync with navigation filtering."""
+        for panel in list(getattr(self, "_detached_task_panels", [])):
+            panel.set_navigation_filter(filter_path, refresh=False)
         for window in list(getattr(self, "_detached_panels", [])):
             if window.windowTitle() != "Tasks":
                 continue
@@ -19808,10 +19845,14 @@ class MainWindow(QMainWindow):
 
             QTimer.singleShot(0, _restore_task_command_focus)
 
-    def _open_link_from_panel(self, path: str, keep_focus: bool = False) -> None:
+    def _open_link_from_panel(self, path: str, keep_focus: bool = False, *, navigator=None) -> None:
         if not path:
             return
-        sender = self.sender()
+        sender = navigator if navigator is not None else self.sender()
+        # A detached navigator owns the interaction. Load the page in the main
+        # editor without raising that window over the graph or raw-link view.
+        if isinstance(sender, LinkNavigatorPanel) and sender.window() is not self:
+            keep_focus = True
         # Support fragment anchors in panel links (e.g. /Journal/2025/.../15.txt#slug)
         base, anchor = self._split_link_anchor(path)
         path = self._normalize_editor_path(base)
@@ -19829,7 +19870,7 @@ class MainWindow(QMainWindow):
                 if main_page:
                     self._open_file(main_page)
                     self._finish_link_panel_activation(main_page, keep_focus=keep_focus, sender=sender)
-                elif keep_focus:
+                elif keep_focus and not getattr(sender, "_is_link_navigator_companion", False):
                     self._apply_navigation_focus("navigator")
                 return
         self._open_file(path)
@@ -19842,6 +19883,9 @@ class MainWindow(QMainWindow):
         self._finish_link_panel_activation(path, keep_focus=keep_focus, sender=sender)
 
     def _finish_link_panel_activation(self, path: str, *, keep_focus: bool, sender=None) -> None:
+        if getattr(sender, "_is_link_navigator_companion", False):
+            sender.set_page(path)
+            return
         if keep_focus:
             if isinstance(sender, LinkNavigatorPanel) and sender is not getattr(self.right_panel, "link_panel", None):
                 sender.set_page(path)
@@ -20088,132 +20132,74 @@ class MainWindow(QMainWindow):
         if not config.has_active_vault():
             self._alert("Open a vault first.")
             return
-        panel = TaskPanel(font_size_key="task_font_size_detached")
-        panel.indexRebuildRequested.connect(
-            lambda: self._rebuild_vault_index_from_disk(
-                confirmed=True, on_complete=panel.refresh_after_index_rebuild
-            )
-        )
-        panel.set_http_client(self.http)
-        panel.set_remote_mode(bool(self._remote_mode))
-        panel.set_vault_root(self._local_vault_root() or "")
-        panel.set_filter_clear_enabled(False)
+        self._open_panel_companion("tasks")
+
+    def _open_panel_companion(self, kind: str) -> None:
+        attribute = "_task_companion" if kind == "tasks" else "_calendar_companion"
+        companion = getattr(self, attribute, None)
+        if companion is not None and not companion._finished:
+            companion.refresh()
+            companion.present()
+            return
+        from sp.app.panel_companion import PanelCompanion
         try:
-            panel.set_navigation_filter(self._nav_filter_path, refresh=False)
-        except Exception:
-            pass
-        panel.refresh()
-        panel.taskActivated.connect(self._open_task_from_panel)
-        panel.taskDatesWillApply.connect(self._on_task_dates_will_apply)
-        panel.taskDatesApplied.connect(self._on_task_dates_applied)
-        panel.statusRequested.connect(
-            lambda message, timeout_ms: self.statusBar().showMessage(message, timeout_ms)
-        )
-        window = QMainWindow(None)
-        self._prepare_top_level_window(window)
-        window.setWindowTitle("Tasks")
-        window.setCentralWidget(panel)
-        window.resize(720, 640)
-        self._apply_geometry_persistence(window, "task_panel_window")
-        window.show()
-        self._register_detached_panel(window)
-        self._detached_task_panels.append(panel)
-        window.destroyed.connect(lambda: self._detached_task_panels.remove(panel) if panel in self._detached_task_panels else None)
-        self._install_detached_panel_refresh_hook(window, panel.refresh)
+            companion = PanelCompanion(self, kind)
+            setattr(self, attribute, companion)
+            panels = self._detached_task_panels if kind == "tasks" else self._detached_calendar_panels
+            panels.append(companion)
+            def finished():
+                if companion in panels:
+                    panels.remove(companion)
+                if getattr(self, attribute, None) is companion:
+                    setattr(self, attribute, None)
+            companion.finished.connect(finished)
+            companion.present()
+        except Exception as exc:
+            self._alert(f"Unable to open {kind.title()}: {exc}")
     
+    def _open_attachments_panel_window(self) -> None:
+        window = getattr(self, "_attachments_window", None)
+        if window is None:
+            from .attachment_window import AttachmentWindow
+            window = self._attachments_window = AttachmentWindow(self)
+            self._prepare_top_level_window(window)
+            self._apply_geometry_persistence(window, "attachments_window")
+            self._register_detached_panel(window)
+            self._install_detached_panel_refresh_hook(window, window.refresh)
+        window.refresh()
+        window.showNormal()
+        window.raise_()
+        window.activateWindow()
+
     def _open_calendar_panel_window(self) -> None:
         if not self._feature_calendar_enabled:
             return
         if not config.has_active_vault():
             self._alert("Open a vault first.")
             return
-        panel = CalendarPanel(
-            font_size_key="calendar_font_size_detached",
-            http_client=self.http,
-            api_base=self.api_base,
-        )
-        try:
-            panel.set_base_font_size(self.font_size)
-        except Exception:
-            pass
-        panel.set_vault_root(self._local_vault_root() or "")
-        panel.dateActivated.connect(self.right_panel.calendar_panel.dateActivated.emit)
-        panel.pageActivated.connect(self._open_calendar_page)
-        panel.taskActivated.connect(self._open_task_from_calendar_panel)
-        panel.taskDatesWillApply.connect(self._on_task_dates_will_apply)
-        panel.taskDatesApplied.connect(self._on_task_dates_applied)
-        panel.openInWindowRequested.connect(self._open_page_editor_window)
-        panel.remoteRequestObserved.connect(self._on_right_panel_remote_request_observed, Qt.QueuedConnection)
-        panel.set_remote_mode(bool(self._remote_mode))
-        window = QMainWindow(None)
-        self._prepare_top_level_window(window)
-        window.setWindowTitle("Calendar")
-        window.setCentralWidget(panel)
-        window.resize(760, 680)
-        class _CalendarResizeHook(QObject):
-            def __init__(self, target: CalendarPanel) -> None:
-                super().__init__()
-                self._target = target
-
-            def eventFilter(self, obj, event):  # type: ignore[override]
-                if event.type() == QEvent.Resize:
-                    try:
-                        self._target.update_calendar_layout()
-                    except Exception:
-                        pass
-                return False
-
-        hook = _CalendarResizeHook(panel)
-        window.installEventFilter(hook)
-        window._calendar_resize_hook = hook  # type: ignore[attr-defined]
-        self._apply_geometry_persistence(window, "calendar_panel_window")
-        window.show()
-        self._register_detached_panel(window)
-        self._detached_calendar_panels.append(panel)
-        window.destroyed.connect(lambda: self._detached_calendar_panels.remove(panel) if panel in self._detached_calendar_panels else None)
-        self._install_detached_panel_refresh_hook(
-            window,
-            lambda p=panel: (
-                p.set_current_page(self.current_path) if self.current_path else None,
-                p.refresh(),
-            ),
-        )
+        self._open_panel_companion("calendar")
     def _open_link_panel_window(self) -> None:
         if not self._feature_link_navigator_enabled:
             return
         if not config.has_active_vault():
             self._alert("Open a vault first.")
             return
-        panel = LinkNavigatorPanel()
+        companion = getattr(self, "_link_companion", None)
+        if companion is not None and not companion._finished:
+            companion.set_page(self.current_path)
+            companion.present()
+            return
+        from sp.app.link_navigator_companion import LinkNavigatorCompanion
         try:
-            panel.set_vault_accent_color(getattr(self, "_vault_accent_color", None))
-        except Exception:
-            pass
-        current = self.current_path
-        try:
-            panel.reload_mode_from_config()
-            panel.reload_layout_from_config()
-        except Exception:
-            pass
-        if current:
-            panel.set_page(self._normalize_editor_path(current))
-        panel.pageActivated.connect(self._open_link_from_panel)
-        panel.openInWindowRequested.connect(self._open_page_editor_window)
-        window = QMainWindow(None)
-        self._prepare_top_level_window(window)
-        window.setWindowTitle("Link Navigator")
-        window.setCentralWidget(panel)
-        window.resize(760, 680)
-        self._apply_geometry_persistence(window, "link_navigator_window")
-        window.show()
-        self._register_detached_panel(window)
-        self._detached_link_panels.append(panel)
-        window.destroyed.connect(lambda: self._remove_detached_link_panel(panel))
-        self._install_detached_panel_refresh_hook(
-            window,
-            lambda p=panel: p.set_page(self._normalize_editor_path(self.current_path)) if self.current_path else p.set_page(None),
-        )
-        QTimer.singleShot(0, lambda p=panel: p.graph_view.setFocus(Qt.OtherFocusReason))
+            companion = LinkNavigatorCompanion(self)
+            self._link_companion = companion
+            self._detached_link_panels.append(companion)
+            companion.finished.connect(lambda: self._remove_detached_link_panel(companion))
+            companion.finished.connect(lambda: setattr(self, "_link_companion", None)
+                                       if getattr(self, "_link_companion", None) is companion else None)
+            companion.present()
+        except Exception as exc:
+            self._alert(f"Unable to open Link Navigator: {exc}")
 
     def _open_map_panel_window(self) -> None:
         if not config.has_active_vault():
@@ -20270,7 +20256,9 @@ class MainWindow(QMainWindow):
         panel.windowModeToggleRequested.connect(
             lambda w=window, p=panel: self._toggle_map_window_mode(w, p)
         )
-        window.setWindowState(Qt.WindowFullScreen)
+        if not config.load_dialog_geometry("map_panel_window"):
+            window.setWindowState(Qt.WindowFullScreen)
+        panel.set_window_mode_control(visible=True, windowed=not window.isFullScreen())
         self._register_detached_panel(window)
         self._detached_map_panels.append(panel)
         window.destroyed.connect(lambda: self._detached_map_panels.remove(panel) if panel in self._detached_map_panels else None)
@@ -20333,52 +20321,31 @@ class MainWindow(QMainWindow):
             self._alert("Enable AI Chat in settings to use this window.")
             return
         
-        # First check if there's a detached AI chat window
-        if self._detached_ai_chat_window:
-            try:
-                self._detached_ai_chat_window.showNormal()
-                self._detached_ai_chat_window.raise_()
-                self._detached_ai_chat_window.activateWindow()
-                if self._detached_ai_chat_panel:
-                    if self.current_path:
-                        self._detached_ai_chat_panel.set_current_page(self._normalize_editor_path(self.current_path))
-                    self._detached_ai_chat_panel.focus_input()
-            except Exception:
-                pass
+        companion = getattr(self, "_ai_companion", None)
+        if companion is not None and not companion._finished:
+            companion.refresh()
+            companion.present()
+            companion.focus_input()
             return
-        
-        # Check if AI Chat tab exists in right panel
         if self.right_panel.ai_chat_panel and not detached_only:
-            # Ensure right panel is visible
             self._ensure_right_panel_visible()
-            
-            # Focus the AI Chat tab
             self.right_panel.focus_ai_chat(self.current_path)
             self.right_panel.focus_ai_chat_input()
             return
-        
-        # No tabbed or detached window - create a new detached window
-        panel = AIChatPanel(font_size=self.right_panel.get_ai_font_size(), api_client=self.http)
-        panel.set_editor_context_provider(self._chat_editor_context_text)
-        panel.set_font_family(config.load_ai_chat_font_family())
-        local_vault_root = self._local_vault_root()
-        if local_vault_root:
-            panel.set_vault_root(local_vault_root)
-        if self.current_path:
-            panel.open_chat_for_page(self._normalize_editor_path(self.current_path))
-        panel.chatNavigateRequested.connect(self._on_ai_chat_navigate)
-        panel.pageWritten.connect(self._on_ai_chat_page_written)
-        window = QMainWindow(None)
-        self._prepare_top_level_window(window)
-        window.setWindowTitle("AI Chat")
-        window.setCentralWidget(panel)
-        window.resize(820, 720)
-        self._apply_geometry_persistence(window, "ai_chat_window")
-        window.show()
-        self._detached_ai_chat_panel = panel
-        self._detached_ai_chat_window = window
-        window.destroyed.connect(lambda: self._clear_detached_ai_chat())
-        self._register_detached_panel(window)
+        from sp.app.ai_companion import AICompanion
+        try:
+            companion = AICompanion(self)
+            self._ai_companion = companion
+            self._detached_ai_chat_panel = companion
+            self._detached_ai_chat_window = companion
+            def finished():
+                if getattr(self, "_ai_companion", None) is companion:
+                    self._ai_companion = None
+                    self._clear_detached_ai_chat()
+            companion.finished.connect(finished)
+            companion.present()
+        except Exception as exc:
+            self._alert(f"Unable to open AI Chat: {exc}")
 
     def _remove_detached_link_panel(self, panel: LinkNavigatorPanel) -> None:
         if panel in self._detached_link_panels:
@@ -22480,6 +22447,13 @@ class MainWindow(QMainWindow):
 
     def _focus_detached_panel_window(self, title: str) -> Optional[QMainWindow]:
         """Raise and activate the most-recent visible detached panel window by title."""
+        attribute = {"Tasks": "_task_companion", "Calendar": "_calendar_companion",
+                     "Link Navigator": "_link_companion"}.get(title)
+        companion = getattr(self, attribute, None) if attribute else None
+        if companion is not None and not companion._finished:
+            companion.refresh() if hasattr(companion, "refresh") else companion.set_page(self.current_path)
+            companion.present()
+            return companion
         for window in reversed(list(getattr(self, "_detached_panels", []))):
             try:
                 if window.isVisible() and window.windowTitle() == title:
@@ -22493,6 +22467,11 @@ class MainWindow(QMainWindow):
     def _focus_tasks_search(self) -> None:
         """Focus the Tasks tab search bar. If external task window exists, focus that instead."""
         if not self._feature_tasks_enabled:
+            return
+        companion = getattr(self, "_task_companion", None)
+        if companion is not None and not companion._finished:
+            companion.refresh()
+            companion.focus_search()
             return
         # First check if there's an external task panel window
         for window in self._detached_panels:
@@ -25652,7 +25631,7 @@ class MainWindow(QMainWindow):
         recurse(QModelIndex())
         return [idx for idx in flat if idx.isValid()]
 
-    def _navigate_history_back(self) -> None:
+    def _navigate_history_back(self, *, focus_editor: bool = True) -> None:
         """Navigate to previous page in history (Alt+Left)."""
         if not self.page_history or self.history_index <= 0:
             return
@@ -25667,9 +25646,10 @@ class MainWindow(QMainWindow):
             self._open_file(target_path, add_to_history=False, restore_history_cursor=True)
         finally:
             self._suspend_selection_open = False
-        QTimer.singleShot(0, self._focus_editor)
+        if focus_editor:
+            QTimer.singleShot(0, self._focus_editor)
 
-    def _navigate_history_forward(self) -> None:
+    def _navigate_history_forward(self, *, focus_editor: bool = True) -> None:
         """Navigate to next page in history (Alt+Right)."""
         if not self.page_history or self.history_index >= len(self.page_history) - 1:
             return
@@ -25684,7 +25664,8 @@ class MainWindow(QMainWindow):
             self._open_file(target_path, add_to_history=False, restore_history_cursor=True)
         finally:
             self._suspend_selection_open = False
-        QTimer.singleShot(0, self._focus_editor)
+        if focus_editor:
+            QTimer.singleShot(0, self._focus_editor)
     
     def _reload_page_preserve_cursor(self, path: str) -> None:
         """Reload a page while keeping its last known cursor position."""

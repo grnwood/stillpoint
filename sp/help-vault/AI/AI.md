@@ -1,5 +1,13 @@
 # AI
 
+## Separate AI Chat Window
+
+Right-click the AI toolbar icon and choose **Open in New Window**. AI Chat runs in its own process with an AI badge on the StillPoint icon and its own entry in the operating system's window switcher. Opening it again surfaces the existing window. Its size and position are remembered for the vault; closing it leaves StillPoint running.
+
+The window retains chat history, streaming, models, context, and agent tools. Sending selections from the editor uses the detached chat while it is open. Vault API calls retain the main application's authentication, and page context can include unsaved editor text.
+
+Chat-list changes synchronize between the detached window and the right-rail panel, including new chats, renames, moves, and deletions. Refreshing the list preserves the current conversation, input draft, and expanded folders.
+
 ## What AI Does in StillPoint
 AI in StillPoint helps you think and write faster inside your vault.
 - Ask questions about a page or folder.

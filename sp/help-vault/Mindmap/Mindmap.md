@@ -1,5 +1,7 @@
 # Mindmap Mode
 
+The detached map remembers its saved position and size for the vault. Reopening restores the saved windowed/full-screen state instead of forcing it back onto the main window's monitor.
+
 Mindmap Mode gives you a visual way to read and shape a markdown page.
 
 You are still editing the same page. StillPoint simply presents the structure as connected heading nodes so you can think in branches, then drop back into text as needed.

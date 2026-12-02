@@ -16,7 +16,7 @@ import uuid
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Qt, QEvent, QEventLoop
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-KINDS = ("mindmap", "focus", "audience", "quick_capture")
+KINDS = ("mindmap", "focus", "audience", "quick_capture", "screen_capture", "link_navigator", "tasks", "calendar", "ai")
 
 
 def companion_command(kind: str, endpoint: str) -> list[str]:
@@ -377,7 +377,7 @@ class CompanionHost(QObject):
             self.window.resize(820, 720)
             from sp.app.diagram_editor_process import StandaloneGeometryStore
             self.geometry = StandaloneGeometryStore(self.window, self.kind, state["geometry_scope"])
-            self.geometry.restore()
+            self._geometry_restored = self.geometry.restore()
             self.set_map_content(dict(state, focus=True, line=state.get("line", 1)))
         else:
             from sp.app.ui.markdown_editor import MarkdownEditor
@@ -397,13 +397,17 @@ class CompanionHost(QObject):
             self.window.editor.textChanged.connect(self.send_edit)
             self.window.closed.connect(self.closed)
         screen = next((s for s in self.app.screens() if s.name() == state["screen"]), None)
-        if screen is not None:
+        if screen is not None and not getattr(self, "_geometry_restored", False):
             self.window.setScreen(screen)
         self.window.installEventFilter(self)
         for sequence in ("Ctrl+W", "Ctrl+Q"):
             shortcut = QShortcut(QKeySequence(sequence), self.window)
             shortcut.activated.connect(self.window.close)
-        self.window.showFullScreen()
+        if self.kind == "mindmap" and self._geometry_restored:
+            self.window.show()
+            self.panel.set_window_mode_control(visible=True, windowed=not self.window.isFullScreen())
+        else:
+            self.window.showFullScreen()
         QTimer.singleShot(0, lambda: self.channel.send(dict(
             type="ready", application=self.app.applicationName(),
             has_icon=not self.app.windowIcon().isNull())))
@@ -531,6 +535,18 @@ def main(argv=None):
     if args.companion == "quick_capture":
         from sp.app.quick_capture_companion import QuickCaptureHost
         host = QuickCaptureHost(app, channel)
+    elif args.companion == "screen_capture":
+        from sp.app.screen_capture_companion import ScreenCaptureHost
+        host = ScreenCaptureHost(app, channel)
+    elif args.companion == "link_navigator":
+        from sp.app.link_navigator_companion import LinkNavigatorHost
+        host = LinkNavigatorHost(app, channel)
+    elif args.companion == "ai":
+        from sp.app.ai_companion import AIHost
+        host = AIHost(app, channel)
+    elif args.companion in ("tasks", "calendar"):
+        from sp.app.panel_companion import PanelHost
+        host = PanelHost(app, channel, args.companion)
     else:
         host = CompanionHost(app, channel)
     socket.connectToServer(args.endpoint)

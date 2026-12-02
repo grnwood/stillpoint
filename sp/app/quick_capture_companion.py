@@ -48,9 +48,11 @@ class QuickCaptureCompanion(QObject):
     finished = Signal()
     exited = Signal()
 
-    def __init__(self, owner, state, *, capture, undo, open_capture, select_vault):
+    def __init__(self, owner, state, *, capture, undo, open_capture, select_vault, _kind="quick_capture"):
         super().__init__(owner)
         self.owner, self.state = owner, state
+        self._label = {"screen_capture": "Region capture", "link_navigator": "Link Navigator",
+                       "tasks": "Tasks", "calendar": "Calendar", "ai": "AI Chat"}.get(_kind, "Quick Capture")
         self.callbacks = dict(capture=capture, undo=undo, open=open_capture, vault=select_vault)
         self.channel = None
         self._closing = self._finished = False
@@ -63,7 +65,7 @@ class QuickCaptureCompanion(QObject):
             raise RuntimeError(self.server.errorString())
         self.server.newConnection.connect(self._connected)
         self.process = QProcess(self)
-        command = companion_command("quick_capture", self.endpoint)
+        command = companion_command(_kind, self.endpoint)
         self.process.setProgram(command[0])
         self.process.setArguments(command[1:])
         self.process.setWorkingDirectory(str(Path(__file__).resolve().parents[2]))
@@ -150,11 +152,11 @@ class QuickCaptureCompanion(QObject):
 
     def _process_error(self, error):
         if error == QProcess.FailedToStart:
-            self.owner.statusBar().showMessage(f"Quick Capture could not start: {self.process.errorString()}", 10000)
+            self.owner.statusBar().showMessage(f"{self._label} could not start: {self.process.errorString()}", 10000)
             self._process_finished()
 
     def _startup_timeout(self):
-        self.owner.statusBar().showMessage("Quick Capture did not finish starting. Please try again.", 10000)
+        self.owner.statusBar().showMessage(f"{self._label} did not finish starting. Please try again.", 10000)
         self.process.kill()
 
 

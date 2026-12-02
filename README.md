@@ -24,6 +24,7 @@ StillPoint is a local-first, markdown note system with a PySide6 desktop app and
 - Voice notes and screen recordings saved as page attachments, with playback, optional audio transcription, tray recording controls, and global screen-recording pause/stop shortcuts.
 - Focus and Audience modes for distraction-free writing and reading.
 - Link graph / navigator and filtered navigation for working in a project context.
+- Detached Tasks, Calendar, Link Navigator, and AI Chat windows have separate task-switcher identities, badged icons, and saved window geometry. Detached mindmaps also restore their saved geometry.
 - Print to browser with clean HTML output, print CSS, and image support.
 - Optional vi-mode navigation/editing.
 - Built-in help vault and keyboard shortcuts guide.
@@ -483,6 +484,8 @@ While StillPoint is running, press **Ctrl+Alt+Space** (macOS **Control+Option+Sp
 Choose a vault and destination in the capture window. StillPoint remembers the last vault you picked across app restarts. You can also open Quick Capture from the **Tools** menu.
 
 Quick Capture runs in a separate companion process on macOS, Linux, and Windows, so its shortcut can bring forward the capture window without raising the main StillPoint window. Repeated invocations focus the existing capture window and retain its draft. Vault access, attachments, capture history, and undo still use the running StillPoint instance.
+
+Screen-region capture also uses a separate helper process. StillPoint freezes the display under the pointer before launching the helper, so the global shortcut captures what you were viewing without raising the main window. The owner retains clipboard images and handles attachment saves; after cancel, copy, or save, focus returns to the original application when supported by the desktop.
 
 Scripts can still send text to the main StillPoint executable:
 

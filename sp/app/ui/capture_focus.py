@@ -111,6 +111,7 @@ def capture_focus_restore():
     except Exception:
         return None
     restored = False
+    allowed_processes = {os.getpid()}
 
     def restore():
         nonlocal restored
@@ -120,10 +121,11 @@ def capture_focus_restore():
         try:
             current = backend.foreground()
             # If the user switched elsewhere during capture, honor that choice.
-            if current[0] and current[1] != os.getpid():
+            if current[0] and current[1] not in allowed_processes:
                 return
             backend.activate(target)
         except Exception:
             pass  # A closed target or unavailable window manager is harmless.
 
+    restore.allow_process = allowed_processes.add
     return restore

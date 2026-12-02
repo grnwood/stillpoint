@@ -106,10 +106,17 @@ Find anything in your vault quickly.
 - Keyboard flow in results: `Enter` opens and focuses editor; `Shift+Enter` opens and keeps focus in results.
 
 ## Link Navigator
+
+Right-click a panel icon in the top toolbar (Tasks, Calendar, Link Navigator, Map, AI, or the Attachments paperclip) and choose **Open in New Window** for a separate window. Left-click still reveals the panel in the right rail. The toolbar's default Qt visibility menu is disabled.
+
 Explore connections between pages.
 - Shows a graph of how pages link to each other.
 - Backlinks show which pages reference the current page.
-- Click nodes to navigate, drag to rearrange.
+- Left-click a node or its label to open it. Drag blank canvas with the left or middle mouse button to pan; blank left-clicks do not open a menu.
+- In a detached Link Navigator window, opening a node loads the page in the main editor while keeping the navigator in front and focused.
+- The detached Link Navigator runs as a separate application window/process, available in the OS task switcher (Alt+Tab or Cmd+Tab) with the Link Navigator badge on the StillPoint icon. Reopening it surfaces the existing window. It remembers its size and position for the vault; closing it does not quit StillPoint.
+- Plain mouse-wheel or vertical trackpad scrolling zooms around the pointer. **Shift+scroll** pans left/right; **Ctrl+scroll** pans up/down (Command also works on macOS). **Shift+right-drag** pans horizontally without opening a menu. Left-dragging blank canvas or middle-dragging pans freely.
+- Right-click the graph or raw-link view for its menu. The four arrow buttons navigate **Back**, **Forward**, **Up to parent page**, and **Down to child page**. **Home** and the graph/raw-view switch are available below them. These controls work in both the attached right rail and the separate Link Navigator window.
 - Optional views can include attachments and raw link details.
 
 ## Command Bar

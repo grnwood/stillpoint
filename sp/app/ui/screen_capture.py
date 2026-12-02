@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QFormLa
 from .keyboard_shortcuts import shortcut_hint, shortcut_modifiers_label
 from .global_hotkey_edit import GlobalHotkeyEdit
 from .capture_focus import capture_focus_restore
+from sp.app.screen_capture_companion import ScreenCaptureCompanion
 
 
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
@@ -178,6 +179,7 @@ class ScreenCaptureOverlay(QWidget):
         self._selected = False
         self.annotations = []
         self._history = []
+        self._redo_history = []
         self._selected_annotation = None
         self._drag_original = None
         self._drag_snapshot = None
@@ -251,7 +253,8 @@ class ScreenCaptureOverlay(QWidget):
         self.hint.move(20, 20)
         for key, callback in (("Ctrl+C", self.copy_selection_or_image), ("Ctrl+V", self.paste_annotation), ("Ctrl+S", self.save_attachment),
                               ("Ctrl+Z", self.undo), ("Escape", self.close),
-                              ("C", self.choose_color), ("U", self.undo)):
+                              ("C", self.choose_color), ("U", self.undo), ("Y", self.redo),
+                              ("Ctrl+Shift+Z", self.redo), ("Ctrl+Y", self.redo)):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.activated.connect(callback)
 
@@ -375,7 +378,7 @@ class ScreenCaptureOverlay(QWidget):
         elif self._text_index is not None:
             self.annotations.pop(self._text_index)
         if self.annotations != self._text_before:
-            self._history.append(self._text_before)
+            self._record_history(self._text_before)
         self._text_start = None
         self._text_index = None
         self._text_before = None
@@ -458,15 +461,31 @@ class ScreenCaptureOverlay(QWidget):
             self.settings.setValue(key, color.name(QColor.HexArgb))
             self.update()
 
+    def _record_history(self, snapshot):
+        self._history.append(snapshot)
+        self._redo_history.clear()
+
     def undo(self):
         self._finish_text()
         self._finish_move()
         self._anchor = None
         self._selected_annotation = None
         if self._history:
+            self._redo_history.append(list(self.annotations))
             self.annotations = self._history.pop()
         elif self.annotations:
+            self._redo_history.append(list(self.annotations))
             self.annotations.pop()
+        self.update()
+
+    def redo(self):
+        self._finish_text()
+        self._finish_move()
+        self._anchor = None
+        self._selected_annotation = None
+        if self._redo_history:
+            self._history.append(list(self.annotations))
+            self.annotations = self._redo_history.pop()
         self.update()
 
     @staticmethod
@@ -529,7 +548,7 @@ class ScreenCaptureOverlay(QWidget):
 
     def _finish_move(self):
         if self._drag_snapshot is not None and self.annotations != self._drag_snapshot:
-            self._history.append(self._drag_snapshot)
+            self._record_history(self._drag_snapshot)
         self._drag_original = None
         self._drag_snapshot = None
 
@@ -682,7 +701,7 @@ class ScreenCaptureOverlay(QWidget):
             return
         if self._selected and self.tool == "Numbering":
             text = str(1 + sum(a[0] == "Numbering" for a in self.annotations))
-            self._history.append(list(self.annotations))
+            self._record_history(list(self.annotations))
             self.annotations.append((self.tool, self._anchor, self._anchor, QColor(self.color), text))
             self._anchor = None
             self.update()
@@ -715,7 +734,7 @@ class ScreenCaptureOverlay(QWidget):
         if self._selected and self.tool == "Select":
             self._finish_move()
         elif self._selected:
-            self._history.append(list(self.annotations))
+            self._record_history(list(self.annotations))
             payload = self._stroke_payload()
             self.annotations.append((self.tool, self._anchor, self._current, QColor(self._active_color()), payload))
         elif self.selection.width() >= 3 and self.selection.height() >= 3:
@@ -829,7 +848,7 @@ class ScreenCaptureOverlay(QWidget):
         count = getattr(self, "_paste_count", 0) + 1 if getattr(self, "_paste_data", None) == raw else 1
         self._paste_data, self._paste_count = raw, count
         annotation = (tool, start, end, color, payload)
-        self._history.append(list(self.annotations))
+        self._record_history(list(self.annotations))
         self.annotations.append(annotation)
         self._selected_annotation = len(self.annotations) - 1
         self._anchor = QPointF()
@@ -842,7 +861,15 @@ class ScreenCaptureOverlay(QWidget):
     def copy_image(self):
         image = self.rendered_image()
         if image is not None:
-            QApplication.clipboard().setImage(image)
+            try:
+                callback = getattr(self, "_copy_capture_image", None)
+                if callback is not None:
+                    callback(image)
+                else:
+                    QApplication.clipboard().setImage(image)
+            except Exception as exc:
+                QMessageBox.warning(self, "Could not copy capture", str(exc))
+                return
             self.close()
 
     def save_attachment(self):
@@ -960,16 +987,11 @@ def start_capture(parent, save_image, opened):
     def show(desktop, geometry):
         if QApplication.activeModalWidget() is not None:
             return
-        overlay = ScreenCaptureOverlay(desktop, geometry, save_image)
-        overlay._restore_capture_focus = restore_focus
-        screen = QGuiApplication.screenAt(geometry.center())
-        if screen is not None:
-            overlay.setScreen(screen)
-            overlay.setGeometry(geometry)
+        # The desktop is already frozen. The helper owns activation so Cocoa
+        # cannot bring the owner's regular StillPoint windows to the front.
+        overlay = ScreenCaptureCompanion(parent, desktop, geometry, save_image, restore_focus)
         opened(overlay)
-        overlay.show()
-        overlay.raise_()
-        overlay.activateWindow()
+        overlay.present()
     def failed(message):
         QMessageBox.warning(parent, "Screen capture unavailable", message)
     def begin():

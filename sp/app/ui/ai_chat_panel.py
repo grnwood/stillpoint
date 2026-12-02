@@ -1814,6 +1814,7 @@ class AIChatPanel(QtWidgets.QWidget):
     responseCopied = QtCore.Signal(str)
     aiOverlayRequested = QtCore.Signal(str, object)
     pageWritten = QtCore.Signal(str)
+    chatListChanged = QtCore.Signal(str)
 
     def eventFilter(self, obj, event):  # type: ignore[override]
         if not hasattr(self, "input_edit"):
@@ -3905,7 +3906,7 @@ class AIChatPanel(QtWidgets.QWidget):
             self._load_chat_tree(select_id=first_chat["id"])
             self._load_chat_messages(first_chat["id"])
 
-    def _load_chat_tree(self, select_id: Optional[int] = None) -> None:
+    def _load_chat_tree(self, select_id: Optional[int] = None, *, notify: bool = True) -> None:
         self._building_tree = True
         self.chat_tree.clear()
         sessions = self.store.get_sessions()
@@ -3962,6 +3963,33 @@ class AIChatPanel(QtWidgets.QWidget):
             self._select_chat_by_id(select_id)
         elif self.current_session_id:
             self._select_chat_by_id(self.current_session_id)
+        if notify:
+            self.chatListChanged.emit(str(self.store.db_path.resolve()))
+
+    def refresh_chat_list(self, database_path: str) -> None:
+        """Reload another window's list changes without replacing its draft/chat."""
+        if str(self.store.db_path.resolve()) != database_path:
+            return
+        tree = self.chat_tree
+        expanded = set()
+        iterator = QtWidgets.QTreeWidgetItemIterator(tree)
+        while iterator.value() is not None:
+            item = iterator.value()
+            if item.isExpanded():
+                expanded.add((item.data(0, Qt.UserRole) or {}).get("id"))
+            iterator += 1
+        selected = tree.currentItem()
+        selected_id = (selected.data(0, Qt.UserRole) or {}).get("id") if selected else None
+        scroll = tree.verticalScrollBar().value()
+        # Selecting the rebuilt item must not reload messages or clear input.
+        with QtCore.QSignalBlocker(tree):
+            self._load_chat_tree(select_id=selected_id, notify=False)
+            iterator = QtWidgets.QTreeWidgetItemIterator(tree)
+            while iterator.value() is not None:
+                item = iterator.value()
+                item.setExpanded((item.data(0, Qt.UserRole) or {}).get("id") in expanded)
+                iterator += 1
+            tree.verticalScrollBar().setValue(scroll)
 
     def _move_tree_session(self, session_id: int, folder_id: int, insert_index: int, item_type: str) -> None:
         if self._has_active_operation():

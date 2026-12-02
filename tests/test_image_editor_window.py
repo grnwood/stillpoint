@@ -29,6 +29,23 @@ def add_line(window):
     window.canvas.annotations.append(("Line", QPointF(30, 30), QPointF(90, 30), QColor("red"), ""))
 
 
+def test_y_redoes_in_detached_image_editor(qtbot, image_path):
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    add_line(window)
+    original = list(window.canvas.annotations)
+    QTest.keyClick(window.canvas, Qt.Key_U)
+    assert window.canvas.annotations == []
+    QTest.keyClick(window.canvas, Qt.Key_Y)
+    assert window.canvas.annotations == original
+    window.canvas._begin_text(QPointF(50, 80))
+    QTest.keyClicks(window.canvas.text_editor, "y")
+    assert window.canvas.text_editor.toPlainText() == "y"
+    window.canvas._finish_text()
+    window._saved_annotations = list(window.canvas.annotations)
+    window.close()
+
+
 def test_item_copy_paste_from_toolbar_and_canvas(qtbot, image_path):
     window = module.ImageEditorWindow(image_path)
     qtbot.addWidget(window)

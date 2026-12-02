@@ -1,5 +1,11 @@
 # Tasks
 
+## Separate Tasks Window
+
+Right-click the Tasks icon in the top toolbar and choose **Open in New Window**. The Tasks window runs in its own process with a task badge on the StillPoint icon, so it can be selected independently in Alt+Tab (Cmd+Tab on macOS). Reopening surfaces the existing window. Its last size and position are saved for the vault, and closing it leaves StillPoint running.
+
+Task editing, indented notes, dates, tags, and undo remain available. File reads and task changes go through the running StillPoint instance, retaining its authentication and saving pending page edits before task mutations. Mouse navigation and Shift+Enter keep the Tasks window in front; Enter opens the task in the main editor. Vault and navigation-filter changes are synchronized when the window is refreshed or activated.
+
 ## What Are Tasks?
 ![paste_image_001](./paste_image_001.png)
 
