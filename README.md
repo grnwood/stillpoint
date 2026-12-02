@@ -15,6 +15,7 @@ StillPoint is a local-first, markdown note system with a PySide6 desktop app and
 - Fast tree navigation, history popup, and heading switcher.
 - Ranger-inspired Folder Navigator for browsing and editing codebases or ordinary folders without turning them into StillPoint vaults.
 - Markdown editor with formatting shortcuts, task parsing, inline images, and inline link triggers (`//` quick link, `[[` inline AI prompt).
+- In-note calculator with decimal arithmetic, functions, and totals for selected lines (`Cmd+Shift+E` on macOS; `Ctrl+Shift+E` on Windows/Linux).
 - Journaling workflows with date navigation and templates.
 
 <img src="docs/img/calendar-page.png"/>
@@ -182,6 +183,18 @@ Screen capture requires Qt Multimedia's FFmpeg backend. Linux Wayland support is
 The installed PyInstaller **StillPoint.app**, opened normally from Finder or Launchpad, should use StillPoint's own permission identity and should not require Terminal access. Grant StillPoint screen-recording permission and, for voice notes or narration, microphone permission. Launching the packaged executable directly from a terminal can still inherit the terminal's permission attribution.
 
 Full guide: [built-in help](sp/help-vault/Recording/Recording.md) and [website recording documentation](docs/recording.html).
+
+## Calculate Math in Notes
+
+Place the cursor on `8 + 16 + 16 =` and press **Cmd+Shift+E** on macOS or **Ctrl+Shift+E** on Windows/Linux to insert `40` after the equals sign. Without `=`, the command appends it and the answer. Select an expression within prose to calculate just that expression, or select multiple lines to insert `Total = …` beneath them. Include an existing total in the selection to update it.
+
+Supports decimal arithmetic, parentheses, implicit multiplication (`(55)(5*5) = 1375`), powers, percentages (`200 * 15% = 30`), and `sqrt(144)`, `abs(-8)`, and `round(10/3, 2)`. Percentages are fractions: `100 + 10% = 100.1`. Rounding halves go away from zero, so `round(2.675, 2) = 2.68`.
+
+Labels followed by amounts work in totals too: lines containing `one 25`, `two 25`, and `three 75` total to `125`. Put `total =` on the next line and use the shortcut there to fill in the total without a selection. It reads upward to a blank line, heading, or previous total. Run it again after changing an amount to update the total.
+
+Use **Format → Calculate Math**, the editor context menu, or the main window's command palette as alternatives to the shortcut. Works in StillPoint Markdown editors and task notes, including vi mode. Calculations run locally without AI or extra dependencies, preserve the source expressions, and undo in one step. Invalid expressions leave the note unchanged and show an error in the status bar.
+
+Full guide and limits: [Editor help](sp/help-vault/Editor/Editor.md#calculate-math), [website editing guide](docs/editing.html#math), and [shortcut reference](sp/help-vault/Shortcuts/Shortcuts.md#calculate-math).
 
 ## Keyboard Shortcuts
 

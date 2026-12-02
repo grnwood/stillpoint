@@ -84,6 +84,88 @@
         </div>
       </section>
 
+      <section class="section reveal" id="math" style="--d: 0.18s">
+        <div class="eyebrow">Calculate in your notes</div>
+        <h2>Do the math without leaving the page.</h2>
+        <p>
+          Place the cursor on a math line and press <strong>Cmd+Shift+E on macOS</strong>
+          or <strong>Ctrl+Shift+E on Windows and Linux</strong>. StillPoint inserts the answer
+          after <code>=</code>, or appends an equals sign and answer if needed. Change the
+          expression and run the command again to update its answer.
+        </p>
+        <p>
+          Select an expression within a sentence to calculate just that expression. You can
+          also choose <strong>Format → Calculate Math</strong>, use the editor context menu,
+          or find <strong>Calculate Math</strong> in the main window's command palette.
+          The shortcut works in normal editing and vi navigation or insert mode, including task notes.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Expression</th><th>Answer</th></tr></thead>
+            <tbody>
+              <tr><td><code>8 + 16 + 16 =</code></td><td>40</td></tr>
+              <tr><td><code>(55)(5*5) =</code></td><td>1375</td></tr>
+              <tr><td><code>0.1 + 0.2 =</code></td><td>0.3</td></tr>
+              <tr><td><code>200 * 15% =</code></td><td>30</td></tr>
+              <tr><td><code>2^3 =</code></td><td>8</td></tr>
+              <tr><td><code>sqrt(144) =</code></td><td>12</td></tr>
+              <tr><td><code>abs(-8) =</code></td><td>8</td></tr>
+              <tr><td><code>round(10/3, 2) =</code></td><td>3.33</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <h3>Total selected lines</h3>
+            <p>
+              Select lines containing <code>8</code>, <code>16</code>, and <code>16</code>,
+              then use the same shortcut to insert <code>Total = 40</code> below them.
+              Each line can contain an expression or function; blank lines are ignored.
+              Existing answers are recalculated from their expressions before summing.
+            </p>
+            <p>
+              The selection expands to whole lines. Include an existing <code>Total = …</code>
+              line to update it without counting it twice. Source formatting and shared
+              indentation are preserved, so totals beneath task notes stay with the task.
+            </p>
+            <p>
+              Labels with amounts work too: <code>one 25</code>, <code>two 25</code>,
+              and <code>three 75</code> give <code>total = 125</code>. Type
+              <code>total =</code> on the next line and use the shortcut there without
+              a selection to total the rows above. It stops at a blank line, heading,
+              or previous total; invalid rows report an error. Run it again after
+              changing an amount to update the answer.
+            </p>
+          </div>
+          <div class="card">
+            <h3>Predictable decimal arithmetic</h3>
+            <p>
+              Supports <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>,
+              parentheses, powers using <code>^</code> or <code>**</code>, and Unicode
+              <code>×</code>, <code>÷</code>, and <code>−</code>. Adjacent parentheses
+              imply multiplication, with the same precedence as <code>*</code>.
+            </p>
+            <p>
+              Percentages are fractions: <code>100 + 10% = 100.1</code>.
+              Rounding halves go away from zero: <code>round(2.675, 2) = 2.68</code>.
+              Omit the second argument to round to a whole number, or use negative
+              places to round tens or hundreds: <code>round(1250, -2) = 1300</code>.
+            </p>
+          </div>
+        </div>
+        <p>
+          Calculations run locally without AI or added dependencies. Each calculation is one
+          undo step. Invalid expressions leave your note unchanged and show an error in the
+          status bar; a failed total identifies its offending line.
+        </p>
+        <p>
+          Uses up to 28 significant digits, expressions up to 512 characters, and totals of
+          up to 500 lines (64 KB). Powers accept whole-number exponents from -100 to 100;
+          rounding accepts decimal places from -28 to 28. Use a period for decimals.
+          Variables, currency symbols, unit conversions, and thousands separators are not supported.
+        </p>
+      </section>
+
       <section class="section reveal" id="recording" style="--d: 0.2s">
         <div class="eyebrow">Audio &amp; video attachments</div>
         <h2>Keep a voice note or walkthrough beside your writing.</h2>
@@ -177,6 +259,10 @@
               <tr>
                 <td>Clear formatting</td>
                 <td>Ctrl+9</td>
+              </tr>
+              <tr>
+                <td>Calculate math / total selected lines</td>
+                <td>Ctrl+Shift+E (Cmd+Shift+E on macOS)</td>
               </tr>
               <tr>
                 <td>Quick vault picker</td>

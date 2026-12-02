@@ -128,7 +128,7 @@ class TableHoverPreview(QObject):
         layout.setSpacing(0)
         # Use the shared renderer for theme colors and row shading, then keep
         # only the table in a plain browser without reader controls or gutters.
-        renderer = MarkdownReadingView(popup, enable_table_preview=False)
+        renderer = MarkdownReadingView(popup)
         renderer.set_theme_palette(self.editor.palette())
         renderer.set_markdown(self._source)
         table = next(frame for frame in renderer.browser.document().rootFrame().childFrames()

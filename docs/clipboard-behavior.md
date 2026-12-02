@@ -1,6 +1,6 @@
-# Clipboard Behavior Matrix (Markdown Editor)
+# Clipboard Behavior Matrix
 
-This document defines the expected clipboard contract for `MarkdownEditor`.
+This document defines the expected clipboard contract for `MarkdownEditor` and the Attachments pane.
 
 ## Core principles
 
@@ -8,6 +8,18 @@ This document defines the expected clipboard contract for `MarkdownEditor`.
 - Preserve rich internal markdown fidelity when copying inside StillPoint.
 - Keep external clipboard output readable and standards-friendly.
 - Route copy/cut/paste flows through shared normalization helpers.
+
+## Attachment pane paste
+
+With the attachment list focused, `Ctrl+V` (`Cmd+V` on macOS), or its **Paste attachments** context-menu action, stores clipboard content beside the current page without inserting text or links into the note.
+
+1. Copied local file URLs take priority over any image preview in the same MIME payload. Copy the original files with their names and formats, adding ` (1)`, ` (2)`, etc. to resolve collisions. Do not move the source files or overwrite existing attachments.
+2. Otherwise, decode a clipboard image, including encoded image MIME data, and save it as PNG using the next available `paste_image_XXX.png` name. A browser source URL does not prevent saving its actual image buffer; no URL is downloaded.
+3. Unsupported text, directories, or URLs without image bytes do not create attachments. A current writable page is required.
+
+Local writes create destinations exclusively and remove partial output after a failed copy. Remote vaults use `/files/attach` after checking existing names; authentication retries rewind the upload stream. Refresh the list and emit local attachment-change notifications after successful writes. Report failures in the status bar and list tooltip. The filename filter retains its normal text-paste behavior.
+
+File drops onto the attachment pane use the same write path and collision handling. Accept local file URLs over the pane background, list, and filename filter; always advertise and complete a copy action, preserving source files even when the file manager proposes a move. Do not insert links into the note or alter the clipboard. Reject directories, remote URLs, read-only destinations, and dragging an attachment back into its own list.
 
 ## MIME contract by action
 

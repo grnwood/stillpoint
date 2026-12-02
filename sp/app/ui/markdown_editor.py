@@ -15,6 +15,8 @@ from typing import Optional, Callable
 import httpx
 from html.parser import HTMLParser
 
+from sp.app.math_evaluator import MathError, calculate_note_sum, calculate_note_text, is_total_line
+
 from PySide6.QtCore import (
     QBuffer,
     QByteArray,
@@ -1879,6 +1881,13 @@ class MarkdownEditor(QTextEdit):
         self._ai_focus_shortcut = QShortcut(QKeySequence("Ctrl+Shift+["), self)
         self._ai_focus_shortcut.activated.connect(self._emit_ai_chat_focus)
 
+        self.evaluate_math_action = QAction("Calculate Math", self)
+        self.evaluate_math_action.setShortcut(QKeySequence("Ctrl+Shift+E"))
+        self.evaluate_math_action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+        self.evaluate_math_action.setStatusTip("Calculate an expression or total selected math lines")
+        self.evaluate_math_action.triggered.connect(lambda checked=False: self.evaluate_math_at_cursor())
+        self.addAction(self.evaluate_math_action)
+
         self._ai_action_overlay = None
         self._tag_suggest_overlay = TagSuggestOverlay(self)
         self._tag_suggest_overlay.tagAccepted.connect(self._insert_suggested_tag)
@@ -2110,12 +2119,17 @@ class MarkdownEditor(QTextEdit):
             pass
 
     def _status_message(self, msg: str, duration: int = 2000) -> None:
-        window = self.window()
-        try:
-            if window and hasattr(window, "statusBar"):
-                window.statusBar().showMessage(msg, duration)
-        except Exception:
-            pass
+        # Dialogs and mode overlays can sit between this editor and the window
+        # with a status bar. Walk past them instead of silently losing feedback.
+        owner = self.parentWidget()
+        while owner is not None:
+            try:
+                if hasattr(owner, "statusBar"):
+                    owner.statusBar().showMessage(msg, duration)
+                    return
+            except Exception:
+                pass
+            owner = owner.parentWidget()
 
     def _search_seed_query(self) -> str:
         cursor = self.textCursor()
@@ -4487,6 +4501,70 @@ class MarkdownEditor(QTextEdit):
     
     # (Removed old _copy_link_to_location; newer implementation exists later in file)
 
+    def evaluate_math_at_cursor(self) -> bool:
+        """Calculate in one undo step, preserving the expression's formatting."""
+        if self._dialog_block_input:
+            return False
+        if self._read_only_mode or self.isReadOnly():
+            self._status_message("Editing is disabled; math was not inserted.")
+            return False
+        cursor = QTextCursor(self.textCursor())
+        selected = cursor.hasSelection()
+        multiline = selected and any(separator in cursor.selectedText() for separator in ("\n", "\u2029"))
+        if multiline:
+            # Sum whole source lines. A selection ending at the next line's
+            # start does not include that next line.
+            start = self.document().findBlock(cursor.selectionStart()).position()
+            last = self.document().findBlock(cursor.selectionEnd() - 1)
+            cursor.setPosition(start)
+            cursor.setPosition(last.position() + last.length() - 1, QTextCursor.KeepAnchor)
+        elif not selected:
+            cursor.movePosition(QTextCursor.StartOfBlock)
+            cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+            if is_total_line(cursor.selectedText()):
+                multiline = True
+                first = cursor.block()
+                previous = first.previous()
+                count = 0
+                while previous.isValid() and previous.text().strip():
+                    if is_total_line(previous.text()) or self._block_is_heading_text(previous.text()):
+                        break
+                    first = previous
+                    count += 1
+                    if count > 500:
+                        self._status_message("Math: Select at most 500 math lines.", 5000)
+                        return False
+                    previous = previous.previous()
+                end = cursor.selectionEnd()
+                cursor.setPosition(first.position())
+                cursor.setPosition(end, QTextCursor.KeepAnchor)
+        text = cursor.selectedText()
+        try:
+            calculated = calculate_note_sum(text) if multiline else calculate_note_text(text, markdown_line=not selected)
+        except MathError as exc:
+            self._status_message(f"Math: {exc}", 5000)
+            return False
+        if calculated == text:
+            self._status_message("Math answer is already up to date.")
+            return True
+        common = 0
+        for before, after in zip(text, calculated):
+            if before != after:
+                break
+            common += 1
+        start = cursor.selectionStart()
+        end = cursor.selectionEnd()
+        # QTextCursor positions count UTF-16 code units, rather than Python chars.
+        offset = len(text[:common].encode("utf-16-le")) // 2
+        cursor.setPosition(start + offset)
+        cursor.setPosition(end, QTextCursor.KeepAnchor)
+        cursor.beginEditBlock()
+        cursor.insertText(calculated[common:])
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self.ensureCursorVisible()
+        return True
+
     def style_operations(self) -> list[tuple[str, QKeySequence, Callable[[], None], str]]:
         """Return available inline style operations and their handlers."""
         return [
@@ -6345,6 +6423,7 @@ class MarkdownEditor(QTextEdit):
     def _add_view_mode_actions(self, menu: QMenu) -> None:
         if not menu:
             return
+        menu.addAction(self.evaluate_math_action)
         view_sub = menu.addMenu("View...")
         if config.load_feature_map_enabled():
             map_action = view_sub.addAction("View in Map Mode")

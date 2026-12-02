@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QFormLa
 
 from .keyboard_shortcuts import shortcut_hint, shortcut_modifiers_label
 from .global_hotkey_edit import GlobalHotkeyEdit
+from .capture_focus import capture_focus_restore
 
 
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
@@ -121,7 +122,8 @@ class CanvasTextEdit(QPlainTextEdit):
     def keyPressEvent(self, event):
         modified = event.modifiers() & (Qt.ControlModifier | Qt.MetaModifier)
         if event.key() == Qt.Key_Escape:
-            self.overlay.close()
+            self.overlay._set_tool("Select")
+            event.accept()
         elif modified and event.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.overlay._finish_text()
         elif modified and event.key() == Qt.Key_S:
@@ -153,6 +155,15 @@ class ScreenCapturePreferences(QWidget):
 
 class ScreenCaptureOverlay(QWidget):
     attachmentSaved = Signal(str)
+
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        restore = getattr(self, "_restore_capture_focus", None)
+        if event.isAccepted() and restore is not None:
+            from PySide6.QtCore import QTimer
+            self._restore_capture_focus = None
+            # Let Qt finish removing the overlay before handing activation back.
+            QTimer.singleShot(50, restore)
 
     def __init__(self, desktop, geometry, save_image=None, parent=None):
         super().__init__(parent, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
@@ -941,6 +952,7 @@ def start_capture(parent, save_image, opened):
     from PySide6.QtCore import QTimer, QUrl
     if QApplication.activeModalWidget() is not None:
         return
+    restore_focus = capture_focus_restore()
     # Snapshot the pointer's display before the deferred capture or portal
     # prompt, which may move focus (or the pointer) to another display.
     target = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
@@ -949,6 +961,7 @@ def start_capture(parent, save_image, opened):
         if QApplication.activeModalWidget() is not None:
             return
         overlay = ScreenCaptureOverlay(desktop, geometry, save_image)
+        overlay._restore_capture_focus = restore_focus
         screen = QGuiApplication.screenAt(geometry.center())
         if screen is not None:
             overlay.setScreen(screen)

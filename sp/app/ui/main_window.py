@@ -4928,6 +4928,8 @@ class MainWindow(QMainWindow):
             action.setStatusTip(description)
             action.triggered.connect(lambda checked=False, func=handler: self._invoke_editor_style(func))
             format_menu.addAction(action)
+        format_menu.addSeparator()
+        format_menu.addAction(self.editor.evaluate_math_action)
 
     def _invoke_editor_style(self, formatter: Callable[[], None]) -> None:
         """Focus the editor before applying a format operation."""

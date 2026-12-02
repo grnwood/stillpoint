@@ -33,6 +33,14 @@ These shortcuts will speed up your workflow:
 - `Ctrl+F`: Find in page
 - `Ctrl+H`: Replace in page
 
+### Calculate Math
+- `Ctrl+Shift+E`: Calculate the current line or selected expression; insert or update the answer after `=`. For example, `8 + 16 + 16 =` becomes `8 + 16 + 16 = 40`.
+- With multiple lines selected, the same shortcut inserts `Total = …` beneath the selected lines. Include a previous total in the selection to update it. Blank lines are ignored; invalid lines leave the note unchanged and report an error in the status bar.
+- On a `total =` line, the shortcut totals the contiguous rows above it without a selection. Labels with trailing amounts work: `one 25`, `two 25`, and `three 75` give `total = 125`. A blank line, heading, or previous total marks the start of the group.
+- Works in normal editing and vi navigation/insert modes. Each calculation is one undo step (`Ctrl+Z`, or `u` in vi navigation mode).
+- Supports decimals, parentheses, implicit multiplication such as `(55)(5*5)`, powers, numeric percentages, and `sqrt`, `abs`, and `round`.
+- Also available from **Format → Calculate Math**, the editor context menu, and the main window's command palette. See [:Editor] under **Calculate Math** for examples, rounding rules, and limits.
+
 ### Navigation
 - `Alt+Left`: Go back
 - `Alt+Right`: Go forward

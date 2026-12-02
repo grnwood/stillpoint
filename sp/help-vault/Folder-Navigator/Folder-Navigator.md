@@ -79,6 +79,8 @@ Normal **Copy** provides formatted HTML and a readable plain-text fallback in bo
 
 For Markdown files, `Ctrl+Space` (`Cmd+Space` on macOS) or the bottom view button switches between editing and reading while preserving your source position. Reading uses this folder's local colors when theme colors are enabled.
 
+Table hover previews appear only in Edit View. Reading View keeps tables inline without opening hover popups.
+
 The book icon opens the same **Reading options** as StillPoint: centered reading widths, independent text sizing, line spacing, and subtle alternating table rows. These settings persist across sessions. The floating collapsible table of contents supports heading navigation and copying heading links.
 
 The focus icon temporarily hides the folder rail, bookmarks, tabs, and chat. Press `Escape` or click it again to restore your layout. Use the copy icon on code blocks or tables to copy their source Markdown; the button briefly shows a checkmark and **Copied**.

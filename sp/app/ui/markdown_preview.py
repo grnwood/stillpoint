@@ -496,7 +496,7 @@ class MarkdownReadingView(QWidget):
         return "\n".join(self.last_markdown.splitlines()[source_start - 1:source_end])
     backgroundChanged = Signal(str)
 
-    def __init__(self, parent=None, *, preference_scope=None, enable_table_preview=True):
+    def __init__(self, parent=None, *, preference_scope=None):
         super().__init__(parent)
         self.preference_scope = preference_scope
         self.last_markdown = ""
@@ -701,31 +701,6 @@ class MarkdownReadingView(QWidget):
             )
             self._page_shortcuts.append(shortcut)
         self._apply_palette()
-
-        if enable_table_preview:
-            from .table_hover_preview import TableHoverPreview
-            self._table_hover_preview = TableHoverPreview(
-                self.browser, source_at_point=self._table_source_at_point
-            )
-
-    def _table_source_at_point(self, point):
-        table = self.browser.cursorForPosition(point).currentTable()
-        if table is None:
-            return None
-        rect = self.browser.document().documentLayout().frameBoundingRect(table)
-        document_point = QPoint(
-            point.x() + self.browser.horizontalScrollBar().value(),
-            point.y() + self.browser.verticalScrollBar().value(),
-        )
-        if not rect.contains(document_point):
-            return None
-        for source in self._source_blocks:
-            if source.kind != "table":
-                continue
-            position = self._source_line_positions.get(source.line)
-            if position is not None and table.firstPosition() <= position <= table.lastPosition():
-                return source.markdown, source.line - 1
-        return None
 
     def _asset_icon(self, name: str, color: QColor | None = None) -> QIcon:
         path = Path(__file__).resolve().parents[2] / "assets" / name

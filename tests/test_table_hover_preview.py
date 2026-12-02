@@ -1,4 +1,4 @@
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QTextBrowser, QToolButton
@@ -100,69 +100,49 @@ def test_hover_ignores_prose_code_and_selection_and_closes_on_edit(qtbot):
     assert not controller._hover_timer.isActive()
 
 
-def test_reader_table_hover_delay_and_mouse_dismiss(qtbot):
+def test_reader_does_not_open_table_hover_preview(qtbot):
     view = MarkdownReadingView()
     qtbot.addWidget(view)
     view.resize(800, 500)
     view.set_markdown('Before\n\n' + TABLE + '\n\nAfter')
     view.show()
     QTest.qWait(40)
-    controller = view._table_hover_preview
     position = view._source_line_positions[3]
     cursor = QTextCursor(view.browser.document())
     cursor.setPosition(position)
     point = view.browser.cursorRect(cursor).center()
-    assert view._table_source_at_point(point)[0].strip() == TABLE
+    assert not view.browser.findChildren(TableHoverPreview)
     QTest.mouseMove(view.browser.viewport(), point)
-    assert controller._hover_timer.isActive()
-    QTest.qWait(500)
-    assert controller.popup is None
-    QTest.qWait(350)
-    popup = controller.popup
-    assert popup is not None and popup.isVisible()
-    browser = popup.findChild(QTextBrowser, "tableHoverPreviewContent")
-    assert not popup.findChildren(QToolButton)
+    QTest.qWait(850)
+    assert not view.findChildren(QTextBrowser, "tableHoverPreviewContent")
     assert view._copy_buttons
-    assert popup.width() < 500
-    assert popup.height() < 250
-    QTest.mouseMove(browser.viewport(), QPoint(30, 30))
-    QTest.qWait(30)
-    assert controller.popup is None
-    QTest.qWait(1100)
-    assert controller.popup is None
-    controller.show_at(point)
-    QTest.qWait(1100)
-    assert controller.popup is not None
-    QTest.keyClick(controller.popup.findChild(QTextBrowser, "tableHoverPreviewContent"), Qt.Key_Escape)
-    assert controller.popup is None
 
 
-def test_reader_leaving_table_or_selecting_cancels_hover(qtbot):
-    from PySide6.QtCore import QEvent
-    from PySide6.QtWidgets import QApplication, QToolButton
+def test_folder_navigator_switch_to_reader_cancels_table_preview(qtbot, tmp_path):
+    from sp.app.folder_navigator.core import read_text
+    from sp.app.folder_navigator.window import Tab
 
-    view = MarkdownReadingView()
-    qtbot.addWidget(view)
-    view.resize(800, 500)
-    view.set_markdown(TABLE)
-    view.show()
+    path = tmp_path / 'table.md'
+    path.write_text(TABLE)
+    tab = Tab(path, read_text(path), markdown=True, root=tmp_path)
+    qtbot.addWidget(tab)
+    tab.resize(800, 500)
+    tab.show()
     QTest.qWait(40)
-    controller = view._table_hover_preview
-    cursor = QTextCursor(view.browser.document())
-    cursor.setPosition(view._source_line_positions[1])
-    point = view.browser.cursorRect(cursor).center()
-    assert not any(button.text() == 'Preview table' for button in view.findChildren(QToolButton))
+    controller = tab.editor._table_hover_preview
+    point = tab.editor.cursorRect(QTextCursor(tab.editor.document().begin())).center()
     controller.show_at(point)
-    QApplication.sendEvent(view.browser.viewport(), QEvent(QEvent.Leave))
-    QTest.qWait(1100)
+    assert controller._hover_timer.isActive()
+    tab.set_reading_view(True)
+    assert not controller._hover_timer.isActive()
+    assert not tab.reading_view.browser.findChildren(TableHoverPreview)
+    cursor = QTextCursor(tab.reading_view.browser.document())
+    cursor.setPosition(tab.reading_view._source_line_positions[1])
+    QTest.mouseMove(tab.reading_view.browser.viewport(), tab.reading_view.browser.cursorRect(cursor).center())
+    QTest.qWait(850)
     assert controller.popup is None
+    assert not tab.reading_view.findChildren(QTextBrowser, "tableHoverPreviewContent")
+    tab.set_reading_view(False)
     controller.show_at(point)
-    view.browser.selectAll()
-    QTest.qWait(1100)
-    assert controller.popup is None
-    cursor.clearSelection()
-    view.browser.setTextCursor(cursor)
-    controller.show_at(point)
-    view.hide()
-    QTest.qWait(1100)
-    assert controller.popup is None
+    assert controller._hover_timer.isActive()
+    controller.hide()

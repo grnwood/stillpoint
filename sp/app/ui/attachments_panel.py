@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import itertools
+import io
 import os
 import shutil
 import sys
@@ -13,8 +14,8 @@ from urllib.parse import urlparse
 
 import httpx
 
-from PySide6.QtCore import Qt, QUrl, QSize, QMimeData, Signal, QEvent, QSignalBlocker, QTimer, QSettings
-from PySide6.QtGui import QIcon, QDesktopServices, QDrag, QPainter, QPixmap, QPalette, QColor
+from PySide6.QtCore import Qt, QUrl, QSize, QMimeData, Signal, QEvent, QSignalBlocker, QTimer, QSettings, QBuffer, QIODevice
+from PySide6.QtGui import QIcon, QDesktopServices, QDrag, QPainter, QPixmap, QPalette, QColor, QImage, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QStyle,
@@ -108,6 +109,7 @@ class AttachmentsListWidget(QTableWidget):
     """Attachment details table with row-based file actions and drag data."""
 
     deleteRequested = Signal()
+    pasteRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(0, 3, parent)
@@ -174,6 +176,10 @@ class AttachmentsListWidget(QTableWidget):
         self.setSortingEnabled(sorting)
 
     def keyPressEvent(self, event):  # type: ignore[override]
+        if event.matches(QKeySequence.Paste):
+            self.pasteRequested.emit()
+            event.accept()
+            return
         delete_key = event.key() == Qt.Key_Delete or (
             sys.platform == "darwin" and event.key() == Qt.Key_Backspace
         )
@@ -224,6 +230,7 @@ class AttachmentsPanel(QWidget):
         auth_prompt: Optional[Callable[[], bool]] = None,
     ) -> None:
         super().__init__(parent)
+        self.setAcceptDrops(True)
         self.vault_root: Optional[Path] = None
         self._page_attachment_cache: dict[str, set[str]] = {}
         self._http_client = api_client
@@ -355,11 +362,16 @@ class AttachmentsPanel(QWidget):
         
         # Create list widget for attachments
         self.attachments_list = AttachmentsListWidget()
+        self.attachments_list.setToolTip("Drop files or paste an image or copied files here to save attachments without inserting links.")
         self.attachments_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.attachments_list.deleteRequested.connect(self._remove_selected_attachments)
+        self.attachments_list.pasteRequested.connect(self._paste_attachments)
         self.attachments_list.itemDoubleClicked.connect(self._open_attachment)
         self.attachments_list.setDragEnabled(True)
-        self.attachments_list.setDragDropMode(QAbstractItemView.DragOnly)
+        self.attachments_list.setDragDropMode(QAbstractItemView.DragDrop)
+        self.attachments_list.setDefaultDropAction(Qt.CopyAction)
+        self.attachments_list.setAcceptDrops(True)
+        self.attachments_list.viewport().setAcceptDrops(True)
         self.attachments_list.itemSelectionChanged.connect(self._update_remove_button_state)
         self.attachments_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.attachments_list.customContextMenuRequested.connect(self._on_attachments_context_menu)
@@ -372,6 +384,7 @@ class AttachmentsPanel(QWidget):
         self.filename_filter = QLineEdit()
         self.filename_filter.setPlaceholderText("Filter filenames…")
         self.filename_filter.setAccessibleName("Filter attachments by filename")
+        self.filename_filter.installEventFilter(self)
         self.filename_filter.setClearButtonEnabled(True)
         self.filename_filter.setMinimumWidth(0)
         self.filename_filter.textChanged.connect(self._apply_filters)
@@ -756,6 +769,15 @@ class AttachmentsPanel(QWidget):
         self._schedule_thumbnails()
 
     def eventFilter(self, watched, event):
+        if event.type() in (QEvent.DragEnter, QEvent.DragMove):
+            self._accept_file_drag(event)
+            return True
+        if event.type() == QEvent.Drop:
+            self.dropEvent(event)
+            return True
+        if event.type() == QEvent.ShortcutOverride and event.matches(QKeySequence.Paste):
+            event.accept()
+            return True
         if event.type() == QEvent.Hide:
             self._thumbnail_timer.stop()
             self._cached_thumbnail_timer.stop()
@@ -815,11 +837,15 @@ class AttachmentsPanel(QWidget):
         self._remote_cache_key = self._api_base
         return cache_root
 
-    def _remote_attachment_names(self) -> set[str]:
+    def _remote_attachment_names(self, *, strict=False) -> set[str]:
         if not self._http_client:
+            if strict:
+                raise ValueError("The remote vault is not connected.")
             return set()
         page_key = self._current_page_key()
         if not page_key:
+            if strict:
+                raise ValueError("Choose a page in the current vault first.")
             return set()
         try:
             resp = self._http_client.get("/files/", params={"page_path": page_key})
@@ -828,8 +854,12 @@ class AttachmentsPanel(QWidget):
                     resp = self._http_client.get("/files/", params={"page_path": page_key})
             resp.raise_for_status()
             payload = resp.json()
+            if strict and (not isinstance(payload, dict) or not isinstance(payload.get("attachments"), list)):
+                raise ValueError("Could not read the remote attachment list safely.")
             attachments = payload.get("attachments", [])
         except httpx.HTTPError:
+            if strict:
+                raise
             return set()
         names: set[str] = set()
         if isinstance(attachments, list):
@@ -993,6 +1023,177 @@ class AttachmentsPanel(QWidget):
             dialog.raise_()
             dialog.activateWindow()
             QTimer.singleShot(0, dialog._record)
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.Paste):
+            self._paste_attachments()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _accept_file_drag(self, event) -> bool:
+        mime = event.mimeData()
+        can_drop = (event.source() not in (self, self.attachments_list, self.attachments_list.viewport())
+                    and self._can_paste_attachments() and mime.hasUrls()
+                    and any(url.isLocalFile() and Path(url.toLocalFile()).is_file() for url in mime.urls()))
+        if can_drop:
+            # Always copy, even if the file manager proposed moving the source.
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+        return can_drop
+
+    def dragEnterEvent(self, event):
+        self._accept_file_drag(event)
+
+    def dragMoveEvent(self, event):
+        self._accept_file_drag(event)
+
+    def dropEvent(self, event):
+        if not self._accept_file_drag(event):
+            return
+        if not self._import_attachments(event.mimeData(), operation="drop"):
+            event.ignore()
+
+    def _paste_status(self, message: str) -> None:
+        self.attachments_list.setToolTip(message)
+        owner = self.parentWidget()
+        while owner is not None:
+            if hasattr(owner, "statusBar"):
+                owner.statusBar().showMessage(message, 6000)
+                return
+            owner = owner.parentWidget()
+
+    def _can_paste_attachments(self) -> bool:
+        if not self.current_page_path:
+            return False
+        owner = self.parentWidget()
+        while owner is not None:
+            check = getattr(owner, "_ensure_writable", None)
+            if check is not None:
+                return bool(check("paste attachments", interactive=False))
+            owner = owner.parentWidget()
+        return True
+
+    @staticmethod
+    def _clipboard_image(mime):
+        if mime.hasImage():
+            value = mime.imageData()
+            image = value.toImage() if isinstance(value, QPixmap) else value
+            if isinstance(image, QImage) and not image.isNull():
+                return image
+        for format_name in mime.formats():
+            if str(format_name).startswith("image/") or format_name in ("public.png", "public.jpeg", "public.tiff"):
+                image = QImage.fromData(mime.data(format_name))
+                if not image.isNull():
+                    return image
+        return None
+
+    @staticmethod
+    def _paste_filename(desired, existing, *, image=False):
+        existing = {name.casefold() for name in existing}
+        base = Path(desired)
+        for index in itertools.count(1 if image else 0):
+            name = (f"paste_image_{index:03d}.png" if image else
+                    desired if not index else f"{base.stem} ({index}){base.suffix}")
+            if name.casefold() not in existing:
+                return name
+
+    def _paste_attachments(self) -> None:
+        """Save clipboard files or an image without changing the note text."""
+        self._import_attachments(QApplication.clipboard().mimeData())
+
+    def _import_attachments(self, mime, *, operation="paste") -> int:
+        """Share attachment writes between clipboard paste and file drops."""
+        if not self._can_paste_attachments():
+            self._paste_status("Choose a writable page before adding attachments.")
+            return 0
+        if mime is None:
+            return 0
+        sources = []
+        errors = []
+        # File URLs take priority over image previews supplied by file managers.
+        if mime.hasUrls() and any(url.isLocalFile() for url in mime.urls()):
+            seen = set()
+            for url in mime.urls():
+                if not url.isLocalFile():
+                    errors.append("Only copied local files can be attached.")
+                    continue
+                source = Path(url.toLocalFile())
+                if source in seen:
+                    continue
+                seen.add(source)
+                if not source.is_file():
+                    errors.append(f"Not a readable file: {source.name}")
+                    continue
+                sources.append((source.name, source, False))
+        else:
+            image = self._clipboard_image(mime)
+            if image is not None:
+                buffer = QBuffer()
+                buffer.open(QIODevice.WriteOnly)
+                if not image.save(buffer, "PNG"):
+                    self._paste_status("Could not encode the clipboard image.")
+                    return 0
+                sources.append(("paste_image.png", bytes(buffer.data()), True))
+                buffer.close()
+        if not sources:
+            self._paste_status(" ".join(errors) or "Copy an image or files before pasting into Attachments.")
+            return 0
+        saved = []
+        try:
+            folder = self.current_page_path.parent
+            if self._remote_mode:
+                existing = self._remote_attachment_names(strict=True)
+            else:
+                folder.mkdir(parents=True, exist_ok=True)
+                existing = {path.name for path in folder.iterdir()}
+            for desired, source, image in sources:
+                try:
+                    with contextlib.ExitStack() as stack:
+                        stream = (stack.enter_context(io.BytesIO(source)) if isinstance(source, bytes) else
+                                  stack.enter_context(source.open("rb")))
+                        name = self._paste_filename(desired, existing, image=image)
+                        if self._remote_mode:
+                            def upload():
+                                stream.seek(0)
+                                return self._http_client.post("/files/attach",
+                                    data={"page_path": self._current_page_key()},
+                                    files={"files": (name, stream, "image/png" if image else "application/octet-stream")})
+                            response = upload()
+                            if response.status_code == 401 and self._auth_prompt and self._auth_prompt():
+                                response = upload()
+                            response.raise_for_status()
+                        else:
+                            while True:
+                                destination = folder / name
+                                try:
+                                    output = destination.open("xb")
+                                    break
+                                except FileExistsError:
+                                    existing.add(name)
+                                    name = self._paste_filename(desired, existing, image=image)
+                            try:
+                                with output:
+                                    shutil.copyfileobj(stream, output)
+                            except OSError:
+                                destination.unlink(missing_ok=True)
+                                raise
+                        existing.add(name)
+                        saved.append(name)
+                except (OSError, httpx.HTTPError) as exc:
+                    errors.append(f"{desired}: {exc}")
+        except (OSError, ValueError, httpx.HTTPError) as exc:
+            errors.append(str(exc))
+        if saved:
+            self._refresh_attachments()
+            if not self._remote_mode:
+                self.attachmentsModified.emit("attachments dropped" if operation == "drop" else "attachments pasted")
+        verb = "Added" if operation == "drop" else "Pasted"
+        message = f"{verb} {len(saved)} attachment(s)." if saved else "Could not add attachments."
+        self._paste_status(message + (" " + " ".join(errors) if errors else ""))
+        return len(saved)
 
     def _add_attachments(self) -> None:
         """Prompt user to add attachments via the OS file picker."""
@@ -1447,6 +1648,11 @@ class AttachmentsPanel(QWidget):
             self.attachments_list.clearSelection()
             clicked.setSelected(True)
         selected = self.attachments_list.selectedItems()
+        paste_action = menu.addAction("Paste attachments")
+        paste_action.setShortcut(QKeySequence.Paste)
+        paste_action.setEnabled(self._can_paste_attachments())
+        paste_action.triggered.connect(self._paste_attachments)
+        menu.addSeparator()
         if len(selected) == 1 and Path(_item_path(selected[0]) or "").suffix.lower() in _ATTACHMENT_TYPES["Images"]:
             item = selected[0]
             edit_action = menu.addAction("Edit image")

@@ -32,13 +32,56 @@ The book icon in the bottom bar opens **Reading options**. Choose Narrow, Comfor
 
 Wide code and tables use the reader's horizontal scrollbar when needed.
 
-Hold the pointer over a table for three-quarters of a second to open a larger read-only table preview. Move the mouse or press `Escape` to dismiss it. This works in both Markdown editing and reading views, including Folder Navigator.
+In **Edit View**, hold the pointer over a table for three-quarters of a second to open a larger read-only table preview. Move the mouse or press `Escape` to dismiss it. Table hover previews are available only while editing, in both StillPoint and Folder Navigator; Reading View does not open them.
 
 Switching between reading and editing preserves your source position, including individual table rows and code lines, even when the two views use different sizes or widths.
 
 Use the focus icon to hide navigation and top controls temporarily. Press `Escape` or click the icon again to restore the previous layout. If Find or the options popup is open, the first `Escape` closes that control.
 
 The floating collapsible table of contents navigates headings and offers **Copy Link Location** on a heading's context menu. Code blocks and tables have a **Copy Markdown** button at their upper-right edge: code includes its fences and language label, while tables include their Markdown header and alignment row. A checkmark and **Copied** confirm the action.
+
+## Calculate Math
+
+Use this quick reference after placing the cursor on a math line or selecting an expression:
+
+| Expression | Answer |
+| --- | --- |
+| `8 + 16 + 16 =` | `40` |
+| `(55)(5*5) =` | `1375` |
+| `0.1 + 0.2 =` | `0.3` |
+| `200 * 15% =` | `30` |
+| `sqrt(144) =` | `12` |
+| `abs(-8) =` | `8` |
+| `round(10/3, 2) =` | `3.33` |
+
+Place the cursor on a math line and press **Ctrl+Shift+E** (**Cmd+Shift+E** on macOS), or choose **Format → Calculate Math**. For example, `8 + 16 + 16 =` becomes `8 + 16 + 16 = 40`. Without an equals sign, StillPoint appends ` = 40`. Run it again after changing the expression to update the previous answer.
+
+Select just the expression to calculate within a sentence. The expression stays in place and its answer is inserted after it. Each calculation is one undo step. This also works in task notes and other StillPoint Markdown editors, including vi navigation mode. **Calculate Math** is available in the editor context menu and the main window's command palette.
+
+Supported arithmetic: `+`, `-`, `*`, `/`, parentheses, and powers using `^` or `**`. Unicode `×`, `÷`, and `−` also work. Decimals use a period; decimal arithmetic uses up to 28 significant digits. A numeric percentage is a fraction: `200 * 15% = 30`, while `100 + 10% = 100.1`. Powers accept whole-number exponents from -100 to 100. Markdown list, task, and quote prefixes are preserved.
+
+Adjacent parentheses imply multiplication: `(55)(5*5) = 1375`. Numbers beside parentheses also work, such as `2(3+4) = 14` and `(3+4)2 = 14`. Implicit multiplication has the same precedence as `*`.
+
+Functions can be nested: `sqrt(144) = 12`, `abs(-8) = 8`, and `round(10/3, 2) = 3.33`. `round(x)` rounds to a whole number; its optional second argument sets decimal places from -28 to 28. Negative places round tens, hundreds, and so on. Halfway values round away from zero: `round(2.5) = 3`, `round(-2.5) = -3`, and `round(2.675, 2) = 2.68`.
+
+### Total Selected Lines
+
+Select multiple lines and use the same **Calculate Math** command to insert a `Total = …` line beneath them. Each selected line is evaluated separately and then summed; blank lines are ignored. For example, selecting lines containing `8`, `16`, and `16` inserts `Total = 40`. Expressions, functions, and Markdown lists work too. The selection expands to whole lines; ending the selection at the next line's start excludes that next line. Shared indentation is retained so a total under task notes stays part of those notes.
+
+If a line has an existing answer, the total uses its expression, recalculated, rather than trusting the old answer. Include an existing `Total = …` line in the selection to update it without counting it twice. The original lines keep their formatting, and undo removes the calculation in one step. Select up to 500 lines (64 KB).
+
+Labels followed by a separate numeric amount also work. For example:
+
+```text
+one 25
+two 25
+three 75
+total =
+```
+
+Place the cursor on `total =` and press **Ctrl+Shift+E** (**Cmd+Shift+E** on macOS) to fill in `total = 125`. No selection is required. This reads the contiguous rows above the total, stopping at a blank line, heading, or previous total. Use a blank line to separate unrelated notes from the amounts. Change an amount and run the command on the total again to recalculate it. Lowercase or uppercase `total` works, and the label and indentation are retained. Labels can contain words and a colon, for example `Travel: 25.5` or `Refund -5.5`; the final amount can be negative. Rows with unsupported text report an error instead of being skipped.
+
+Invalid expressions leave your note unchanged and show an error in the status bar; a failed total identifies the offending line. Variables, currency symbols, unit conversions, and thousands separators are not supported.
 
 ## Markdown Basics
 StillPoint uses standard Markdown with a few workflow-friendly additions.

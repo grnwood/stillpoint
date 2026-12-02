@@ -7,7 +7,9 @@ Attachments keep files in context with the page you are working on.
 
 ## Core Workflow
 - Drag and drop files into the editor to attach them.
+- Drag one or more files onto the Attachments pane to save them without inserting links into the note. Drops copy the files and refresh the list; existing filenames get a suffix such as `report (1).pdf`.
 - Use the `+` button in the Attachments panel to add files from your system.
+- Click the attachment list and press `Ctrl+V` (`Cmd+V` on macOS), or right-click and choose **Paste attachments**, to save copied files or a clipboard image without inserting anything into the note.
 - Select items and use `-` to remove attachments.
 - Double-click an attachment to open it.
 - Use the folder button to open the page folder in your file manager.
@@ -20,6 +22,22 @@ The microphone and video-record buttons in this panel create new recordings for 
 - Pasted images are saved as attachments for the current page.
 - Images can be embedded inline directly in your note.
 - This is useful for screenshots, whiteboard captures, and visual references.
+
+### Region Capture Text and Focus
+
+While typing an annotation in region capture, `Escape` finishes the text and returns to Select mode without ending the capture. The annotation remains on the canvas. Press `Escape` again outside the text box to cancel the capture.
+
+When capture was started from another application, closing it after cancel, copying the image, or saving an attachment attempts to restore that application's focus on macOS, Windows, and X11. If you switched to a different application during capture, that choice is preserved. Wayland leaves focus restoration to the desktop compositor.
+
+## Paste into the Attachment Pane
+
+Copy one or more files in your file manager, or copy an image or screenshot to the clipboard. Paste with the attachment list focused, or use its **Paste attachments** context-menu action. Files are copied into the current page's folder and the list refreshes immediately; the source files and note text remain unchanged.
+
+- Image buffers are saved as PNGs named `paste_image_001.png`, `paste_image_002.png`, and so on, using the next available number.
+- Copied files keep their filenames and formats, including image files. If a filename already exists, a suffix such as `report (1).pdf` is used to keep the existing attachment.
+- Pasting into the filename filter continues to paste text into that filter.
+- Remote vaults upload pasted attachments to the current page. Choose a writable page first. Directories, plain text, and web URLs without an image buffer are not imported as files.
+- Errors appear in the main window's status bar; the attachment list tooltip also shows the result.
 
 ## Links and Reuse
 - Drag an attachment from the panel into your note to create a link quickly.

@@ -59,6 +59,17 @@ _GROUPS = {
         ("Insert horizontal rule", "", "-"),
         ("List or quote selected text", "", "- / * / >"),
     ),
+    "Attachments": (
+        ("Paste copied files or an image into attachment list", "Ctrl+V", "Same shortcut"),
+    ),
+    "Math calculations": (
+        ("Current line or selection: insert / update answer", "Ctrl+Shift+E", "Same shortcut"),
+        ("Selected lines: insert total (include Total to update)", "Ctrl+Shift+E", "Same shortcut"),
+        ("On total =: sum rows above, including labels with amounts", "Ctrl+Shift+E", "Same shortcut"),
+        ("Implicit multiplication: (55)(5*5) = 1375", "", ""),
+        ("Functions: sqrt(144), abs(-8), round(10/3, 2)", "", ""),
+        ("Undo calculation / errors appear in status bar", "Ctrl+Z", "u"),
+    ),
     "Vi editor movement": (
         ("Return to navigation mode", "", "Esc"),
         ("Insert before / after cursor", "", "i / a"),

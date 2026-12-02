@@ -252,7 +252,7 @@ class _MapContentTooltip(QFrame):
         self._source_editor.set_context(None, None)
         self._source_editor.set_read_only_mode(True)
         self._source_editor.hide()
-        self.reading_view = MarkdownReadingView(self, preference_scope="map", enable_table_preview=False)
+        self.reading_view = MarkdownReadingView(self, preference_scope="map")
         self.reading_view.set_header_visible(False)
         self.reading_view._apply_reading_options(dict(self.reading_view.reading_options, width="full"))
         self._editor = self.reading_view.browser
@@ -749,7 +749,7 @@ class _MapBodyEditDialog(QDialog):
     @property
     def reading_view(self) -> MarkdownReadingView:
         if self._reading_view is None:
-            view = MarkdownReadingView(self, preference_scope="map", enable_table_preview=False)
+            view = MarkdownReadingView(self, preference_scope="map")
             view.set_header_visible(False)
             view.set_theme_palette(self.palette())
             view._apply_reading_options(dict(view.reading_options, width="full"))

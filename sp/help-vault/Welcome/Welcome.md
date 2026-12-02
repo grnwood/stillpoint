@@ -50,7 +50,7 @@ You can enable or disable most panels in Preferences.
 - [:Getting-Started|Getting Started] - Create/open vaults and learn the basics.
 - [:Navigation|Navigation] - Move through your vault and locate content quickly.
 - [:Folder-Navigator|Folder Navigator] - Browse and edit codebases or ordinary folders without turning them into vaults.
-- [:Editor|Editor] - Write, link, and structure your notes.
+- [:Editor|Editor] - Write, link, structure your notes, calculate expressions, and total selected lines.
 - [:Tasks|Tasks] - Track and manage to-dos.
 - [:Calendar|Calendar] - Journal navigation and date browsing.
 - [:Attachments|Attachments] - Add files and media to pages.

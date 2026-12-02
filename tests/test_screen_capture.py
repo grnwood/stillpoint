@@ -11,6 +11,7 @@ from sp.app.ui import screen_capture
 def isolated_settings(monkeypatch, tmp_path):
     settings = QSettings(str(tmp_path / "capture.ini"), QSettings.IniFormat)
     monkeypatch.setattr(screen_capture, "QSettings", lambda *a: settings)
+    monkeypatch.setattr(screen_capture, "capture_focus_restore", lambda: None)
     return settings
 
 
@@ -69,13 +70,19 @@ def test_capture_uses_pointer_display_at_invocation(qtbot, monkeypatch):
         def raise_(self): pass
         def activateWindow(self): pass
     monkeypatch.setattr(screen_capture, "ScreenCaptureOverlay", Overlay)
+    snapshots = []
+    restore = lambda: None
+    monkeypatch.setattr(screen_capture, "capture_focus_restore", lambda: snapshots.append(True) or restore)
     parent = SimpleNamespace()
     screen_capture.start_capture(parent, None, shown.append)
+    assert snapshots == [True]
+    assert shown == []
     pointer[0] = QPoint(100, 100)
     pending.pop()()
     assert captured == [other]
     assert shown[0].screen is other
     assert shown[0].geometry == QRect(-400, 0, 400, 300)
+    assert shown[0]._restore_capture_focus is restore
 
 
 @pytest.mark.parametrize("tool", ["Line", "Arrow", "Circle", "Box", "Highlight", "Pixelate", "Numbering", "Text overlay", "Draw"])
@@ -469,6 +476,46 @@ def test_tool_keys_update_checked_buttons_and_actions(qtbot, monkeypatch):
     assert widget.color == QColor("blue")
     QTest.keyClick(widget, Qt.Key_Escape)
     assert not widget.isVisible()
+
+
+def test_escape_finishes_text_before_closing_capture(qtbot, qapp):
+    widget = overlay(qtbot)
+    widget.show()
+    widget.activateWindow()
+    widget._set_tool("Text overlay")
+    widget._begin_text(QPointF(60, 90))
+    qapp.processEvents()
+    QTest.keyClicks(widget.text_editor, "Keep this annotation")
+    QTest.keyClick(widget.text_editor, Qt.Key_Escape)
+    assert widget.isVisible()
+    assert widget._text_start is None
+    assert not widget.text_frame.isVisible()
+    assert widget.tool == "Select"
+    assert widget.tool_buttons["Select"].isChecked()
+    assert widget.annotations[0][4].text == "Keep this annotation"
+    QTest.keyClick(widget, Qt.Key_Escape)
+    assert not widget.isVisible()
+
+
+@pytest.mark.parametrize("exit_method", ["escape", "copy", "save"])
+def test_capture_exit_restores_focus_after_overlay_closes(qtbot, monkeypatch, exit_method):
+    widget = overlay(qtbot, save=lambda image: "capture.png")
+    widget.show()
+    callbacks = []
+    restored = []
+    widget._restore_capture_focus = lambda: restored.append("restored")
+    monkeypatch.setattr("PySide6.QtCore.QTimer.singleShot", lambda delay, callback: callbacks.append(callback))
+    if exit_method == "escape":
+        QTest.keyClick(widget, Qt.Key_Escape)
+    elif exit_method == "copy":
+        QTest.keyClick(widget, Qt.Key_C, Qt.ControlModifier)
+    else:
+        widget.save_attachment()
+    assert not widget.isVisible()
+    assert restored == []
+    assert len(callbacks) == 1
+    callbacks[0]()
+    assert restored == ["restored"]
 
 
 @pytest.mark.parametrize("tool,point,text", [
