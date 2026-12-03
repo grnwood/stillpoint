@@ -1776,11 +1776,13 @@ class QuickVaultPicker(QWidget):
         self.sync_from_host()
         self._expand_visible_state()
         target_path = self._host.current_path
-        editor_rect = self._host.editor.rect()
+        surface = (self._host.reading_view.browser if self._host._reading_view_enabled
+                   else self._host.editor)
+        editor_rect = surface.rect()
         popup_width = min(max(420, int(editor_rect.width() * 0.65)), max(420, editor_rect.width() - 40))
         popup_height = max(260, int(editor_rect.height() * 0.65))
-        center = self._host.editor.mapToGlobal(editor_rect.center())
-        screen_geo = popup_available_geometry(anchor=(global_pos or center), parent=self._host.editor)
+        center = surface.mapToGlobal(editor_rect.center())
+        screen_geo = popup_available_geometry(anchor=(global_pos or center), parent=surface)
         desired = QPoint(center.x() - popup_width // 2, center.y() - popup_height // 2)
         top_left = clamp_popup_top_left(desired, QSize(popup_width, popup_height), screen_geo)
         self.resize(popup_width, popup_height)
@@ -2064,11 +2066,21 @@ class QuickVaultPicker(QWidget):
         return None
 
     def eventFilter(self, obj, event):  # type: ignore[override]
+        if obj in (self.tree, self.tree.viewport()) and event.type() == QEvent.ShortcutOverride:
+            mods = event.modifiers() & ~Qt.KeypadModifier
+            if ((mods == Qt.NoModifier or is_vi_navigation_chord(mods))
+                    and event.key() in (Qt.Key_J, Qt.Key_K, Qt.Key_L, Qt.Key_M, Qt.Key_H,
+                                        Qt.Key_Down, Qt.Key_Up, Qt.Key_Right, Qt.Key_Left)):
+                # Claim navigation before the host's shortcuts/native macOS
+                # key bindings can consume it. Movement happens on KeyPress.
+                event.accept()
+                return True
         if obj in (self.tree, self.tree.viewport()) and event.type() == QEvent.KeyPress:
             key = event.key()
             mods = event.modifiers() & ~Qt.KeypadModifier
             if key == Qt.Key_Escape:
                 self.hide()
+                QTimer.singleShot(0, self._host._refocus_editor_after_picker)
                 return True
             if key in (Qt.Key_Backslash, 0x5C) and mods == Qt.NoModifier:
                 self._collapse_all()
@@ -2118,6 +2130,7 @@ class MenuCommandBar(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self._dispatching_action = False
         self._entries: list[MenuCommandBar.Entry] = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
@@ -2274,15 +2287,26 @@ class MenuCommandBar(QWidget):
         self._list.setCurrentRow(row)
 
     def _activate_current_item(self) -> None:
+        if self._dispatching_action:
+            return
         item = self._list.currentItem()
         if not item:
             return
         entry = item.data(Qt.UserRole)
         if not entry:
             return
-        if entry.action.isEnabled():
-            self.actionTriggered.emit(entry.action)
-        self.hide()
+        action = entry.action
+        self._dispatching_action = True
+        try:
+            # A command can enter a modal event loop before trigger() returns.
+            # Release the palette's popup layer first, retaining its selection
+            # context until the command has finished consuming it.
+            self.hide()
+            if action.isEnabled():
+                self.actionTriggered.emit(action)
+        finally:
+            self._dispatching_action = False
+            self.closed.emit()
 
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -2299,7 +2323,8 @@ class MenuCommandBar(QWidget):
 
     def hide(self) -> None:  # type: ignore[override]
         super().hide()
-        self.closed.emit()
+        if not self._dispatching_action:
+            self.closed.emit()
 
 
 class BookmarkChickletButton(QPushButton):
@@ -3076,7 +3101,9 @@ class MainWindow(QMainWindow):
             lambda: self._set_reading_view_enabled(False)
         )
         self.reading_view.linkActivated.connect(self._open_reading_view_link)
+        self.reading_view.linkHovered.connect(self._on_link_hovered)
         self.reading_view.browser.headingPickerRequested.connect(self._request_heading_picker_popup)
+        self.reading_view.browser.vaultPickerRequested.connect(self._show_quick_vault_picker)
         self.reading_view.set_base_font_point_size(self.font_size)
         self.reading_view.set_vi_enabled(bool(getattr(self, "_vi_enabled", False)))
         self.reading_view.set_vi_cursor_style(config.load_vi_cursor_style())
@@ -14460,8 +14487,9 @@ class MainWindow(QMainWindow):
         picker.pageChosen.connect(self._activate_quick_vault_picker_target)
         self._quick_vault_picker = picker
         if global_pos is None:
-            cursor_rect = self.editor.cursorRect()
-            viewport = self.editor.viewport()
+            surface = self.reading_view.browser if self._reading_view_enabled else self.editor
+            cursor_rect = surface.cursorRect()
+            viewport = surface.viewport()
             try:
                 prefer_above = cursor_rect.center().y() > (viewport.height() // 2)
             except Exception:
@@ -14479,6 +14507,10 @@ class MainWindow(QMainWindow):
 
     def _refocus_editor_after_picker(self) -> None:
         try:
+            self.activateWindow()
+            if self._reading_view_enabled:
+                self.reading_view.focus_reader()
+                return
             if getattr(self, "editor", None):
                 self.editor.setFocus(Qt.OtherFocusReason)
         except Exception:
@@ -18158,6 +18190,9 @@ class MainWindow(QMainWindow):
             capture_shortcut = getattr(QApplication.instance(), "_stillpoint_quick_capture_shortcut", None)
             if capture_shortcut is not None:
                 capture_shortcut.refresh()
+            focus_shortcut = getattr(QApplication.instance(), "_stillpoint_focus_shortcut", None)
+            if focus_shortcut is not None:
+                focus_shortcut.refresh()
             self._setup_screen_capture_shortcut()
             self._update_periodic_search_sync_timer()
         try:
@@ -20172,6 +20207,7 @@ class MainWindow(QMainWindow):
         window.showNormal()
         window.raise_()
         window.activateWindow()
+        QTimer.singleShot(0, window.panel, window.panel.focus_first_attachment)
 
     def _open_calendar_panel_window(self) -> None:
         if not self._feature_calendar_enabled:
@@ -22668,7 +22704,8 @@ class MainWindow(QMainWindow):
                 if self.right_panel.tabs.widget(i) == self.right_panel.attachments_panel:
                     self.right_panel.tabs.setCurrentIndex(i)
                     try:
-                        self.right_panel.attachments_panel.setFocus(Qt.ShortcutFocusReason)
+                        panel = self.right_panel.attachments_panel
+                        QTimer.singleShot(0, panel, panel.focus_first_attachment)
                     except Exception:
                         pass
                     break

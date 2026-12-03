@@ -110,6 +110,11 @@ class _ReadingBrowser(QTextBrowser):
 
     searchRequested = Signal()
     headingPickerRequested = Signal()
+    vaultPickerRequested = Signal()
+
+    def leaveEvent(self, event):
+        self._clipboard_view.linkHovered.emit("")
+        super().leaveEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -454,6 +459,11 @@ class _ReadingBrowser(QTextBrowser):
         if self.vi_enabled and modifiers == Qt.NoModifier:
             scrollbar = self.verticalScrollBar()
             key = event.key()
+            if key == Qt.Key_V:
+                self.vaultPickerRequested.emit()
+                self._pending_g = False
+                event.accept()
+                return
             if key == Qt.Key_Slash:
                 self.searchRequested.emit()
                 self._pending_g = False
@@ -495,6 +505,7 @@ class MarkdownReadingView(QWidget):
 
     editRequested = Signal()
     linkActivated = Signal(str)
+    linkHovered = Signal(str)
 
     def _open_image_editor(self, source):
         editor_ref = getattr(self, "_source_editor", None)
@@ -693,6 +704,12 @@ class MarkdownReadingView(QWidget):
         self.browser.setAccessibleName("Rendered Markdown reading view")
         self.browser.setOpenLinks(False)
         self.browser.setOpenExternalLinks(False)
+        self.browser.highlighted.connect(
+            lambda url: self.linkHovered.emit(
+                decode_vault_link_href(url.toString(QUrl.FullyEncoded))
+                if url.scheme() == "stillpoint-page" else url.toString()
+            )
+        )
         self.browser.setTextInteractionFlags(
             Qt.TextSelectableByMouse
             | Qt.TextSelectableByKeyboard
@@ -1686,12 +1703,19 @@ class MarkdownReadingView(QWidget):
                     block = block.next()
                     source_line += 1
                     first_block = False
-            button = self._reader_button(self.browser.viewport(), "copy.svg", "Copy Markdown")
+            button = self._reader_button(self.browser.viewport(), "copy.svg",
+                "Copy HTML table" if source.kind == "table" else "Copy Markdown")
             end_line = max((line for line in self._source_line_positions if source.line <= line <= source.end_line), default=source.line)
             button._reading_block_end = self._source_line_positions.get(end_line, position)
             self._style_copy_button(button)
             button.setFocusPolicy(Qt.StrongFocus)
             button.clicked.connect(lambda _checked=False, source=source, button=button: self._copy_source_block(source, button))
+            if source.kind == "table":
+                button.setContextMenuPolicy(Qt.CustomContextMenu)
+                button.customContextMenuRequested.connect(
+                    lambda point, source=source, button=button:
+                        self._table_copy_menu(source, button, point)
+                )
             self._copy_buttons.append((button, position, source.kind))
         self._source_positions = sorted(set(self._source_positions))
         headings = []
@@ -1707,14 +1731,26 @@ class MarkdownReadingView(QWidget):
             self.toc_widget.set_vault_accent_color(palette.color(QPalette.Highlight).name())
         self._schedule_reader_tools()
 
-    def _copy_source_block(self, source, button):
-        QApplication.clipboard().setText(source.markdown)
+    def _table_copy_menu(self, source, button, point):
+        menu = QMenu(button)
+        action = menu.addAction("Copy as Markdown")
+        action.triggered.connect(lambda: self._copy_source_block(source, button, markdown=True))
+        menu.exec(button.mapToGlobal(point))
+        menu.deleteLater()
+
+    def _copy_source_block(self, source, button, *, markdown=False):
+        is_table = source.kind == "table"
+        if is_table and not markdown:
+            QApplication.clipboard().setMimeData(clipboard_from_markdown(source.markdown))
+        else:
+            QApplication.clipboard().setText(source.markdown)
         self._style_copy_button(button, copied=True)
         button.setText("Copied")
         button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         button.setFixedWidth(86)
-        button.setToolTip("Copied Markdown")
-        button.setAccessibleName("Copied Markdown")
+        copied_label = "Copied HTML table" if is_table and not markdown else "Copied Markdown"
+        button.setToolTip(copied_label)
+        button.setAccessibleName(copied_label)
         self._position_reader_tools()
         effect = button.graphicsEffect()
         if not isinstance(effect, QGraphicsOpacityEffect):
@@ -1737,8 +1773,9 @@ class MarkdownReadingView(QWidget):
             button.setText("")
             button.setToolButtonStyle(Qt.ToolButtonIconOnly)
             button.setFixedWidth(24)
-            button.setToolTip("Copy Markdown")
-            button.setAccessibleName("Copy Markdown")
+            label = "Copy HTML table" if is_table else "Copy Markdown"
+            button.setToolTip(label)
+            button.setAccessibleName(label)
             self._position_reader_tools()
 
         previous = getattr(button, "_copy_feedback_timer", None)

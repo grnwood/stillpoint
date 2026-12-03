@@ -65,7 +65,15 @@ def test_main_reading_copy_controls_for_table_and_code(main_window, gap):
     for (button, _, _), expected in zip(view._copy_buttons, (code, table)):
         assert button.isVisible()
         button.click()
-        assert QApplication.clipboard().text().rstrip() == expected.rstrip()
+        mime = QApplication.clipboard().mimeData()
+        if expected == table:
+            assert mime.hasHtml()
+            assert "<table" in mime.html()
+            assert mime.text() == "Name\tValue\nA\t1"
+            assert bytes(mime.data("application/x-stillpoint-markdown")).decode().rstrip() == table.rstrip()
+        else:
+            assert mime.text().rstrip() == expected.rstrip()
+            assert not mime.hasHtml()
         assert button.text() == 'Copied'
         assert button._copy_feedback_animation.duration() == 220
     QTest.qWait(1550)

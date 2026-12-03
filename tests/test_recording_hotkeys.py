@@ -116,11 +116,11 @@ def test_windows_registration_uses_no_repeat_and_rolls_back_conflicts(qapp, monk
     assert registered == [(0x5350, 0x4007, ord("P")), (0x5351, 0x4007, ord("S"))]
 
 
-@pytest.mark.parametrize("mode", ["recording", "start", "capture"])
+@pytest.mark.parametrize("mode", ["recording", "start", "capture", "focus"])
 def test_macos_uses_physical_control_and_ignores_held_key_repeats(qapp, monkeypatch, mode):
     registered, unregistered, removed = [], [], []
     kind = [5]  # Actual Carbon kEventHotKeyPressed, not the release event.
-    identifier_to_deliver = [{"start": 3, "capture": 4, "recording": 1}[mode]]
+    identifier_to_deliver = [{"start": 3, "capture": 4, "recording": 1, "focus": 6}[mode]]
 
     def register(code, modifiers, identifier, target, options, output):
         registered.append((code, modifiers, identifier.id))
@@ -150,10 +150,12 @@ def test_macos_uses_physical_control_and_ignores_held_key_repeats(qapp, monkeypa
     monkeypatch.setattr(ctypes, "CDLL", lambda path: carbon)
     received = []
     bindings = {"start": hotkeys.START_BINDINGS, "recording": hotkeys.BINDINGS,
-                "capture": (("capture", "Alt+Shift+S", "Capture screen region"),)}[mode]
+                "capture": (("capture", "Alt+Shift+S", "Capture screen region"),),
+                "focus": (("focus_stillpoint", "Ctrl+Shift+~", "Focus StillPoint"),)}[mode]
     backend = hotkeys._MacHotkeys(received.append, bindings)
     expected = {"start": [(15, 4096 | 2048 | 512, 3)],
                 "capture": [(1, 2048 | 512, 4)],
+                "focus": [(50, 4096 | 512, 6)],
                 "recording": [(35, 4096 | 2048 | 512, 1), (1, 4096 | 2048 | 512, 2)]}[mode]
     assert registered == expected
     backend._event(None, None, None)
@@ -162,7 +164,7 @@ def test_macos_uses_physical_control_and_ignores_held_key_repeats(qapp, monkeypa
     backend._event(None, None, None)
     kind[0] = 5
     backend._event(None, None, None)
-    expected_action = {"start": "start", "capture": "capture", "recording": "pause"}[mode]
+    expected_action = {"start": "start", "capture": "capture", "recording": "pause", "focus": "focus_stillpoint"}[mode]
     assert received == [expected_action, expected_action]
     # Release and press again: the binding stays live after repeated captures.
     for _ in range(3):
@@ -171,11 +173,11 @@ def test_macos_uses_physical_control_and_ignores_held_key_repeats(qapp, monkeypa
         kind[0] = 5
         backend._event(None, None, None)
     assert received == [expected_action] * 5
-    identifier_to_deliver[0] = 1 if mode in ("start", "capture") else 3
+    identifier_to_deliver[0] = 1 if mode in ("start", "capture", "focus") else 3
     assert backend._event(None, None, None) == -9874
     assert received == [expected_action] * 5
     backend.close()
-    assert unregistered == {"start": [103], "capture": [104], "recording": [101, 102]}[mode]
+    assert unregistered == {"start": [103], "capture": [104], "recording": [101, 102], "focus": [106]}[mode]
     assert removed == [99]
 
 
@@ -357,9 +359,13 @@ def test_windows_quick_capture_space_is_distinct_from_screenshot(qapp, monkeypat
     monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: user32, raising=False)
     screenshot = hotkeys._WindowsHotkeys(lambda action: None, (("capture", "Alt+Shift+S", "Capture region"),))
     quick_capture = hotkeys._WindowsHotkeys(lambda action: None, (("quick_capture", "Ctrl+Alt+Space", "Quick Capture"),))
+    focus = hotkeys._WindowsHotkeys(lambda action: None, (("focus_stillpoint", "Ctrl+Shift+~", "Focus StillPoint"),))
     try:
-        assert registered == [(0x5353, 0x4005, ord("S")), (0x5354, 0x4003, 0x20)]
+        assert registered == [(0x5353, 0x4005, ord("S")), (0x5354, 0x4003, 0x20), (0x5355, 0x4006, 0xC0)]
         assert hotkeys._portal_trigger("Ctrl+Alt+Space") == "CTRL+ALT+space"
+        assert hotkeys._portal_trigger("Ctrl+Shift+~") == "CTRL+SHIFT+asciitilde"
+        assert hotkeys._portal_trigger("Ctrl+`") == "CTRL+grave"
     finally:
+        focus.close()
         quick_capture.close()
         screenshot.close()

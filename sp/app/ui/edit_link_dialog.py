@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt
 from PySide6.QtWidgets import (
     QDialog,
     QVBoxLayout,
@@ -15,9 +13,8 @@ from PySide6.QtWidgets import (
 
 from sp.app import config
 from .path_utils import path_to_colon, normalize_link_target
-from .insert_link_dialog import HTMLDelegate
-import html
-import re
+from .insert_link_dialog import HTMLDelegate, _forward_result_typing, _highlight_link_search, _move_link_result
+from .keyboard_shortcuts import is_vi_navigation_chord
 
 
 from .picker_dialog import PickerDialog
@@ -32,12 +29,12 @@ class EditLinkDialog(PickerDialog):
 
     def _activate_current(self) -> bool:
         """Accept the dialog as if OK was pressed, for Enter key handling."""
-        # Optionally, add validation here if needed
+        self._sync_to_current_list_item(force=True)
         self.accept()
         return True
 
     picker_width_fraction = 0.6
-    picker_font_scale = 0.9
+    picker_fixed_font = False
 
     def __init__(self, link_to: str = "", link_text: str = "", parent=None) -> None:
         super().__init__(parent)
@@ -48,6 +45,7 @@ class EditLinkDialog(PickerDialog):
         
         # Track whether user has manually edited the link name
         self._link_name_manually_edited = bool(link_text)  # True if editing existing link with text
+        self._search_query = ""
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -74,6 +72,7 @@ class EditLinkDialog(PickerDialog):
         layout.addLayout(form)
 
         self.list_widget = QListWidget()
+        self.list_widget.installEventFilter(self)
         self.list_widget.setItemDelegate(HTMLDelegate(self.list_widget))
         self.list_widget.itemClicked.connect(lambda item: self._sync_to_current_list_item(force=True))
         self.list_widget.itemDoubleClicked.connect(self._accept_from_list)
@@ -86,10 +85,24 @@ class EditLinkDialog(PickerDialog):
         layout.addWidget(buttons)
 
         self._force_list_sync = False
-        self._refresh()
+        self._on_search_changed()
+
+    def showEvent(self, event):  # type: ignore[override]
+        super().showEvent(event)
+        QTimer.singleShot(0, self, self._focus_initial_search)
+
+    def _focus_initial_search(self):
+        if self.isVisible():
+            self.search_edit.setFocus()
+            self.search_edit.selectAll()
 
     def eventFilter(self, obj, event):  # type: ignore[override]
-        # Let default behavior apply; we avoid resetting manual-edit tracking so free typing is preserved
+        if event.type() == QEvent.KeyPress and obj is getattr(self, "list_widget", None):
+            if _forward_result_typing(self.search_edit, event, self._search_query):
+                return True
+            if event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Return, Qt.Key_Enter, Qt.Key_J, Qt.Key_K):
+                self.keyPressEvent(event)
+                return event.isAccepted()
         return super().eventFilter(obj, event)
     
     def _accept_from_list(self):
@@ -101,19 +114,25 @@ class EditLinkDialog(PickerDialog):
     
     def _on_search_changed(self):
         """Called when user types in the search field."""
+        self._search_query = self.search_edit.text()
         text = self.search_edit.text().strip()
         # If typing an HTTP URL, skip page search
         if text.startswith(("http://", "https://")):
-            self.list_widget.clear()
+            with QSignalBlocker(self.list_widget):
+                self.list_widget.clear()
             # Update link name if not manually edited
             if not self._link_name_manually_edited:
+                self.text_edit.blockSignals(True)
                 self.text_edit.setText(text)
+                self.text_edit.blockSignals(False)
             return
         # Refresh suggestions without forcing a selection
         self._refresh()
         # Update link name if not manually edited
         if not self._link_name_manually_edited:
+            self.text_edit.blockSignals(True)
             self.text_edit.setText(self.search_edit.text())
+            self.text_edit.blockSignals(False)
     
     def _on_link_name_changed(self):
         """Track that user has manually edited the link name."""
@@ -126,9 +145,13 @@ class EditLinkDialog(PickerDialog):
         self._force_list_sync = False
 
     def _refresh(self) -> None:
+        with QSignalBlocker(self.list_widget):
+            self._populate_results()
+
+    def _populate_results(self) -> None:
         orig_term = self.search_edit.text().strip()
         search_term, _anchor = self._split_anchor(orig_term)
-        normalized_term = search_term.lstrip(":")
+        normalized_term = search_term.lstrip(":").replace(":", "/")
         pages = config.search_pages(normalized_term)
         self.list_widget.clear()
         for page in pages:
@@ -142,35 +165,25 @@ class EditLinkDialog(PickerDialog):
             item.setData(Qt.UserRole, normalized_colon)
             self.list_widget.addItem(item)
         # Do not auto-select an item; user can choose via arrows/double-click
+        self.list_widget.setCurrentRow(-1)
 
     def keyPressEvent(self, event):  # type: ignore[override]
-        # Handle arrow keys and vi-mode shortcuts (Shift+J/K)
-        if event.key() in (Qt.Key_Up, Qt.Key_Down):
-            previous_focus = self.focusWidget()
-            if previous_focus in (self.search_edit, self.list_widget, self.text_edit):
-                self._force_list_sync = True
-                QApplication.sendEvent(self.list_widget, event)
-                if previous_focus is not self.list_widget:
-                    previous_focus.setFocus()
-                self._sync_to_current_list_item(force=True)
-                return
-        elif event.key() == Qt.Key_J and (event.modifiers() & Qt.ShiftModifier):
-            previous_focus = self.focusWidget()
-            down_event = QKeyEvent(event.type(), Qt.Key_Down, Qt.NoModifier)
-            self._force_list_sync = True
-            QApplication.sendEvent(self.list_widget, down_event)
-            if previous_focus is not self.list_widget:
-                previous_focus.setFocus()
-            self._sync_to_current_list_item(force=True)
+        previous_focus = self.focusWidget()
+        if previous_focus is self.list_widget and _forward_result_typing(self.search_edit, event, self._search_query):
             return
-        elif event.key() == Qt.Key_K and (event.modifiers() & Qt.ShiftModifier):
-            previous_focus = self.focusWidget()
-            up_event = QKeyEvent(event.type(), Qt.Key_Up, Qt.NoModifier)
+        if event.key() in (Qt.Key_Up, Qt.Key_Down):
+            if previous_focus in (self.search_edit, self.list_widget):
+                self._force_list_sync = True
+                _move_link_result(self.list_widget, 1 if event.key() == Qt.Key_Down else -1)
+                self._sync_to_current_list_item(force=True)
+                event.accept()
+                return
+        mods = event.modifiers() & ~Qt.KeypadModifier
+        if event.key() in (Qt.Key_J, Qt.Key_K) and (is_vi_navigation_chord(mods) or mods == Qt.ShiftModifier):
             self._force_list_sync = True
-            QApplication.sendEvent(self.list_widget, up_event)
-            if previous_focus is not self.list_widget:
-                previous_focus.setFocus()
+            _move_link_result(self.list_widget, 1 if event.key() == Qt.Key_J else -1)
             self._sync_to_current_list_item(force=True)
+            event.accept()
             return
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             if self._activate_current():
@@ -217,13 +230,7 @@ class EditLinkDialog(PickerDialog):
 
     def _highlight_search_term(self, text: str) -> str:
         """Highlight the current search term using the same styling as insert link."""
-        search_term = self.search_edit.text().strip()
-        if not search_term or len(search_term) < 2:
-            return html.escape(text)
-        escaped_text = html.escape(text)
-        escaped_search = re.escape(search_term)
-        pattern = re.compile(f"({escaped_search})", re.IGNORECASE)
-        return pattern.sub(r'<span style="font-weight: bold; font-size: 105%;">\\1</span>', escaped_text)
+        return _highlight_link_search(text, self.search_edit.text().strip())
 
     @staticmethod
     def _split_anchor(target: str) -> tuple[str, str]:

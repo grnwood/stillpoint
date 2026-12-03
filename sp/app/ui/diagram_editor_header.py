@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt
-from PySide6.QtGui import QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QIcon, QKeySequence, QPainter, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 
@@ -41,6 +41,9 @@ class DiagramEditorHeader(QWidget):
         self.code_toggle.setIconSize(QSize(18, 18))
         self.code_toggle.setChecked(self.settings.value(f"{self.prefix}/codeRailHidden", False, type=bool))
         self.code_toggle.toggled.connect(self._code_toggled)
+        self.code_rail_shortcut = QShortcut(QKeySequence("Ctrl+Shift+B"), self)
+        self.code_rail_shortcut.setContext(Qt.WindowShortcut)
+        self.code_rail_shortcut.activated.connect(self.code_toggle.click)
         layout.addWidget(self.header_toggle, 0, Qt.AlignLeft | Qt.AlignTop)
         layout.addWidget(self.content, 1)
         layout.addStretch()
@@ -130,7 +133,9 @@ class DiagramEditorHeader(QWidget):
         self.header_toggle.setToolTip("Expand header and AI pane" if self.header_toggle.isChecked()
                                      else "Roll up header and AI pane")
         self._set_icon(self.code_toggle, "show-sidebar.svg" if self.code_toggle.isChecked() else "hide-sidebar.svg")
-        self.code_toggle.setToolTip("Show code rail" if self.code_toggle.isChecked() else "Hide code rail")
+        action = "Show code rail" if self.code_toggle.isChecked() else "Hide code rail"
+        shortcut = self.code_rail_shortcut.key().toString(QKeySequence.NativeText)
+        self.code_toggle.setToolTip(f"{action} ({shortcut})")
 
     def _set_icon(self, button, asset):
         path = Path(__file__).resolve().parents[2] / "assets" / asset

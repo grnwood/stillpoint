@@ -6,6 +6,57 @@ from PySide6.QtTest import QTest
 from sp.app.ui.main_window import QuickVaultPicker
 
 
+def test_reading_v_picker_navigates_native_keys_and_returns_to_reader(main_window, qapp):
+    from PySide6.QtGui import QKeySequence, QShortcut
+
+    main_window._open_file("/PageB/PageB.md")
+    main_window._set_reading_view_enabled(True)
+    main_window.reading_view.set_vi_enabled(True)
+    main_window.reading_view.focus_reader()
+    QTest.keyClick(main_window.reading_view.browser, Qt.Key_V)
+    qapp.processEvents()
+    picker = main_window._quick_vault_picker
+    assert picker is not None and picker.isVisible()
+    assert picker.tree.hasFocus()
+
+    # Navigation must reach the tree ahead of shortcut/menu processing.
+    intercepted = []
+    shortcut = QShortcut(QKeySequence("J"), picker.tree)
+    shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+    shortcut.activated.connect(lambda: intercepted.append(True))
+    QTest.keyClick(picker.windowHandle(), Qt.Key_J)
+    assert picker.tree.currentIndex().data(Qt.UserRole + 2) == "/PageC/PageC.md"
+    assert intercepted == []
+    QTest.keyClick(picker.windowHandle(), Qt.Key_K)
+    assert picker.tree.currentIndex().data(Qt.UserRole + 2) == "/PageB/PageB.md"
+    QTest.keyClick(picker.windowHandle(), Qt.Key_J)
+    QTest.keyClick(picker.windowHandle(), Qt.Key_Return)
+    QTest.qWait(100)
+    assert main_window.current_path == "/PageC/PageC.md"
+    assert main_window._reading_view_enabled
+    assert main_window.reading_view.browser.hasFocus()
+    assert main_window.reading_view.last_markdown == main_window.editor.to_markdown()
+
+    QTest.keyClick(main_window.reading_view.browser, Qt.Key_V)
+    qapp.processEvents()
+    picker = main_window._quick_vault_picker
+    assert picker.isVisible()
+    QTest.keyClick(picker.windowHandle(), Qt.Key_Escape)
+    qapp.processEvents()
+    assert not picker.isVisible()
+    assert main_window.current_path == "/PageC/PageC.md"
+    assert main_window.reading_view.browser.hasFocus()
+
+
+def test_reading_v_picker_requires_vi_mode(main_window, qapp):
+    main_window._open_file("/PageA/PageA.md")
+    main_window._set_reading_view_enabled(True)
+    main_window.reading_view.set_vi_enabled(False)
+    QTest.keyClick(main_window.reading_view.browser, Qt.Key_V)
+    qapp.processEvents()
+    assert main_window._quick_vault_picker is None
+
+
 def test_quick_vault_picker_highlights_current_page(main_window, qapp) -> None:
     main_window._open_file("/PageA/Child1/Child1.md")
     qapp.processEvents()
@@ -44,7 +95,9 @@ def test_quick_vault_picker_centers_current_page_on_open(main_window, qapp, monk
             "open_path": f"/Page{index:02d}/Page{index:02d}.md",
             "children": [],
         }
-        for index in range(1, 21)
+        # Leave enough rows below the target to center it with macOS's taller
+        # popup too; Qt cannot center a row past the scroll bar's maximum.
+        for index in range(1, 41)
     ]
 
     original_get = main_window.http.get
@@ -67,7 +120,7 @@ def test_quick_vault_picker_centers_current_page_on_open(main_window, qapp, monk
         return original_get(path, params=params)
 
     monkeypatch.setattr(main_window.http, "get", fake_get)
-    main_window.current_path = "/Page15/Page15.md"
+    main_window.current_path = "/Page20/Page20.md"
 
     main_window._show_quick_vault_picker()
     qapp.processEvents()
@@ -124,8 +177,10 @@ def test_quick_vault_picker_activation_uses_normal_open_path(main_window, monkey
 
     saved: list[tuple[bool, str]] = []
 
-    def fake_save_current_file(auto: bool = False, reason: str = "") -> None:
+    def fake_save_current_file(auto: bool = False, reason: str = "", **kwargs) -> None:
         saved.append((auto, reason))
+        main_window._last_saved_content = main_window.editor.to_markdown()
+        main_window.editor.document().setModified(False)
         main_window._dirty_flag = False
 
     monkeypatch.setattr(main_window, "_save_current_file", fake_save_current_file)

@@ -902,7 +902,36 @@ class ZoomablePreviewLabel(QLabel):
         self.pan_start_pos = None
         self.is_panning = False
         self._touchpad_zoom_accumulator = 0
+        self.setFocusPolicy(Qt.StrongFocus)
         self.grabGesture(Qt.PinchGesture)
+
+    def keyPressEvent(self, event) -> None:
+        modifiers = event.modifiers()
+        key = event.key()
+        if modifiers == Qt.ShiftModifier and key in (Qt.Key_Up, Qt.Key_K, Qt.Key_Down, Qt.Key_J):
+            direction = 1 if key in (Qt.Key_Up, Qt.Key_J) else -1
+            self.zoomRequested.emit(direction, None)
+            event.accept()
+            return
+        directions = {
+            Qt.Key_Left: (-1, 0), Qt.Key_H: (-1, 0),
+            Qt.Key_Right: (1, 0), Qt.Key_L: (1, 0),
+            Qt.Key_Up: (0, -1), Qt.Key_K: (0, -1),
+            Qt.Key_Down: (0, 1), Qt.Key_J: (0, 1),
+        }
+        if modifiers == Qt.NoModifier and key in directions:
+            parent = self.parent()
+            while parent:
+                if isinstance(parent, QScrollArea):
+                    dx, dy = directions[key]
+                    horizontal = parent.horizontalScrollBar()
+                    vertical = parent.verticalScrollBar()
+                    horizontal.setValue(horizontal.value() + dx * 40)
+                    vertical.setValue(vertical.value() + dy * 40)
+                    event.accept()
+                    return
+                parent = parent.parent()
+        super().keyPressEvent(event)
     
     def wheelEvent(self, event) -> None:
         """Zoom discrete mouse wheels; pan precision touchpad gestures."""
@@ -943,6 +972,7 @@ class ZoomablePreviewLabel(QLabel):
     
     def mousePressEvent(self, event) -> None:
         """Start pan operation with the standard canvas drag buttons."""
+        self.setFocus(Qt.MouseFocusReason)
         pixmap = self.pixmap()
         if event.button() in (Qt.MiddleButton, Qt.RightButton) and pixmap:
             self.is_panning = True
@@ -1273,6 +1303,7 @@ class PlantUMLEditorWindow(QMainWindow):
         self.preview_label.setContextMenuPolicy(Qt.CustomContextMenu)
         self.preview_label.customContextMenuRequested.connect(self._show_preview_context_menu)
         self.preview_scroll.setWidget(self.preview_label)
+        self.preview_scroll.setFocusProxy(self.preview_label)
         
         preview_surface = QWidget()
         preview_surface_layout = QVBoxLayout(preview_surface)
@@ -1542,6 +1573,11 @@ class PlantUMLEditorWindow(QMainWindow):
             self._window_shown = True
             self._initialize_splitter_layout()
             QTimer.singleShot(0, self._initialize_after_show)
+            QTimer.singleShot(0, self._focus_initial_preview)
+
+    def _focus_initial_preview(self) -> None:
+        if not self._closing and self.isVisible():
+            self.preview_label.setFocus(Qt.OtherFocusReason)
 
     def _initialize_splitter_layout(self) -> None:
         """Apply splitter state after Qt has assigned the window its final size."""

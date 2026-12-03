@@ -32,6 +32,7 @@ MAC_KEY_CODES = {
     "SPACE": 49, "TAB": 48, "RETURN": 36, "ENTER": 36, "F1": 122, "F2": 120,
     "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98, "F8": 100,
     "F9": 101, "F10": 109, "F11": 103, "F12": 111,
+    "`": 50, "~": 50,
 }
 
 
@@ -40,7 +41,10 @@ def _binding_key(sequence):
     parts = sequence.split("+")
     if len(parts) == 1:
         return ({"CTRL", "ALT", "SHIFT"} if len(sequence) == 1 else set()), sequence
-    return {part.upper() for part in parts[:-1]}, parts[-1]
+    modifiers, key = {part.upper() for part in parts[:-1]}, parts[-1]
+    if key == "~":
+        modifiers.add("SHIFT")
+    return modifiers, key
 
 
 def _binding_description(sequence):
@@ -51,7 +55,9 @@ def _portal_trigger(sequence):
     parts = _binding_description(sequence).split("+")
     modifiers = ["LOGO" if part.upper() == "META" else part.upper() for part in parts[:-1]]
     key = parts[-1]
-    keysym = {"Space": "space", "Enter": "KP_Enter"}.get(key, key.lower() if len(key) == 1 else key)
+    if key == "~" and "SHIFT" not in modifiers:
+        modifiers.append("SHIFT")
+    keysym = {"Space": "space", "Enter": "KP_Enter", "~": "asciitilde", "`": "grave"}.get(key, key.lower() if len(key) == 1 else key)
     return "+".join([*modifiers, keysym])
 
 
@@ -93,7 +99,7 @@ class RecordingHotkeys(QObject):
                 self._backend = _X11Hotkeys(self._dispatch, self, self._bindings)
             else:
                 raise RuntimeError("this desktop has no supported global-shortcut backend")
-            labels = {"start": "start recording", "pause": "pause/resume", "stop": "stop/review", "quick_capture": "Quick Capture"}
+            labels = {"start": "start recording", "pause": "pause/resume", "stop": "stop/review", "quick_capture": "Quick Capture", "focus_stillpoint": "Focus StillPoint"}
             description = " · ".join(f"{_binding_description(key)}: {labels.get(action, action)}" for action, key, _ in self._bindings)
             self._registered(description.replace("Ctrl+Alt", "Control+Option") if sys.platform == "darwin" else description)
         except Exception as exc:
@@ -216,10 +222,10 @@ class _WindowsHotkeys(QAbstractNativeEventFilter):
         self._installed = False
         try:
             for action, key, _ in bindings:
-                identifier = {"pause": 0x5350, "stop": 0x5351, "start": 0x5352, "capture": 0x5353, "quick_capture": 0x5354}[action]
+                identifier = {"pause": 0x5350, "stop": 0x5351, "start": 0x5352, "capture": 0x5353, "quick_capture": 0x5354, "focus_stillpoint": 0x5355}[action]
                 mods, letter = _binding_key(key)
                 modifiers = sum(mask for name, mask in (("CTRL", 2), ("ALT", 1), ("SHIFT", 4), ("META", 8)) if name in mods)
-                vk = {"SPACE": 0x20, "TAB": 0x09, "RETURN": 0x0D, "ENTER": 0x0D}.get(letter.upper(), 0)
+                vk = {"SPACE": 0x20, "TAB": 0x09, "RETURN": 0x0D, "ENTER": 0x0D, "~": 0xC0, "`": 0xC0}.get(letter.upper(), 0)
                 if len(letter) == 1 and letter.isascii() and letter.isalnum():
                     vk = ord(letter.upper())
                 elif letter.startswith("F") and letter[1:].isdigit() and 1 <= int(letter[1:]) <= 24:
@@ -295,7 +301,7 @@ class _MacHotkeys:
                 raise RuntimeError(f"could not install macOS hotkey handler ({result})")
             # Carbon uses the physical Control key, not Qt's Command mapping.
             for action, key, _ in bindings:
-                identifier = {"pause": 1, "stop": 2, "start": 3, "capture": 4, "quick_capture": 5}[action]
+                identifier = {"pause": 1, "stop": 2, "start": 3, "capture": 4, "quick_capture": 5, "focus_stillpoint": 6}[action]
                 mods, letter = _binding_key(key)
                 keycode = MAC_KEY_CODES.get(letter.upper())
                 if keycode is None:
@@ -323,7 +329,7 @@ class _MacHotkeys:
                 self._held.discard(identifier.id)
             elif kind == MAC_HOTKEY_PRESSED and identifier.id not in self._held:
                 self._held.add(identifier.id)
-                self._callback({1: "pause", 2: "stop", 3: "start", 4: "capture", 5: "quick_capture"}.get(identifier.id, ""))
+                self._callback({1: "pause", 2: "stop", 3: "start", 4: "capture", 5: "quick_capture", 6: "focus_stillpoint"}.get(identifier.id, ""))
             return 0
         return -9874  # eventNotHandledErr
 

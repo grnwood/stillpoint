@@ -1634,6 +1634,77 @@ def test_diagram_header_and_code_rail_persist_independently(
     third.close()
 
 
+@pytest.mark.parametrize("window_class,suffix,content", [
+    (PlantUMLEditorWindow, ".puml", "@startuml\nAlice -> Bob\n@enduml\n"),
+    (MermaidEditorWindow, ".mmd", "flowchart TD\nA --> B\n"),
+])
+@pytest.mark.parametrize("scope", ["main", "folder-navigator:/vault"])
+def test_diagram_code_rail_shortcut(qapp, qtbot, monkeypatch, tmp_path, window_class, suffix, content, scope):
+    from PySide6.QtTest import QTest
+
+    _patch_common_editor_deps(monkeypatch)
+    monkeypatch.setattr(window_class, "_render", lambda self: None)
+    monkeypatch.setattr(window_class, "_save_geometry_prefs", lambda self: None)
+    monkeypatch.setattr(mermaid_editor_window, "_inline_preview_preference_enabled", lambda: True)
+    monkeypatch.setattr(mermaid_editor_window, "_should_use_web_preview", lambda: False)
+    source = tmp_path / f"diagram{suffix}"
+    source.write_text(content)
+    window = window_class(str(source), settings_scope=scope)
+    qtbot.addWidget(window)
+    _wait_for(qapp, lambda: window._splitter_layout_initialized)
+    window.activateWindow()
+    window.editor.setFocus()
+    qapp.processEvents()
+    panel = window.editor_preview_splitter.widget(0)
+    assert panel.isVisible()
+    QTest.keyClick(window.editor, Qt.Key_B, Qt.ControlModifier | Qt.ShiftModifier)
+    assert panel.isHidden()
+    # The same shortcut restores the code rail while the preview has focus,
+    # including when the header is rolled up.
+    window.header_controls.header_toggle.click()
+    window.preview_label.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(window.preview_label, Qt.Key_B, Qt.ControlModifier | Qt.ShiftModifier)
+    assert panel.isVisible()
+    assert window.header_controls.content.isHidden()
+    window.close()
+
+
+@pytest.mark.parametrize("window_class,suffix,content", [
+    (PlantUMLEditorWindow, ".puml", "@startuml\nAlice -> Bob\n@enduml\n"),
+    (MermaidEditorWindow, ".mmd", "flowchart TD\nA --> B\n"),
+])
+@pytest.mark.parametrize("scope", ["main", "folder-navigator:/vault"])
+@pytest.mark.parametrize("code_hidden", [False, True])
+def test_diagram_opens_with_preview_focus(
+    qapp, qtbot, monkeypatch, tmp_path, window_class, suffix, content, scope, code_hidden,
+):
+    _patch_common_editor_deps(monkeypatch)
+    monkeypatch.setattr(window_class, "_render", lambda self: None)
+    monkeypatch.setattr(window_class, "_save_geometry_prefs", lambda self: None)
+    monkeypatch.setattr(mermaid_editor_window, "_inline_preview_preference_enabled", lambda: True)
+    monkeypatch.setattr(mermaid_editor_window, "_should_use_web_preview", lambda: False)
+    source = tmp_path / f"diagram{suffix}"
+    source.write_text(content)
+    first = window_class(str(source), settings_scope=scope)
+    qtbot.addWidget(first)
+    _wait_for(qapp, lambda: first._splitter_layout_initialized)
+    first.header_controls.code_toggle.setChecked(code_hidden)
+    first.close()
+
+    window = window_class(str(source), settings_scope=scope)
+    qtbot.addWidget(window)
+    window.activateWindow()
+    _wait_for(qapp, lambda: window.preview_label.hasFocus())
+    assert window.editor_preview_splitter.widget(0).isHidden() == code_hidden
+    # Rendering later must not steal focus back after the user starts editing.
+    if not code_hidden:
+        window.editor.setFocus()
+        qapp.processEvents()
+        assert window.editor.hasFocus()
+    window.close()
+
+
 def test_diagram_header_state_is_separate_for_each_editor_kind(qtbot, monkeypatch, tmp_path):
     from PySide6.QtCore import QSettings
     from sp.app.ui import diagram_editor_header

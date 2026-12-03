@@ -205,6 +205,9 @@ class KeyboardShortcutsDialog(QDialog):
         capture_key = config.load_quick_capture_app_hotkey()
         if capture_key:
             groups["Quick Capture · global"] = [("Open Quick Capture", _native_keys(capture_key), "")]
+        focus_key = config.load_focus_stillpoint_hotkey()
+        if focus_key:
+            groups["Focus StillPoint · global"] = [("Focus an open editor", _native_keys(focus_key), "")]
         menu_rows = _menu_shortcuts(parent)
         if menu_rows:
             groups["Menu actions · current bindings"] = menu_rows

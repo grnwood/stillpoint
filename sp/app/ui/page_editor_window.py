@@ -153,6 +153,9 @@ class PageEditorWindow(QMainWindow):
         self.reading_view.set_header_visible(False)
         self.reading_view.editRequested.connect(lambda: self._set_reading_view(False))
         self.reading_view.linkActivated.connect(self._open_in_main)
+        self.reading_view.linkHovered.connect(
+            lambda link: self.statusBar().showMessage(f"Link: {link}" if link else "")
+        )
         self.reading_view.toc_widget.set_base_path(ensure_root_colon_link(path_to_colon(self._source_path)))
         self.reading_view.browser.headingPickerRequested.connect(self._request_heading_picker_popup)
         self.reading_view.browser.installEventFilter(self)

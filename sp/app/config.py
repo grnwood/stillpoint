@@ -1165,6 +1165,19 @@ def save_quick_capture_app_hotkey(hotkey: str) -> None:
     _update_global_config({"quick_capture_app_hotkey": value})
 
 
+def load_focus_stillpoint_hotkey() -> str:
+    value = _read_global_config().get("focus_stillpoint_hotkey")
+    if isinstance(value, str):
+        return value.strip()
+    # Qt.Meta is physical Control on macOS; Qt.Ctrl is Command there.
+    return "Meta+Shift+~" if platform.system() == "Darwin" else "Ctrl+Shift+~"
+
+
+def save_focus_stillpoint_hotkey(hotkey: str) -> None:
+    value = hotkey.strip() if isinstance(hotkey, str) else ""
+    _update_global_config({"focus_stillpoint_hotkey": value})
+
+
 def load_tray_icon_enabled() -> bool:
     payload = _read_global_config()
     value = payload.get("tray_icon_enabled")

@@ -1,8 +1,8 @@
 """Dialog for inserting links to other pages in colon notation."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QByteArray, QTimer, QRectF, QSize, QPoint
-from PySide6.QtGui import QKeyEvent, QPainter, QTextDocument, QAbstractTextDocumentLayout
+from PySide6.QtCore import Qt, QByteArray, QTimer, QRectF, QSize, QPoint, QEvent, QSignalBlocker
+from PySide6.QtGui import QPainter, QTextDocument, QAbstractTextDocumentLayout
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -76,13 +76,53 @@ class HTMLDelegate(QStyledItemDelegate):
         return QSize(int(size.width()), int(size.height()))
 
 
+def _forward_result_typing(search, event, query=None):
+    """Keep typing in a result list editing the search, rather than QList's prefix search."""
+    modifiers = event.modifiers() & ~Qt.KeypadModifier
+    printable = (bool(event.text()) and event.text().isprintable()
+                 and not modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+    if printable or event.key() in (Qt.Key_Backspace, Qt.Key_Delete):
+        if query is not None and search.text() != query:
+            with QSignalBlocker(search):
+                search.setText(query)
+        search.setFocus()
+        QApplication.sendEvent(search, event)
+        event.accept()
+        return True
+    return False
+
+
+def _move_link_result(listing, delta, *, wrap=False):
+    count = listing.count()
+    if not count:
+        return
+    row = listing.currentRow()
+    if row < 0:
+        row = 0 if delta > 0 else count - 1
+    else:
+        row = (row + delta) % count if wrap else max(0, min(count - 1, row + delta))
+    listing.setCurrentRow(row)
+    listing.scrollToItem(listing.currentItem())
+
+
+def _highlight_link_search(text, query):
+    if len(query) < 2:
+        return html.escape(text)
+    parts, start = [], 0
+    for match in re.finditer(re.escape(query), text, re.IGNORECASE):
+        parts.extend((html.escape(text[start:match.start()]),
+                      '<b>' + html.escape(match.group()) + '</b>'))
+        start = match.end()
+    return "".join(parts) + html.escape(text[start:])
+
+
 class InsertLinkDialog(PickerDialog):
     """Dialog for searching and inserting page links in colon notation (PageA:PageB:PageC)."""
     Accepted = QDialog.DialogCode.Accepted
     Rejected = QDialog.DialogCode.Rejected
 
     picker_width_fraction = 0.6
-    picker_font_scale = 0.9
+    picker_fixed_font = False
 
     def __init__(
         self,
@@ -99,6 +139,7 @@ class InsertLinkDialog(PickerDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Edit Link" if editing else "Insert Link")
+        self._editing = editing
         self._as_popup = as_popup
         if as_popup:
             self.setModal(False)
@@ -120,14 +161,6 @@ class InsertLinkDialog(PickerDialog):
         self.geometry_save_timer.setInterval(500)  # 500ms debounce
         self.geometry_save_timer.setSingleShot(True)
         self.geometry_save_timer.timeout.connect(self._save_geometry)
-        
-        # Focus timer for popup mode
-        if as_popup:
-            self._focus_timer = QTimer(self)
-            self._focus_timer.setInterval(150)
-            self._focus_timer.timeout.connect(self._ensure_search_focus)
-        else:
-            self._focus_timer = None
         
         # Make dialog wider than tall (~80 chars wide)
         self.resize(640, 360)
@@ -153,6 +186,7 @@ class InsertLinkDialog(PickerDialog):
         # Track whether user has manually edited the link name
         self._link_name_manually_edited = False
         self._ignore_search_change = False
+        self._search_query = ""
         normalized_initial_target: str | None = None
         initial_label_clean: str | None = None
 
@@ -208,6 +242,7 @@ class InsertLinkDialog(PickerDialog):
         layout.addLayout(form)
 
         self.list_widget = QListWidget()
+        self.list_widget.installEventFilter(self)
         self.list_widget.setItemDelegate(HTMLDelegate(self.list_widget))
         self.list_widget.itemClicked.connect(lambda item: self._on_selection_changed(item, None))
         self.list_widget.itemDoubleClicked.connect(self._accept_from_list)
@@ -247,25 +282,21 @@ class InsertLinkDialog(PickerDialog):
         self._restore_geometry()
         self._center_on_active_screen()
         
-        if selected_text:
-            self._refresh()
-        else:
-            self.list_widget.clear()
+        if normalized_initial_target is None:
+            if selected_text:
+                self._refresh()
+            else:
+                self.list_widget.clear()
 
     def showEvent(self, event):  # type: ignore[override]
         super().showEvent(event)
         # Ensure the search field takes focus when the dialog appears
-        if self._as_popup:
-            self._ensure_search_focus()
-            if self._focus_timer:
-                self._focus_timer.start()
-        else:
-            QTimer.singleShot(0, self.search.setFocus)
+        QTimer.singleShot(0, self, self._focus_initial_search)
 
-    def hideEvent(self, event):  # type: ignore[override]
-        if self._focus_timer:
-            self._focus_timer.stop()
-        super().hideEvent(event)
+    def _focus_initial_search(self) -> None:
+        self._ensure_search_focus()
+        if self.isVisible() and self._editing:
+            self.search.selectAll()
 
     def _ensure_search_focus(self) -> None:
         if not self.isVisible():
@@ -392,13 +423,15 @@ class InsertLinkDialog(PickerDialog):
         """Called when user types in the search field."""
         if self._ignore_search_change:
             return
+        self._search_query = self.search.text()
         self._accepted_target = None
         # If typing an HTTP URL, skip page search
         text = clean_link_target_text(self.search.text())
         if is_http_link_target(text):
             self._create_new_selected = False
             self._create_new_target = None
-            self.list_widget.clear()
+            with QSignalBlocker(self.list_widget):
+                self.list_widget.clear()
             # Auto-populate link name with URL if not manually edited
             if not self._link_name_manually_edited:
                 self.link_name.blockSignals(True)
@@ -450,67 +483,46 @@ class InsertLinkDialog(PickerDialog):
                 )
 
     def eventFilter(self, obj, event):  # type: ignore[override]
-        """Event filter for link name field."""
-        # Don't auto-select text to prevent interference with user input
+        if event.type() == QEvent.KeyPress and obj is getattr(self, "list_widget", None):
+            if _forward_result_typing(self.search, event, self._search_query):
+                return True
+            if event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Return, Qt.Key_Enter, Qt.Key_J, Qt.Key_K):
+                self.keyPressEvent(event)
+                return event.isAccepted()
         return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event):  # type: ignore[override]
         # If list has focus, allow type-ahead into the search field
         previous_focus = self.focusWidget()
-        if previous_focus is self.list_widget:
-            key = event.key()
-            text = event.text()
-            if text and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)):
-                self.search.setFocus()
-                self.search.insert(text)
-                event.accept()
-                return
-            if key in (Qt.Key_Backspace, Qt.Key_Delete):
-                self.search.setFocus()
-                QApplication.sendEvent(self.search, event)
-                event.accept()
-                return
+        if previous_focus is self.list_widget and _forward_result_typing(self.search, event, self._search_query):
+            return
         # Handle arrow keys and vi-mode shortcuts (Shift+J/K)
         if event.key() in (Qt.Key_Up, Qt.Key_Down):
             # Only pass arrow keys to list if search field has focus
             # Don't interfere with arrow keys in link_name field
             if previous_focus is self.search or previous_focus is self.list_widget:
-                QApplication.sendEvent(self.list_widget, event)
-                if previous_focus is not self.list_widget:
-                    previous_focus.setFocus()
+                _move_link_result(self.list_widget, 1 if event.key() == Qt.Key_Down else -1)
                 event.accept()
                 return
         # Handle the platform vi navigation chord.
         mods = event.modifiers() & ~Qt.KeypadModifier
         if event.key() == Qt.Key_J and is_vi_navigation_chord(mods):
-            current_row = self.list_widget.currentRow()
-            if current_row < self.list_widget.count() - 1:
-                self.list_widget.setCurrentRow(current_row + 1)
-            elif self.list_widget.count() > 0:
-                self.list_widget.setCurrentRow(0)  # Wrap to top
+            _move_link_result(self.list_widget, 1, wrap=True)
             event.accept()
             return
         elif event.key() == Qt.Key_K and is_vi_navigation_chord(mods):
-            current_row = self.list_widget.currentRow()
-            if current_row > 0:
-                self.list_widget.setCurrentRow(current_row - 1)
-            elif self.list_widget.count() > 0:
-                self.list_widget.setCurrentRow(self.list_widget.count() - 1)  # Wrap to bottom
+            _move_link_result(self.list_widget, -1, wrap=True)
             event.accept()
             return
         # Handle Shift+J (down) and Shift+K (up) as arrow key equivalents
         elif event.key() == Qt.Key_J and (mods & Qt.ShiftModifier) and not (mods & Qt.ControlModifier):
             # Directly manipulate list selection instead of sending synthetic events
-            current_row = self.list_widget.currentRow()
-            if current_row < self.list_widget.count() - 1:
-                self.list_widget.setCurrentRow(current_row + 1)
+            _move_link_result(self.list_widget, 1)
             event.accept()
             return
         elif event.key() == Qt.Key_K and (mods & Qt.ShiftModifier) and not (mods & Qt.ControlModifier):
             # Directly manipulate list selection instead of sending synthetic events
-            current_row = self.list_widget.currentRow()
-            if current_row > 0:
-                self.list_widget.setCurrentRow(current_row - 1)
+            _move_link_result(self.list_widget, -1)
             event.accept()
             return
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -558,6 +570,17 @@ class InsertLinkDialog(PickerDialog):
         return False
 
     def _refresh(self) -> None:
+        # Clearing a focused QListWidget can select old/new rows along the way.
+        # Those intermediate selections must not rewrite the user's query.
+        self._refreshing_results = True
+        try:
+            with QSignalBlocker(self.list_widget):
+                self._populate_results()
+            self._on_selection_changed(self.list_widget.currentItem(), None)
+        finally:
+            self._refreshing_results = False
+
+    def _populate_results(self) -> None:
         """Refresh the list of pages based on search term."""
         term = clean_link_target_text(self.search.text())
         if not term:
@@ -638,11 +661,7 @@ class InsertLinkDialog(PickerDialog):
 
         # Keep a deterministic default selection for Enter.
         if self.list_widget.count() > 0:
-            self._refreshing_results = True
-            try:
-                self.list_widget.setCurrentRow(0)
-            finally:
-                self._refreshing_results = False
+            self.list_widget.setCurrentRow(0)
         else:
             self._accepted_target = None
             self._create_new_selected = False
@@ -785,22 +804,7 @@ class InsertLinkDialog(PickerDialog):
     
     def _highlight_search_term(self, text: str) -> str:
         """Highlight search term in text using HTML."""
-        search_term = self.search.text().strip()
-        if not search_term or len(search_term) < 2:
-            # Escape HTML but don't highlight
-            return html.escape(text)
-        
-        # Escape the text first
-        escaped_text = html.escape(text)
-        
-        # Escape the search term for regex
-        escaped_search = re.escape(search_term)
-        
-        # Case-insensitive highlighting with subtle styling
-        pattern = re.compile(f"({escaped_search})", re.IGNORECASE)
-        highlighted = pattern.sub(r'<span style="font-weight: bold; font-size: 105%;">\1</span>', escaped_text)
-        
-        return highlighted
+        return _highlight_link_search(text, self.search.text().strip())
     
     def closeEvent(self, event) -> None:  # type: ignore[override]
         """Save dialog geometry when closing."""

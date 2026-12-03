@@ -35,3 +35,15 @@ def test_non_mac_and_synthetic_events_keep_qt_key(qtbot, monkeypatch):
     monkeypatch.setattr(global_hotkey_edit.sys, "platform", "darwin")
     synthetic = QKeyEvent(QEvent.KeyPress, Qt.Key_N, Qt.AltModifier, "n")
     assert global_hotkey_edit._physical_option_event(synthetic) is synthetic
+
+
+def test_focus_hotkey_records_control_shift_tilde(qtbot):
+    editor = GlobalHotkeyEdit()
+    qtbot.addWidget(editor)
+    modifiers = Qt.MetaModifier | Qt.ShiftModifier
+    for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+        QApplication.sendEvent(editor, QKeyEvent(kind, Qt.Key_AsciiTilde, modifiers, "~"))
+    keys = editor.keySequence()
+    assert keys[0].key() == Qt.Key_AsciiTilde
+    assert keys[0].keyboardModifiers() & Qt.MetaModifier
+    assert not quick_capture_hotkey_error(keys)

@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from PySide6.QtCore import QByteArray, QRectF, Qt, QThread, Signal
+from PySide6.QtCore import QByteArray, QEvent, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QPainter, QPalette, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -42,6 +42,7 @@ from sp.logging_flags import log_enabled
 from sp.server.adapters.files import PAGE_SUFFIX
 from sp.vault_boundary import NestedVaultError, validate_vault_root
 from .picker_dialog import PickerDialog
+from .application_activation import activate_application
 
 
 def _select_directory(parent, title: str, start_dir: str) -> str:
@@ -487,6 +488,10 @@ class OpenVaultDialog(PickerDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Open Vault")
+        if sys.platform == "darwin":
+            # At startup the main window is still hidden. A Cocoa popup tied
+            # to that hidden parent cannot reliably become the keyboard window.
+            self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setModal(True)
         self.resize(520, 520)
 
@@ -669,8 +674,36 @@ class OpenVaultDialog(PickerDialog):
         return None
 
     def showEvent(self, event) -> None:  # type: ignore[override]
+        self._initial_list_focus_pending = True
         super().showEvent(event)
         self._focus_active_list_widget()
+        QTimer.singleShot(0, self, self._activate_for_keyboard)
+
+    def _activate_for_keyboard(self) -> None:
+        if not self.isVisible() or not self._initial_list_focus_pending:
+            return
+        modal = QApplication.activeModalWidget()
+        if modal is not None and modal is not self:
+            return
+        activate_application()
+        self.raise_()
+        self.activateWindow()
+        handle = self.windowHandle()
+        if handle is not None:
+            handle.requestActivate()
+        self._finish_initial_list_focus()
+
+    def _finish_initial_list_focus(self) -> None:
+        if (getattr(self, "_initial_list_focus_pending", False)
+                and self.isVisible() and self.isActiveWindow()):
+            self._focus_active_list_widget()
+            self._initial_list_focus_pending = False
+
+    def event(self, event) -> bool:  # type: ignore[override]
+        result = super().event(event)
+        if event.type() == QEvent.WindowActivate and getattr(self, "_initial_list_focus_pending", False):
+            QTimer.singleShot(0, self, self._finish_initial_list_focus)
+        return result
 
     def keyPressEvent(self, event) -> None:  # type: ignore[override]
         mods = event.modifiers() & ~Qt.KeypadModifier

@@ -454,6 +454,7 @@ class MermaidEditorWindow(QMainWindow):
         self.preview_scroll_area = QScrollArea()
         self.preview_scroll_area.setWidgetResizable(True)
         self.preview_scroll_area.setWidget(self.preview_label)
+        self.preview_scroll_area.setFocusProxy(self.preview_label)
         self.preview_scroll_area.setStyleSheet(
             "background-color: "
             f"{theme_value('mermaid_editor.preview.bg', '#f8f8f8')};"
@@ -692,6 +693,15 @@ class MermaidEditorWindow(QMainWindow):
             # the user triggers preview explicitly via Render button.
             if self._startup_render_pending and not self._external_browser_preview:
                 QTimer.singleShot(0, self._render)
+            QTimer.singleShot(0, self._focus_initial_preview)
+
+    def _focus_initial_preview(self) -> None:
+        if self._closing or not self.isVisible():
+            return
+        if self._external_browser_preview:
+            return
+        preview = self.preview_web if self._use_web_preview and self.preview_web is not None else self.preview_label
+        preview.setFocus(Qt.OtherFocusReason)
 
     def _initialize_splitter_layout(self) -> None:
         """Apply splitter state after Qt has assigned the window its final size."""
@@ -818,6 +828,7 @@ class MermaidEditorWindow(QMainWindow):
         if (not self._use_web_preview) and hasattr(self, "preview_label") and obj is self.preview_label:
             from PySide6.QtCore import QEvent
             if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                self.preview_label.setFocus(Qt.MouseFocusReason)
                 self._preview_pan_start = event.pos()
                 self._preview_pan_origin = self.preview_scroll_area.horizontalScrollBar().value(), self.preview_scroll_area.verticalScrollBar().value()
                 return True
@@ -2986,7 +2997,22 @@ class MermaidEditorWindow(QMainWindow):
 
             window.addEventListener('keydown', (event) => {{
                 if (event.target && ['INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
-                if (event.key === '+' || event.key === '=') {{
+                if (event.target && event.target.isContentEditable) return;
+                if (event.ctrlKey || event.metaKey || event.altKey) return;
+                const key = event.key.toLowerCase();
+                const up = key === 'arrowup' || key === 'k';
+                const down = key === 'arrowdown' || key === 'j';
+                if (event.shiftKey && (up || down)) {{
+                    stepZoom(key === 'arrowup' || key === 'j' ? 1 : -1);
+                    event.preventDefault();
+                }} else if (!event.shiftKey && ['arrowleft', 'h', 'arrowright', 'l', 'arrowup', 'k', 'arrowdown', 'j'].includes(key)) {{
+                    if (key === 'arrowleft' || key === 'h') state.tx += 40;
+                    if (key === 'arrowright' || key === 'l') state.tx -= 40;
+                    if (up) state.ty += 40;
+                    if (down) state.ty -= 40;
+                    applyTransform();
+                    event.preventDefault();
+                }} else if (event.key === '+' || event.key === '=') {{
                     stepZoom(1);
                     event.preventDefault();
                 }} else if (event.key === '-' || event.key === '_') {{

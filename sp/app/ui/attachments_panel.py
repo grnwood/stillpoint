@@ -43,6 +43,8 @@ from .theme import apply_menu_theme
 from .canvas_navigation import install_primary_wheel_zoom
 from .diagram_editor_icons import get_diagram_editor_icon
 from .attachment_thumbnails import ThumbnailLoader, ThumbnailSource
+from .jump_dialog import JumpToPageDialog
+from sp.app import config
 from sp.app.external_launch import open_path_in_system
 from sp.logging_flags import log_enabled
 
@@ -71,6 +73,8 @@ def _attachment_type(path: str) -> str:
 
 
 def _item_path(item) -> str:
+    if item is None:
+        return ""
     data = item.data(Qt.UserRole)
     return str(data.get("path", "")) if isinstance(data, dict) else str(data or "")
 
@@ -110,6 +114,7 @@ class AttachmentsListWidget(QTableWidget):
 
     deleteRequested = Signal()
     pasteRequested = Signal()
+    openRequested = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(0, 3, parent)
@@ -176,6 +181,27 @@ class AttachmentsListWidget(QTableWidget):
         self.setSortingEnabled(sorting)
 
     def keyPressEvent(self, event):  # type: ignore[override]
+        modifiers = event.modifiers() & ~Qt.KeypadModifier
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and modifiers == Qt.NoModifier:
+            row = self.currentRow()
+            if not event.isAutoRepeat() and row in self.visible_file_rows():
+                self.openRequested.emit(self.item(row))
+            event.accept()
+            return
+        arrow = event.key() in (Qt.Key_Up, Qt.Key_Down)
+        vi_key = event.key() in (Qt.Key_J, Qt.Key_K) and config.load_vi_mode_enabled()
+        if modifiers == Qt.NoModifier and (arrow or vi_key):
+            rows = self.visible_file_rows()
+            if rows:
+                direction = 1 if event.key() in (Qt.Key_Down, Qt.Key_J) else -1
+                current = self.currentRow()
+                position = rows.index(current) + direction if current in rows else (0 if direction > 0 else len(rows) - 1)
+                row = rows[max(0, min(len(rows) - 1, position))]
+                self.clearSelection()
+                self.setCurrentRow(row)
+                self.scrollToItem(self.item(row))
+            event.accept()
+            return
         if event.matches(QKeySequence.Paste):
             self.pasteRequested.emit()
             event.accept()
@@ -188,6 +214,11 @@ class AttachmentsListWidget(QTableWidget):
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def visible_file_rows(self):
+        return [row for row in range(self.rowCount())
+                if not self.isRowHidden(row) and _item_path(self.item(row))
+                and self.item(row).flags() & Qt.ItemIsSelectable]
     
     def mimeData(self, items):
         """Create mime data with file URLs for dragging."""
@@ -366,6 +397,7 @@ class AttachmentsPanel(QWidget):
         self.attachments_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.attachments_list.deleteRequested.connect(self._remove_selected_attachments)
         self.attachments_list.pasteRequested.connect(self._paste_attachments)
+        self.attachments_list.openRequested.connect(self._open_attachment)
         self.attachments_list.itemDoubleClicked.connect(self._open_attachment)
         self.attachments_list.setDragEnabled(True)
         self.attachments_list.setDragDropMode(QAbstractItemView.DragDrop)
@@ -433,6 +465,15 @@ class AttachmentsPanel(QWidget):
         #if PAGE_LOGGING_ENABLED:
             #print(f"[PageLoadAndRender] attachments set_page elapsed={(time.perf_counter()-t0)*1000:.1f}ms")
     
+    def focus_first_attachment(self) -> None:
+        listing = self.attachments_list
+        listing.clearSelection()
+        rows = listing.visible_file_rows()
+        if rows:
+            listing.setCurrentRow(rows[0])
+            listing.scrollToItem(listing.item(rows[0]))
+        listing.setFocus(Qt.ShortcutFocusReason)
+
     def focusInEvent(self, event) -> None:
         """Refresh attachments whenever the panel gains focus."""
         super().focusInEvent(event)
@@ -1363,6 +1404,63 @@ class AttachmentsPanel(QWidget):
                 break
         self.attachmentsModified.emit("attachment renamed")
 
+    def _move_selected_attachments(self) -> None:
+        selected = self.attachments_list.selectedItems()
+        if not selected or not self.current_page_path:
+            return
+        owner = self.window()
+        check = getattr(owner, "_ensure_writable", None)
+        if callable(check) and not check("move attachments"):
+            return
+        root = self._remote_vault_root if self._remote_mode else self.vault_root
+        page = self._current_page_key()
+        if root is None or not page:
+            QMessageBox.warning(self, "Move Attachments", "Select a vault before moving attachments.")
+            return
+        paths = []
+        for item in selected:
+            path = _item_path(item)
+            relative = path if self._remote_mode else self._attachment_relative_path(Path(path))
+            if not relative:
+                QMessageBox.warning(self, "Move Attachments", "The attachments must belong to the current vault.")
+                return
+            paths.append(relative)
+        dialog = JumpToPageDialog(self, http_client=self._http_client,
+                                  remote_mode=self._remote_mode)
+        dialog.setWindowTitle("Move To…")
+        count = len(paths)
+        dialog.search.setPlaceholderText(
+            f"Move {count} attachment{'s' if count != 1 else ''} to page…"
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        target = dialog.selected_path()
+        if not target:
+            return
+        try:
+            if self._http_client is not None:
+                payload = {"page_path": page, "target_page_path": target, "attachment_paths": paths}
+                response = self._http_client.post("/files/move", json=payload)
+                if response.status_code == 401 and self._auth_prompt and self._auth_prompt():
+                    response = self._http_client.post("/files/move", json=payload)
+                response.raise_for_status()
+            else:
+                from sp.attachment_ops import move_attachments
+                move_attachments(root, page, target, paths)
+        except (ValueError, OSError, httpx.HTTPError) as exc:
+            detail = str(exc)
+            if isinstance(exc, httpx.HTTPStatusError):
+                try:
+                    detail = str(exc.response.json().get("detail", detail))
+                except ValueError:
+                    pass
+            QMessageBox.warning(self, "Move Attachments", detail)
+            return
+        self._page_attachment_cache.pop(page, None)
+        self._page_attachment_cache.pop(target, None)
+        self._refresh_attachments()
+        self.attachmentsModified.emit("attachments moved")
+
     def _current_page_key(self) -> Optional[str]:
         if not self.current_page_path:
             return None
@@ -1674,6 +1772,10 @@ class AttachmentsPanel(QWidget):
         rename_action = menu.addAction("Rename…")
         rename_action.setEnabled(len(selected) == 1)
         rename_action.triggered.connect(self._rename_selected_attachment)
+
+        move_action = menu.addAction("Move To…")
+        move_action.setEnabled(bool(selected) and self.current_page_path is not None)
+        move_action.triggered.connect(self._move_selected_attachments)
 
         delete_action = menu.addAction("Delete")
         delete_action.setEnabled(bool(selected))

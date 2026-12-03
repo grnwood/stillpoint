@@ -1080,6 +1080,10 @@ def main() -> None:
 
             qt_app._stillpoint_quick_capture_shortcut = QuickCaptureShortcut(qt_app)
             QTimer.singleShot(0, qt_app._stillpoint_quick_capture_shortcut.refresh)
+            from sp.app.ui.focus_stillpoint_shortcut import FocusStillpointShortcut
+
+            qt_app._stillpoint_focus_shortcut = FocusStillpointShortcut(qt_app)
+            QTimer.singleShot(0, qt_app._stillpoint_focus_shortcut.refresh)
             window.show()
             if args.open_page:
                 QTimer.singleShot(0, lambda path=args.open_page: window._open_file(path))

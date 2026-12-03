@@ -1,5 +1,84 @@
 """Filesystem operations shared by local and remote attachment management."""
 from pathlib import Path
+import errno
+import os
+import shutil
+
+
+def _move_without_replacing(source: Path, destination: Path) -> None:
+    """Move a file while refusing to overwrite a concurrently created target."""
+    try:
+        os.link(source, destination)
+    except OSError as exc:
+        if exc.errno not in {errno.EXDEV, errno.EPERM, errno.ENOTSUP}:
+            raise
+        created = False
+        try:
+            with source.open("rb") as incoming, destination.open("xb") as outgoing:
+                created = True
+                shutil.copyfileobj(incoming, outgoing)
+            shutil.copystat(source, destination)
+        except OSError:
+            if created:
+                destination.unlink()
+            raise
+    try:
+        source.unlink()
+    except OSError:
+        destination.unlink()
+        raise
+
+
+def move_attachments(root: Path, page_path: str, target_page_path: str,
+                     attachment_paths: list[str]) -> list[tuple[Path, Path]]:
+    """Move selected attachments into another page's folder, preserving names."""
+    from sp.server.adapters.files import _resolve_page_for_read, PAGE_SUFFIXES
+
+    root = root.resolve()
+    page = _resolve_page_for_read((root / page_path.lstrip("/")).resolve()).resolve()
+    target = _resolve_page_for_read((root / target_page_path.lstrip("/")).resolve()).resolve()
+    if not page.is_relative_to(root) or not target.is_relative_to(root):
+        raise ValueError("Both pages must be inside the vault.")
+    if page.suffix.lower() not in PAGE_SUFFIXES or target.suffix.lower() not in PAGE_SUFFIXES:
+        raise ValueError("Choose a destination page for the attachments.")
+    if not page.is_file() or not target.is_file():
+        raise FileNotFoundError("The source and destination pages must exist.")
+    if not attachment_paths:
+        raise ValueError("Select at least one attachment to move.")
+    if page.parent == target.parent:
+        return []
+    planned = []
+    seen = set()
+    for path in attachment_paths:
+        source = (root / path.lstrip("/")).resolve()
+        if not source.is_relative_to(root) or source.parent != page.parent or source == page:
+            raise ValueError("Select attachments belonging to the current page.")
+        if source in seen:
+            continue
+        seen.add(source)
+        if not source.is_file():
+            raise FileNotFoundError(f"Attachment not found: {source.name}")
+        destination = target.parent / source.name
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f"{source.name} already exists on the destination page.")
+        planned.append((source, destination))
+    moved = []
+    try:
+        for source, destination in planned:
+            _move_without_replacing(source, destination)
+            moved.append((source, destination))
+    except OSError as exc:
+        failures = []
+        for source, destination in reversed(moved):
+            try:
+                _move_without_replacing(destination, source)
+            except OSError:
+                failures.append(destination.name)
+        if failures:
+            raise OSError("Move failed; these attachments remain at the destination: "
+                          + ", ".join(failures)) from exc
+        raise
+    return moved
 
 
 def rename_attachment(root: Path, page_path: str, attachment_path: str, name: str) -> Path:

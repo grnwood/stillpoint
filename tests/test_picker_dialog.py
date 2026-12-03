@@ -49,7 +49,9 @@ def test_page_picker_modes_share_chromeless_style(qapp, monkeypatch, mode):
 
 
 @pytest.mark.parametrize("kind", ["jump", "insert", "edit"])
-def test_text_heavy_pickers_use_wide_layout_and_smaller_font(qapp, monkeypatch, kind):
+@pytest.mark.parametrize("font_size", [18, 30])
+def test_text_heavy_pickers_use_wide_layout_and_full_application_font(qapp, monkeypatch, kind, font_size):
+    from PySide6.QtGui import QFontDatabase
     from PySide6.QtWidgets import QWidget
     from sp.app import config
     from sp.app.ui.jump_dialog import JumpToPageDialog
@@ -59,17 +61,23 @@ def test_text_heavy_pickers_use_wide_layout_and_smaller_font(qapp, monkeypatch, 
     monkeypatch.setattr(config, "search_pages", lambda *_: [])
     monkeypatch.setattr(config, "load_dialog_geometry", lambda *_: None)
     monkeypatch.setattr(config, "save_dialog_geometry", lambda *_: None)
+    previous_font = qapp.font()
+    font = QFontDatabase.systemFont(QFontDatabase.GeneralFont)
+    font.setPointSize(font_size)
+    qapp.setFont(font)
     parent = QWidget()
     parent.resize(1200, 800)
-    base = PickerDialog(parent)
     dialog = {"jump": JumpToPageDialog, "insert": InsertLinkDialog,
               "edit": EditLinkDialog}[kind](parent=parent)
     try:
         dialog.show()
         qapp.processEvents()
         assert dialog.width() >= min(round(parent.width() * .6), qapp.primaryScreen().availableGeometry().width())
-        assert dialog.font().pointSizeF() == pytest.approx(base.font().pointSizeF() * .9, abs=.02)
+        assert dialog.font().family() == font.family()
+        assert dialog.font().pointSizeF() == font_size
+        assert dialog.list_widget.font().pointSizeF() == font_size
+        assert not QFontInfo(dialog.font()).fixedPitch()
     finally:
         dialog.close()
-        base.close()
         parent.close()
+        qapp.setFont(previous_font)

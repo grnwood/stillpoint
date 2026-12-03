@@ -85,7 +85,7 @@ class HTMLDelegate(QStyledItemDelegate):
 
 class JumpToPageDialog(PickerDialog):
     picker_width_fraction = 0.6
-    picker_font_scale = 0.9
+    picker_fixed_font = False
 
     def __init__(
         self,

@@ -25,17 +25,35 @@ def quick_capture_hotkey_error(keys: QKeySequence) -> str:
         return shortcut_hint("Alt+letter shortcuts are reserved for menu access.")
     if not (
         Qt.Key_A <= key <= Qt.Key_Z or Qt.Key_0 <= key <= Qt.Key_9 or Qt.Key_F1 <= key <= Qt.Key_F12
-        or key in (Qt.Key_Space, Qt.Key_Tab, Qt.Key_Return, Qt.Key_Enter)
+        or key in (Qt.Key_Space, Qt.Key_Tab, Qt.Key_Return, Qt.Key_Enter, Qt.Key_QuoteLeft, Qt.Key_AsciiTilde)
     ):
-        return "Choose a letter, number, function key (F1–F12), Space, Tab, or Enter."
+        return "Choose a letter, number, function key (F1–F12), Space, Tab, Enter, `, or ~."
     return ""
 
 
+def global_hotkey_identity(keys: QKeySequence):
+    """Compare physical hotkeys, including the shifted spelling of tilde."""
+    if keys.isEmpty():
+        return None
+    key = keys[0].key()
+    modifiers = keys[0].keyboardModifiers()
+    if key == Qt.Key_AsciiTilde:
+        key = Qt.Key_QuoteLeft
+        modifiers |= Qt.ShiftModifier
+    return key, modifiers
+
+
 class QuickCaptureShortcut(QObject):
+    action_name = "quick_capture"
+    label = "Quick Capture"
+    description = "Open Quick Capture"
+    lock_name = ".stillpoint-quick-capture.lock"
+    fallback = "Open Quick Capture from the Tools menu."
+
     def __init__(self, app):
         super().__init__(app)
         self._app = app
-        self._lock = QLockFile(str(config.GLOBAL_CONFIG.with_name(".stillpoint-quick-capture.lock")))
+        self._lock = QLockFile(str(config.GLOBAL_CONFIG.with_name(self.lock_name)))
         self._lock.setStaleLockTime(0)
         self._sequence = None
         self._hotkeys = None
@@ -53,8 +71,11 @@ class QuickCaptureShortcut(QObject):
         owner = getattr(self._app, "_stillpoint_tray_owner", None)
         return owner if owner in windows else next(iter(windows), None)
 
+    def _load_sequence(self):
+        return config.load_quick_capture_app_hotkey()
+
     def refresh(self):
-        sequence = config.load_quick_capture_app_hotkey()
+        sequence = self._load_sequence()
         if not sequence:
             self.close()
             return
@@ -68,7 +89,7 @@ class QuickCaptureShortcut(QObject):
         keys = QKeySequence.fromString(sequence, QKeySequence.PortableText)
         error = quick_capture_hotkey_error(keys)
         if keys.isEmpty() or error:
-            self._status(f"Global Quick Capture shortcut unavailable: {error or 'invalid key sequence'}")
+            self._status(f"Global {self.label} shortcut unavailable: {error or 'invalid key sequence'}")
             return
         native = keys.toString(QKeySequence.PortableText)
         if sys.platform == "darwin":
@@ -78,12 +99,15 @@ class QuickCaptureShortcut(QObject):
 
         self._hotkeys = RecordingHotkeys(
             self,
-            bindings=(("quick_capture", native, "Open Quick Capture"),),
-            fallback="Open Quick Capture from the Tools menu.",
+            bindings=((self.action_name, native, self.description),),
+            fallback=self.fallback,
         )
         self._hotkeys.statusChanged.connect(self._status)
         self._hotkeys.activated.connect(self._activate)
         self._hotkeys.start()
+
+    def _present(self, window):
+        window._show_quick_capture_overlay()
 
     def _activate(self, _action):
         window = self._window()
@@ -91,14 +115,14 @@ class QuickCaptureShortcut(QObject):
             return
         token = self._hotkeys.activation_token
         if not token:
-            window._show_quick_capture_overlay()
+            self._present(window)
             return
         # Qt's Wayland backend consumes this token when showing/activating a window.
         name = "XDG_ACTIVATION_TOKEN"
         previous = os.environ.get(name)
         os.environ[name] = token
         try:
-            window._show_quick_capture_overlay()
+            self._present(window)
         finally:
             if previous is None:
                 os.environ.pop(name, None)

@@ -282,6 +282,17 @@ class PreferencesDialog(QDialog):
         row_capture_hotkey.addWidget(self.quick_capture_hotkey_edit, 1)
         general_layout.addLayout(row_capture_hotkey)
 
+        row_focus_hotkey = QHBoxLayout()
+        row_focus_hotkey.addWidget(QLabel("Focus StillPoint Hotkey (global):"))
+        self.focus_stillpoint_hotkey_edit = GlobalHotkeyEdit()
+        self.focus_stillpoint_hotkey_edit.setMaximumSequenceLength(1)
+        self.focus_stillpoint_hotkey_edit.setToolTip(
+            "Bring an open StillPoint editor to the front. Works while StillPoint is running. Clear to disable."
+        )
+        self.focus_stillpoint_hotkey_edit.setKeySequence(config.load_focus_stillpoint_hotkey())
+        row_focus_hotkey.addWidget(self.focus_stillpoint_hotkey_edit, 1)
+        general_layout.addLayout(row_focus_hotkey)
+
         general_layout.addStretch(1)
 
         # Appearance
@@ -1285,12 +1296,20 @@ class PreferencesDialog(QDialog):
     
     def accept(self):
         """Save preferences when OK is clicked."""
-        from .quick_capture_shortcut import quick_capture_hotkey_error
+        from .quick_capture_shortcut import global_hotkey_identity, quick_capture_hotkey_error
 
         hotkey = self.quick_capture_hotkey_edit.keySequence()
         error = quick_capture_hotkey_error(hotkey)
         if error:
             QMessageBox.warning(self, "Quick Capture Hotkey", error)
+            return
+        focus_hotkey = self.focus_stillpoint_hotkey_edit.keySequence()
+        error = quick_capture_hotkey_error(focus_hotkey)
+        if error:
+            QMessageBox.warning(self, "Focus StillPoint Hotkey", error)
+            return
+        if not focus_hotkey.isEmpty() and global_hotkey_identity(focus_hotkey) == global_hotkey_identity(hotkey):
+            QMessageBox.warning(self, "Focus StillPoint Hotkey", "Choose a different hotkey from Quick Capture.")
             return
         board_stages = self.task_board_stages_edit.text().split()
         if self.task_boards_checkbox.isChecked() and (
@@ -1351,6 +1370,7 @@ class PreferencesDialog(QDialog):
         config.save_quick_capture_custom_page(self.quick_capture_custom_edit.text())
         config.save_quick_capture_header(self.quick_capture_header_edit.text())
         config.save_quick_capture_app_hotkey(hotkey.toString(QKeySequence.PortableText))
+        config.save_focus_stillpoint_hotkey(focus_hotkey.toString(QKeySequence.PortableText))
         config.save_focus_mode_settings(
             {
                 "center_column": self.focus_center_column_checkbox.isChecked(),

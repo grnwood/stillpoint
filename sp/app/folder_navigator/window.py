@@ -7075,6 +7075,9 @@ class Window(QMainWindow):
                     current, target
                 )
             )
+            tab.reading_view.linkHovered.connect(
+                lambda link: self.statusBar().showMessage(f"Link: {link}" if link else "")
+            )
             tab.readingViewChanged.connect(
                 lambda enabled, current=tab: self._on_tab_reading_view_changed(
                     current, enabled

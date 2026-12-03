@@ -250,6 +250,73 @@ def test_open_vault_dialog_focuses_list_on_show(qtbot, monkeypatch) -> None:
     assert QApplication.focusWidget() is dlg.local_list_widget
 
 
+def test_startup_native_window_focuses_vault_list_before_main_window_is_shown(qapp, monkeypatch):
+    import sys
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QWidget
+    from sp.app import config
+    from sp.app.ui.open_vault_dialog import OpenVaultDialog
+
+    monkeypatch.setattr(config, "load_homebase_vault_profiles", lambda: [])
+    monkeypatch.setattr(config, "load_default_vault", lambda: None)
+    monkeypatch.setattr(config, "load_feature_homebase_vaults_enabled", lambda: False)
+    monkeypatch.setattr(config, "load_vi_mode_enabled", lambda: True)
+    monkeypatch.setattr(config, "mark_vault_last_opened", lambda key: None)
+    parent = QWidget()
+    dialog = OpenVaultDialog(parent, vaults=[
+        {"name": name, "path": f"/tmp/{name}"} for name in ("Alpha", "Beta", "Gamma")
+    ])
+    observed = {}
+
+    def operate():
+        observed["parent_hidden"] = not parent.isVisible()
+        observed["active"] = dialog.isActiveWindow()
+        observed["focus"] = QApplication.focusWidget() is dialog.local_list_widget
+        rows = []
+        for key in (Qt.Key_Down, Qt.Key_J, Qt.Key_Up, Qt.Key_K):
+            QTest.keyClick(dialog.windowHandle(), key)
+            rows.append(dialog.local_list_widget.currentRow())
+        observed["rows"] = rows
+        QTest.keyClick(dialog.windowHandle(), Qt.Key_Return)
+        if dialog.isVisible():
+            dialog.reject()
+
+    timeout = QTimer(dialog)
+    timeout.setSingleShot(True)
+    timeout.timeout.connect(dialog.reject)
+    timeout.start(2000)
+    QTimer.singleShot(150, dialog, operate)
+    try:
+        if sys.platform == "darwin":
+            assert dialog.windowType() == Qt.Dialog
+        assert dialog.exec() == QDialog.Accepted
+        assert observed == {"parent_hidden": True, "active": True, "focus": True, "rows": [1, 2, 1, 0]}
+        assert dialog.selected_vault()["name"] == "Alpha"
+    finally:
+        timeout.stop()
+        dialog.close()
+        dialog.deleteLater()
+        parent.deleteLater()
+
+
+def test_native_window_activation_does_not_reset_focus_after_initial_startup(qtbot, monkeypatch):
+    from PySide6.QtCore import QEvent
+    from sp.app import config
+    from sp.app.ui.open_vault_dialog import OpenVaultDialog
+
+    monkeypatch.setattr(config, "load_homebase_vault_profiles", lambda: [])
+    monkeypatch.setattr(config, "load_default_vault", lambda: None)
+    monkeypatch.setattr(config, "load_feature_homebase_vaults_enabled", lambda: False)
+    dialog = OpenVaultDialog(vaults=[{"name": "Alpha", "path": "/tmp/Alpha"}])
+    qtbot.addWidget(dialog)
+    QApplication.processEvents()
+    QApplication.processEvents()
+    dialog.default_combo.setFocus()
+    QApplication.sendEvent(dialog, QEvent(QEvent.WindowActivate))
+    QApplication.processEvents()
+    assert dialog.default_combo.hasFocus()
+
+
 def test_open_vault_dialog_enter_opens_selected_vault(qtbot, monkeypatch) -> None:
     from sp.app.ui.open_vault_dialog import OpenVaultDialog
     from sp.app import config

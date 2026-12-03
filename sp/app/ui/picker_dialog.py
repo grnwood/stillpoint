@@ -1,7 +1,7 @@
 """Shared terminal-style chrome for small navigation and editing pickers."""
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QPalette
-from PySide6.QtWidgets import QDialog, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QVBoxLayout
 
 from .screen_positioning import clamp_popup_top_left, popup_available_geometry
 from .task_inspector_style import task_inspector_colors
@@ -11,23 +11,19 @@ class PickerDialog(QDialog):
     """A modal-compatible popup with theme colors and an in-content title."""
 
     picker_width_fraction = 0.0
-    picker_font_scale = 1.0
+    picker_fixed_font = True
 
     def __init__(self, parent=None):
         super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setObjectName("hackerPickerDialog")
-        font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
-        if not QFontInfo(font).fixedPitch():
+        font = (QFontDatabase.systemFont(QFontDatabase.FixedFont)
+                if self.picker_fixed_font else QApplication.font())
+        if self.picker_fixed_font and not QFontInfo(font).fixedPitch():
             families = QFontDatabase.families()
             for family in ("Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "Courier New"):
                 if family in families:
                     font = QFont(family, max(10, font.pointSize()))
                     break
-        if self.picker_font_scale != 1.0:
-            if font.pointSizeF() > 0:
-                font.setPointSizeF(font.pointSizeF() * self.picker_font_scale)
-            elif font.pixelSize() > 0:
-                font.setPixelSize(max(1, round(font.pixelSize() * self.picker_font_scale)))
         self.setFont(font)
         colors = task_inspector_colors(parent or self)
         palette = self.palette()

@@ -2,7 +2,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 
 from sp.attachment_ops import rename_attachment
 from sp.app.ui.attachments_panel import AttachmentsPanel, QInputDialog, QMessageBox, QMenu
@@ -74,7 +74,8 @@ def test_context_menu_rename_requires_one_selection(qtbot, files, monkeypatch, s
         menu.close()
 
     QTimer.singleShot(0, close_menu)
-    panel._on_attachments_context_menu(panel.attachments_list.rect().center())
+    # Inspect the existing selection without right-clicking another item.
+    panel._on_attachments_context_menu(QPoint(-1, -1))
     action = next(a for a in captured[0].actions() if a.text() == "Rename…")
     assert action.isEnabled() == (selected_count == 1)
 

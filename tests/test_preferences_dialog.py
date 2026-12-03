@@ -369,3 +369,49 @@ def test_preferences_can_save_global_function_or_option_letter_hotkey(qtbot, mon
     assert warnings == ["No Active Vault"]
     assert dialog.result() == QDialog.DialogCode.Accepted
     assert config.load_quick_capture_app_hotkey() == expected
+
+
+@pytest.mark.parametrize("sequence", ["F9", ""])
+def test_preferences_configures_or_disables_focus_stillpoint_hotkey(qtbot, monkeypatch, tmp_path, sequence):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtGui import QKeySequence
+    from PySide6.QtWidgets import QDialog
+    from sp.app import config
+    from sp.app.ui import screen_capture, video_preferences
+    from sp.app.ui.preferences_dialog import PreferencesDialog
+
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    monkeypatch.setattr(config, "has_active_vault", lambda: False)
+    for module in (screen_capture, video_preferences):
+        monkeypatch.setattr(module, "QSettings", lambda *args: QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+    dialog = PreferencesDialog()
+    qtbot.addWidget(dialog)
+    assert dialog.focus_stillpoint_hotkey_edit.keySequence() == QKeySequence(config.load_focus_stillpoint_hotkey())
+    dialog.focus_stillpoint_hotkey_edit.setKeySequence(QKeySequence(sequence))
+    dialog.screen_capture_preferences.hotkey.setKeySequence(QKeySequence("Alt+Shift+S"))
+    dialog.accept()
+    assert dialog.result() == QDialog.Accepted
+    assert config.load_focus_stillpoint_hotkey() == sequence
+
+
+@pytest.mark.parametrize("sequence,duplicate", [("Shift+A", False), ("Ctrl+Shift+~", True)])
+def test_preferences_rejects_invalid_or_conflicting_focus_hotkey(qtbot, monkeypatch, tmp_path, sequence, duplicate):
+    from PySide6.QtGui import QKeySequence
+    from PySide6.QtWidgets import QDialog
+    from sp.app import config
+    from sp.app.ui.preferences_dialog import PreferencesDialog
+
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[1]))
+    dialog = PreferencesDialog()
+    qtbot.addWidget(dialog)
+    original = config.load_focus_stillpoint_hotkey()
+    if duplicate:
+        dialog.quick_capture_hotkey_edit.setKeySequence(QKeySequence("Ctrl+Shift+`"))
+    dialog.focus_stillpoint_hotkey_edit.setKeySequence(QKeySequence(sequence))
+    dialog.accept()
+    assert warnings == ["Focus StillPoint Hotkey"]
+    assert dialog.result() == QDialog.Rejected
+    assert config.load_focus_stillpoint_hotkey() == original

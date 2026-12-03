@@ -25,6 +25,12 @@ def reading_source_blocks(markdown: str) -> list[ReadingSourceBlock]:
     blocks = []
     index = 0
     while index < len(lines):
+        # A whitespace-only indented line is not a code block. Starting one
+        # here and trimming its trailing blanks would rewind to this same line
+        # forever, including when called from the table-hover event filter.
+        if not lines[index].strip():
+            index += 1
+            continue
         start = index
         opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", lines[index].rstrip("\r\n"))
         if opening:

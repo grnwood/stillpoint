@@ -11,6 +11,21 @@ from sp.app.ui.markdown_preview import MarkdownReadingView
 TABLE = '| Name | Value |\n| --- | --- |\n| A | 1 |\n| B | 2 |'
 
 
+def test_table_hover_with_indented_blank_lines_keeps_gui_responsive(qtbot):
+    editor = MarkdownEditor()
+    qtbot.addWidget(editor)
+    editor.resize(800, 500)
+    editor.setPlainText("Before\n\n    \n\n" + TABLE + "\n\n\t\n")
+    controller = TableHoverPreview(editor)
+    block = editor.document().findBlockByNumber(4)
+    source = controller.source_at(block)
+    assert source == (TABLE, 4)
+    controller.show_at(editor.cursorRect(QTextCursor(block)).center())
+    assert controller._hover_timer.isActive()
+    assert editor.toPlainText() == "Before\n\n    \n\n" + TABLE + "\n\n\t\n"
+    controller.hide()
+
+
 def test_folder_navigator_markdown_editor_has_table_preview(qtbot, tmp_path):
     from sp.app.folder_navigator.core import read_text
     from sp.app.folder_navigator.window import Tab

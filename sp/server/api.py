@@ -1284,6 +1284,12 @@ class AttachmentRenamePayload(BaseModel):
     name: str
 
 
+class AttachmentMovePayload(BaseModel):
+    page_path: str
+    target_page_path: str
+    attachment_paths: List[str] = Field(..., min_length=1)
+
+
 class VectorAddPayload(BaseModel):
     page_ref: str
     text: str
@@ -6074,6 +6080,39 @@ def rename_file_attachment(
         config.delete_attachment_entry(old_path)
     config.upsert_attachment_entry(page, new_path, str(destination))
     return {"ok": True, "attachment_path": new_path}
+
+
+@app.post("/files/move")
+def move_file_attachments(
+    payload: AttachmentMovePayload,
+    user: AuthModels.UserInfo = Depends(require_write_user),
+) -> dict:
+    from sp.attachment_ops import move_attachments
+    from sp.server.adapters.files import _resolve_page_for_read
+
+    root = _get_vault_root().resolve()
+    page = _vault_relative_path(payload.page_path)
+    target = _vault_relative_path(payload.target_page_path)
+    try:
+        moved = move_attachments(root, page, target, payload.attachment_paths)
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    target_file = _resolve_page_for_read(root / target.lstrip("/")).resolve()
+    target_key = "/" + target_file.relative_to(root).as_posix()
+    results = []
+    for source, destination in moved:
+        old_path = "/" + source.relative_to(root).as_posix()
+        new_path = "/" + destination.relative_to(root).as_posix()
+        config.delete_attachment_entry(old_path)
+        config.upsert_attachment_entry(target_key, new_path, str(destination))
+        results.append({"from": old_path, "to": new_path})
+    return {"ok": True, "moved": results, "page_path": target_key}
 
 
 @app.post("/files/delete")

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
+import subprocess
+import sys
 
 import pytest
 from PySide6.QtCore import QPoint, QSize, Qt
@@ -41,6 +44,23 @@ def test_copy_source_ranges_preserve_fences_spacing_and_escaped_pipes():
     assert [(block.kind, block.markdown) for block in blocks] == [("code", code), ("table", table)]
     single_column = '| Only |\n| --- |\n| One |\n'
     assert reading_source_blocks(single_column)[0].markdown == single_column
+
+
+def test_whitespace_only_indented_lines_always_finish():
+    # Isolate this regression: the old parser loops forever and allocates
+    # blocks, so a timeout must kill the child rather than hang the GUI suite.
+    script = '''
+import json
+from sp.app.ui.reading_options import reading_source_blocks
+cases = ["    ", "\\t\\n", "\\n    \\nText\\n", "    code\\n    \\n\\nEnd\\n",
+         "\\n    \\n    code\\n\\n", "    \\n\\t\\n"]
+print(json.dumps([[(b.kind, b.line, b.end_line, b.markdown) for b in reading_source_blocks(s)] for s in cases]))
+'''
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True,
+                            text=True, check=True, timeout=5)
+    assert json.loads(result.stdout) == [[], [], [],
+        [["code", 1, 1, "    code\n"]],
+        [["code", 3, 3, "    code\n"]], []]
 
 
 def test_reading_options_resize_without_touching_editor_and_sync(qtbot, qapp, tmp_path):
@@ -96,10 +116,15 @@ def test_copy_buttons_copy_exact_markdown_and_acknowledge(qtbot, qapp):
     view.show()
     QTest.qWait(40)
     assert len(view._copy_buttons) == 2
-    for (button, _position, _kind), expected in zip(view._copy_buttons, (code, table)):
+    for (button, _position, kind), expected in zip(view._copy_buttons, (code, table)):
         before = view.browser.verticalScrollBar().value()
         button.click()
-        assert QApplication.clipboard().text() == expected
+        if kind == "table":
+            mime = QApplication.clipboard().mimeData()
+            assert mime.hasHtml()
+            assert bytes(mime.data("application/x-stillpoint-markdown")).decode() == expected
+        else:
+            assert QApplication.clipboard().text() == expected
         assert button.text() == "Copied"
         assert view.browser.verticalScrollBar().value() == before
     QTest.qWait(1550)
@@ -164,7 +189,12 @@ def test_copy_control_contrasts_with_paper_and_stays_visible_mid_block(
     assert button.isVisible()
     assert view.browser.viewport().rect().contains(button.geometry())
     button.click()
-    assert QApplication.clipboard().text() == source
+    mime = QApplication.clipboard().mimeData()
+    if kind == "table":
+        assert mime.hasHtml()
+        assert bytes(mime.data("application/x-stillpoint-markdown")).decode() == source
+    else:
+        assert mime.text() == source
     assert button.text() == "Copied"
     assert button.isVisible()
 
