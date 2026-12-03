@@ -3,6 +3,92 @@ from pathlib import Path
 from PySide6.QtTest import QTest
 
 
+def _reading_navigation_buttons(reader):
+    from PySide6.QtWidgets import QToolButton, QWidgetAction
+    menu = reader.browser.createStandardContextMenu()
+    assert isinstance(menu.actions()[0], QWidgetAction)
+    buttons = menu.actions()[0].defaultWidget().findChildren(QToolButton)
+    assert len(buttons) == 4
+    assert all(not button.icon().isNull() for button in buttons)
+    return menu, buttons
+
+
+def test_reading_context_arrows_use_stillpoint_navigation(main_window, monkeypatch):
+    main_window._open_file("/PageA/PageA.md")
+    main_window._set_reading_view_enabled(True)
+    calls = []
+    for name in ("_navigate_history_back", "_navigate_history_forward",
+                 "_navigate_hierarchy_up", "_navigate_hierarchy_down"):
+        monkeypatch.setattr(main_window, name, lambda name=name: calls.append(name))
+    menu, buttons = _reading_navigation_buttons(main_window.reading_view)
+    try:
+        assert [button.toolTip() for button in buttons] == ["Back", "Forward", "Up", "Down"]
+        for button in buttons:
+            button.click()
+        assert calls == ["_navigate_history_back", "_navigate_history_forward",
+                         "_navigate_hierarchy_up", "_navigate_hierarchy_down"]
+        assert main_window._reading_view_enabled
+    finally:
+        menu.deleteLater()
+
+
+def test_stillpoint_reading_context_history_keeps_reading_mode(main_window):
+    main_window._open_file("/PageA/PageA.md")
+    main_window._set_reading_view_enabled(True)
+    main_window._open_file("/PageB/PageB.md")
+    for button_index, path in ((0, "/PageA/PageA.md"), (1, "/PageB/PageB.md")):
+        menu, buttons = _reading_navigation_buttons(main_window.reading_view)
+        buttons[button_index].click()
+        menu.deleteLater()
+        QTest.qWait(150)
+        assert main_window.current_path == path
+        assert main_window._reading_view_enabled
+        assert main_window._editor_view_stack.currentWidget() is main_window.reading_view
+        assert main_window.reading_view.last_markdown == main_window.editor.to_markdown()
+
+
+def test_folder_reading_context_arrows_navigate_files_and_history(tmp_path, monkeypatch, qapp):
+    from sp.app.folder_navigator.window import Window
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    first, second, third = [tmp_path / f"{name}.md" for name in ("a", "b", "c")]
+    for path in (first, second, third):
+        path.write_text(f"# {path.stem}\n")
+    window = Window(tmp_path)
+    monkeypatch.setattr(window, "_review_dirty", lambda tabs: True)
+    window.show()
+    QTest.qWait(200)
+    try:
+        window.open_file(first)
+        window.active_tab().set_reading_view(True)
+        window.reveal_tree(first)
+        menu, buttons = _reading_navigation_buttons(window.active_tab().reading_view)
+        assert not buttons[0].isEnabled()
+        assert not buttons[1].isEnabled()
+        buttons[3].click()
+        menu.deleteLater()
+        assert window.active_tab().path == second
+        assert window.active_tab().reading_view_enabled
+        menu, buttons = _reading_navigation_buttons(window.active_tab().reading_view)
+        buttons[0].click()
+        menu.deleteLater()
+        assert window.active_tab().path == first
+        menu, buttons = _reading_navigation_buttons(window.active_tab().reading_view)
+        assert buttons[1].isEnabled()
+        buttons[1].click()
+        menu.deleteLater()
+        assert window.active_tab().path == second
+        menu, buttons = _reading_navigation_buttons(window.active_tab().reading_view)
+        buttons[2].click()
+        menu.deleteLater()
+        assert window.active_tab().path == first
+        assert window.active_tab().reading_view_enabled
+        assert window.active_tab().editor_view_stack.currentWidget() is window.active_tab().reading_view
+        assert third not in window._navigation_history
+        assert window._navigation_history == [first, second, first]
+    finally:
+        window.close()
+
+
 def test_stillpoint_tree_click_updates_visible_reading_page(main_window, qapp):
     main_window._open_file("/PageA/PageA.md")
     main_window._set_reading_view_enabled(True)

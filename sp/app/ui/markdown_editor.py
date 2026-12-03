@@ -5950,6 +5950,9 @@ class MarkdownEditor(QTextEdit):
     def createStandardContextMenu(self, *args, **kwargs):  # type: ignore[override]
         menu = super().createStandardContextMenu(*args, **kwargs)
         self._add_copy_plain_action(menu)
+        if self._current_path and not self.property("folderNavigatorMarkdown"):
+            from .page_location_dialog import add_where_am_i_action
+            add_where_am_i_action(menu, self)
         try:
             apply_menu_theme(menu, self)
         except Exception:
@@ -6099,6 +6102,8 @@ class MarkdownEditor(QTextEdit):
                 pass
             edit_sub = menu.addMenu("Edit")
             for act in base_menu.actions():
+                if act.objectName() == "whereAmIAction":
+                    continue
                 edit_sub.addAction(act)
             insert_link_action = menu.addAction("Insert Link…")
             insert_link_action.triggered.connect(self._request_insert_link)
@@ -6196,6 +6201,8 @@ class MarkdownEditor(QTextEdit):
 
             edit_sub = menu.addMenu("Edit")
             for act in base_menu.actions():
+                if act.objectName() == "whereAmIAction":
+                    continue
                 edit_sub.addAction(act)
             insert_link_action = menu.addAction("Insert Link…")
             insert_link_action.triggered.connect(self._request_insert_link)
@@ -6344,36 +6351,13 @@ class MarkdownEditor(QTextEdit):
         down_icon = icon_loader(asset_finder("down.svg"), icon_color, size=18)
         if not any((left_icon, right_icon, up_icon, down_icon)):
             return None
-        container = QWidget()
-        layout = QHBoxLayout(container)
-        layout.setContentsMargins(10, 6, 10, 6)
-        layout.setSpacing(12)
-
-        def make_btn(icon, tooltip, handler):
-            btn = QToolButton(container)
-            if icon:
-                btn.setIcon(icon)
-            btn.setToolTip(tooltip)
-            btn.setAutoRaise(True)
-            btn.setIconSize(QSize(18, 18))
-            if callable(handler):
-                btn.clicked.connect(lambda checked=False, h=handler: (h(), menu.close()))
-            else:
-                btn.setEnabled(False)
-            btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-            return btn
-
-        btn_left = make_btn(left_icon, "Back", getattr(window, "_navigate_history_back", None))
-        btn_right = make_btn(right_icon, "Forward", getattr(window, "_navigate_history_forward", None))
-        btn_up = make_btn(up_icon, "Up", getattr(window, "_navigate_hierarchy_up", None))
-        btn_down = make_btn(down_icon, "Down", getattr(window, "_navigate_hierarchy_down", None))
-
-        for btn in (btn_left, btn_right, btn_up, btn_down):
-            layout.addWidget(btn, 1)
-
-        action = QWidgetAction(menu)
-        action.setDefaultWidget(container)
-        return action
+        from .navigation_context_menu import build_navigation_context_row
+        return build_navigation_context_row(menu, [
+            (left_icon, "Back", getattr(window, "_navigate_history_back", None)),
+            (right_icon, "Forward", getattr(window, "_navigate_history_forward", None)),
+            (up_icon, "Up", getattr(window, "_navigate_hierarchy_up", None)),
+            (down_icon, "Down", getattr(window, "_navigate_hierarchy_down", None)),
+        ])
 
     def _request_insert_link(self) -> None:
         window = self.window()
@@ -6423,6 +6407,8 @@ class MarkdownEditor(QTextEdit):
     def _add_view_mode_actions(self, menu: QMenu) -> None:
         if not menu:
             return
+        from .page_location_dialog import add_where_am_i_action
+        add_where_am_i_action(menu, self)
         menu.addAction(self.evaluate_math_action)
         view_sub = menu.addMenu("View...")
         if config.load_feature_map_enabled():

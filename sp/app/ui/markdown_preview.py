@@ -173,9 +173,26 @@ class _ReadingBrowser(QTextBrowser):
 
     def createStandardContextMenu(self, *args, **kwargs):  # type: ignore[override]
         menu = super().createStandardContextMenu(*args, **kwargs)
+        view = self._clipboard_view
+        provider = getattr(view, "navigation_context_menu_provider", None)
+        if provider is None:
+            editor_ref = getattr(view, "_source_editor", None)
+            editor = editor_ref() if editor_ref is not None else None
+            provider = getattr(editor, "_build_nav_context_row", None)
+        if callable(provider):
+            row = provider(menu)
+            if row is not None:
+                first = menu.actions()[0] if menu.actions() else None
+                menu.insertAction(first, row)
+                menu.insertSeparator(first)
         for label, mode in (("Copy as Plain Text", "plain"), ("Copy as Markdown", "markdown")):
             action = menu.addAction(label, lambda checked=False, mode=mode: self._copy_with_mode(mode))
             action.setEnabled(self.textCursor().hasSelection())
+        editor_ref = getattr(view, "_source_editor", None)
+        editor = editor_ref() if editor_ref is not None else None
+        if editor is not None:
+            from .page_location_dialog import add_where_am_i_action
+            add_where_am_i_action(menu, editor)
         return menu
 
     def contextMenuEvent(self, event):  # type: ignore[override]

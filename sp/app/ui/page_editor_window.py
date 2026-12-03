@@ -1421,6 +1421,8 @@ class PageEditorWindow(QMainWindow):
             image_name = fmt.name()
             menu = QMenu(self)
             apply_menu_theme(menu, self.editor)
+            from .page_location_dialog import add_where_am_i_action
+            add_where_am_i_action(menu, self.editor)
             for width in MARKDOWN_IMAGE_WIDTH_OPTIONS:
                 action = menu.addAction(f"{width}px")
                 action.triggered.connect(

@@ -4669,6 +4669,9 @@ class Window(QMainWindow):
             self.catalog_state = "unavailable"
             self.catalog_db_error = str(exc)
         self.recent: list[Path] = []
+        self._navigation_history: list[Path] = []
+        self._navigation_history_index = -1
+        self._navigating_history = False
         self.executor = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_WORK, thread_name_prefix="folder-navigator")
         self.preview_executor = ThreadPoolExecutor(
             max_workers=max(1, min(2, MAX_CONCURRENT_WORK)),
@@ -6785,6 +6788,18 @@ class Window(QMainWindow):
 
     def open_file(self, path: Path, pinned=False, line=None, defer_enhancements=False,
                   force_text=False, replace_preview=True):
+        self._open_file_content(path, pinned, line, defer_enhancements,
+                                force_text, replace_preview)
+        tab = self.active_tab()
+        if tab is not None and tab.path == path and not self._navigating_history:
+            history = self._navigation_history
+            index = self._navigation_history_index
+            if index < 0 or history[index] != path:
+                self._navigation_history = history[:index + 1] + [path]
+                self._navigation_history_index = len(self._navigation_history) - 1
+
+    def _open_file_content(self, path: Path, pinned=False, line=None, defer_enhancements=False,
+                           force_text=False, replace_preview=True):
         if self.window_trace is not None:
             self.window_trace.arm(path)
         # Once a visible window is explicitly opening content, do not let a
@@ -7010,6 +7025,7 @@ class Window(QMainWindow):
         path = tab.path
         install_primary_wheel_zoom(tab.editor, self._zoom_active_view)
         if tab.reading_view is not None:
+            tab.reading_view.navigation_context_menu_provider = self._build_reading_navigation_row
             tab.reading_view.toc_widget.set_base_path(path.as_uri())
             tab.reading_view.configure_focus_mode(lambda: [
                 self.folder_rail_container, self.bookmarks_container,
@@ -11260,6 +11276,55 @@ class Window(QMainWindow):
         menu.addAction("Reveal in Folder", lambda: self.reveal_tree(self.tabs.widget(index).path))
         menu.exec(self.tabs.tabBar().mapToGlobal(point))
 
+    def _navigate_reading_history(self, delta):
+        index = self._navigation_history_index + delta
+        while 0 <= index < len(self._navigation_history):
+            path = self._navigation_history[index]
+            if path.is_file() and inside(self.root, path):
+                self._navigating_history = True
+                try:
+                    self.open_file(path)
+                finally:
+                    self._navigating_history = False
+                if self.active_tab() is not None and self.active_tab().path == path:
+                    self._navigation_history_index = index
+                    self._focus_tab_content(self.active_tab())
+                return
+            index += delta
+
+    def _navigate_reading_file(self, delta):
+        """Open the previous/next file in the visible folder tree."""
+        tab = self.active_tab()
+        if tab is None:
+            return
+        index = self.model.index(str(tab.path))
+        step = self.tree.indexAbove if delta < 0 else self.tree.indexBelow
+        index = step(index)
+        while index.isValid():
+            if not self.model.isDir(index):
+                self.open_file(Path(self.model.filePath(index)))
+                self._focus_tab_content(self.active_tab())
+                return
+            index = step(index)
+
+    def _build_reading_navigation_row(self, menu):
+        from sp.app.ui.navigation_context_menu import build_navigation_context_row
+
+        index = self._navigation_history_index
+        history = self._navigation_history
+        back = any(path.is_file() and inside(self.root, path) for path in history[:index])
+        forward = any(path.is_file() and inside(self.root, path) for path in history[index + 1:])
+        return build_navigation_context_row(menu, [
+            (self._header_asset_icon("left.svg"), "Back",
+             (lambda: self._navigate_reading_history(-1)) if back else None),
+            (self._header_asset_icon("right.svg"), "Forward",
+             (lambda: self._navigate_reading_history(1)) if forward else None),
+            (self._header_asset_icon("up.svg"), "Previous file",
+             lambda: self._navigate_reading_file(-1)),
+            (self._header_asset_icon("down.svg"), "Next file",
+             lambda: self._navigate_reading_file(1)),
+        ])
+
     def _create_editor_context_menu(self, tab, point):
         """Build the same compact edit menu for Markdown and source editors."""
         if not tab or not tab.editor:
@@ -11272,6 +11337,8 @@ class Window(QMainWindow):
             copy_markdown.setText("Copy as Markdown")
             menu.addAction(copy_markdown)
             menu.addAction("Format Markdown Table", self._format_active_markdown_table)
+        from sp.app.ui.page_location_dialog import add_where_am_i_action
+        add_where_am_i_action(menu, tab.editor)
         reveal_action = menu.addAction("Reveal in Folder")
         reveal_action.triggered.connect(lambda: self.reveal_tree(tab.path))
         return menu
