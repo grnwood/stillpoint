@@ -3496,6 +3496,8 @@ class MainWindow(QMainWindow):
         file_menu.addAction(delete_page_action)
         self._build_format_menu()
         view_menu = self.menuBar().addMenu("&View")
+        from .page_location_dialog import add_where_am_i_action
+        add_where_am_i_action(view_menu, self.editor)
         view_mode_menu = view_menu.addMenu("View...")
         self._action_focus_mode = QAction("Focus Mode", self)
         self._action_focus_mode.setToolTip("Open in Focus Mode")
@@ -21322,6 +21324,8 @@ class MainWindow(QMainWindow):
     def _ensure_left_panel_visible(self) -> None:
         """Ensure the left navigation panel is visible (used before showing search/tags)."""
         if not self._is_left_panel_expanded():
+            available = popup_available_geometry(parent=self)
+            self._saved_left_width = max(1, round(available.width() * 0.25))
             self._set_left_panel_collapsed(False)
             self._save_panel_visibility()
 
@@ -22593,12 +22597,7 @@ class MainWindow(QMainWindow):
         """Switch to Tags tab and focus the search bar."""
         if not self._feature_tags_enabled or not self.tags_tab:
             return
-        # Ensure left panel is visible
-        sizes = self.editor_split.sizes()
-        if len(sizes) >= 2 and sizes[0] == 0:
-            width = getattr(self, "_saved_left_width", 360)
-            total = sum(sizes)
-            self.editor_split.setSizes([width, max(1, total - width)])
+        self._ensure_left_panel_visible()
         
         try:
             # Switch to Tags tab (index 1 in left_tab_widget: Vault=0, Tags=1, Search=2)

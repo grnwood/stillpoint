@@ -5365,6 +5365,11 @@ class MarkdownEditor(QTextEdit):
                 self.remove_task_indicators()
             event.accept()
             return
+        if (event.key() in (Qt.Key_Return, Qt.Key_Enter)
+                and navigation_modifiers == Qt.NoModifier
+                and self._open_cursor_image()):
+            event.accept()
+            return
         if self._read_only_mode:
             if self._handle_read_only_keypress(event):
                 return
@@ -7089,6 +7094,30 @@ class MarkdownEditor(QTextEdit):
             return
         super().mouseDoubleClickEvent(event)
 
+    def _open_cursor_image(self) -> bool:
+        """Activate an image on the cursor's block, just like double-clicking."""
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            return False
+        images = []
+        iterator = cursor.block().begin()
+        while not iterator.atEnd():
+            fragment = iterator.fragment()
+            if fragment.isValid() and fragment.charFormat().isImageFormat():
+                images.append((fragment.position(), fragment.charFormat().toImageFormat()))
+            iterator += 1
+        if not images:
+            return False
+        # Prefer the image at the caret, then the closest image on the row.
+        _, fmt = min(images, key=lambda image: abs(image[0] - cursor.position()))
+        original = str(fmt.property(IMAGE_PROP_ORIGINAL) or fmt.name())
+        resolved = self._resolve_image_path(original)
+        if resolved and resolved.exists():
+            self._open_image_editor(resolved, original)
+        else:
+            self._status_message("Image file is unavailable.")
+        return True
+
     def _open_image_editor(self, resolved, original):
         from .image_editor_window import open_image_editor, remote_image_saver
         callback = None
@@ -8252,6 +8281,10 @@ class MarkdownEditor(QTextEdit):
                 prefer_above = False
             global_point = viewport.mapToGlobal(cursor_rect.bottomLeft())
             self.headingPickerRequested.emit(global_point, prefer_above)
+            return True
+        if key == Qt.Key_V and shift:
+            from .page_location_dialog import show_editor_location
+            show_editor_location(self)
             return True
         if key == Qt.Key_V and not shift:
             if not self._page_navigation_enabled:
@@ -9625,6 +9658,10 @@ class MarkdownEditor(QTextEdit):
         slug = heading_slug(anchor)
         if not slug:
             return False
+        # Page loads and edits refresh the outline on a timer. A link can be
+        # followed before that scan, when cached positions still describe the
+        # previous document (even if it has a heading with the same title).
+        self.refresh_heading_outline()
         for entry in self._heading_outline:
             if heading_slug(entry.get("title", "")) == slug:
                 cursor = self.textCursor()

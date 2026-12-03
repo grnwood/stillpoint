@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 import httpx
 
 from PySide6.QtCore import QByteArray, QRectF, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPalette, QPixmap, QShortcut
+from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QPainter, QPalette, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -41,6 +41,7 @@ from sp.app.external_launch import open_path_in_system
 from sp.logging_flags import log_enabled
 from sp.server.adapters.files import PAGE_SUFFIX
 from sp.vault_boundary import NestedVaultError, validate_vault_root
+from .picker_dialog import PickerDialog
 
 
 def _select_directory(parent, title: str, start_dir: str) -> str:
@@ -442,10 +443,16 @@ class _VaultListWidget(QListWidget):
             self.enterPressed.emit()
             event.accept()
             return
+        if (modifiers == Qt.NoModifier and event.key() in (Qt.Key_J, Qt.Key_K)
+                and config.load_vi_mode_enabled()):
+            key = Qt.Key_Down if event.key() == Qt.Key_J else Qt.Key_Up
+            super().keyPressEvent(QKeyEvent(event.type(), key, Qt.NoModifier))
+            event.accept()
+            return
         super().keyPressEvent(event)
 
 
-class OpenVaultDialog(QDialog):
+class OpenVaultDialog(PickerDialog):
     """Dialog for selecting, adding, and managing vaults."""
     @staticmethod
     def _is_help_vault_path(path: Optional[str]) -> bool:

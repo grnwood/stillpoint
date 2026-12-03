@@ -603,3 +603,31 @@ def test_remove_selected_clears_default_when_homebase_profile_was_default(qtbot,
 
     assert saved_defaults == [None]
     assert dlg.default_vault is None
+
+
+def test_vault_list_vi_navigation_respects_setting(qtbot, monkeypatch):
+    from sp.app import config
+    from sp.app.ui.open_vault_dialog import _VaultListWidget
+
+    widget = _VaultListWidget()
+    qtbot.addWidget(widget)
+    widget.addItems(["Alpha", "Beta", "Gamma"])
+    widget.setCurrentRow(0)
+    monkeypatch.setattr(config, "load_vi_mode_enabled", lambda: True)
+    QTest.keyClick(widget, Qt.Key_J)
+    assert widget.currentRow() == 1
+    QTest.keyClick(widget, Qt.Key_J)
+    QTest.keyClick(widget, Qt.Key_J)
+    assert widget.currentRow() == 2
+    QTest.keyClick(widget, Qt.Key_K)
+    assert widget.currentRow() == 1
+    QTest.keyClick(widget, Qt.Key_K)
+    QTest.keyClick(widget, Qt.Key_K)
+    assert widget.currentRow() == 0
+    monkeypatch.setattr(config, "load_vi_mode_enabled", lambda: False)
+    QTest.keyClick(widget, Qt.Key_J)
+    assert widget.currentRow() == 0
+    QTest.keyClick(widget, Qt.Key_Down)
+    assert widget.currentRow() == 1
+    QTest.keyClick(widget, Qt.Key_K)
+    assert widget.currentRow() == 1

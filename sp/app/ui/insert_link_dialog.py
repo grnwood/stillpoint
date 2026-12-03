@@ -27,6 +27,7 @@ from .path_utils import (
 )
 from .screen_positioning import popup_available_geometry, clamp_popup_top_left
 from .keyboard_shortcuts import is_vi_navigation_chord
+from .picker_dialog import PickerDialog
 import html
 import re
 
@@ -75,10 +76,13 @@ class HTMLDelegate(QStyledItemDelegate):
         return QSize(int(size.width()), int(size.height()))
 
 
-class InsertLinkDialog(QDialog):
+class InsertLinkDialog(PickerDialog):
     """Dialog for searching and inserting page links in colon notation (PageA:PageB:PageC)."""
     Accepted = QDialog.DialogCode.Accepted
     Rejected = QDialog.DialogCode.Rejected
+
+    picker_width_fraction = 0.6
+    picker_font_scale = 0.9
 
     def __init__(
         self,
@@ -97,7 +101,6 @@ class InsertLinkDialog(QDialog):
         self.setWindowTitle("Edit Link" if editing else "Insert Link")
         self._as_popup = as_popup
         if as_popup:
-            self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
             self.setModal(False)
         else:
             self.setModal(True)
@@ -206,6 +209,7 @@ class InsertLinkDialog(QDialog):
 
         self.list_widget = QListWidget()
         self.list_widget.setItemDelegate(HTMLDelegate(self.list_widget))
+        self.list_widget.itemClicked.connect(lambda item: self._on_selection_changed(item, None))
         self.list_widget.itemDoubleClicked.connect(self._accept_from_list)
         self.list_widget.currentItemChanged.connect(self._on_selection_changed)
         layout.addWidget(self.list_widget, 1)
@@ -427,6 +431,10 @@ class InsertLinkDialog(QDialog):
             colon_path = str(payload or "")
             if colon_path:
                 self._accepted_target = self._apply_current_anchor(colon_path)
+                if not getattr(self, "_refreshing_results", False):
+                    self.search.blockSignals(True)
+                    self.search.setText(self._accepted_target)
+                    self.search.blockSignals(False)
                 # Update link name if not manually edited
                 if not self._link_name_manually_edited:
                     self.link_name.blockSignals(True)
@@ -630,7 +638,11 @@ class InsertLinkDialog(QDialog):
 
         # Keep a deterministic default selection for Enter.
         if self.list_widget.count() > 0:
-            self.list_widget.setCurrentRow(0)
+            self._refreshing_results = True
+            try:
+                self.list_widget.setCurrentRow(0)
+            finally:
+                self._refreshing_results = False
         else:
             self._accepted_target = None
             self._create_new_selected = False

@@ -23,6 +23,7 @@ _GROUPS = {
         ("Open vault", "Ctrl+O", ""),
         ("Open vault in new window", "Ctrl+Shift+O", ""),
         ("Quick vault picker", "Ctrl+Alt+V", "v"),
+        ("Where am I?", "Command palette / View menu", "Shift+V"),
         ("Bookmark picker", "Ctrl+Alt+J", "f"),
         ("Add bookmark", "Ctrl+Alt+B", ""),
         ("Rename page", "F2", ""),

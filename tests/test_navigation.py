@@ -1047,3 +1047,67 @@ def test_badged_icons_preserve_retina_size_and_overlay_position(qapp, monkeypatc
     assert image.pixelColor(2 * ratio, 2 * ratio) == QColor(Qt.blue)
     assert image.pixelColor(20 * ratio, 20 * ratio) == QColor(Qt.red)
     assert image.pixelColor(23 * ratio, 23 * ratio) == QColor(Qt.blue)
+
+
+def test_heading_link_resolves_destination_before_deferred_outline_refresh(qapp):
+    from sp.app.ui.markdown_editor import MarkdownEditor
+
+    editor = MarkdownEditor()
+    try:
+        editor.set_markdown("# Source\n\nSome source text before the heading.\n\n## Tasks\nSource tasks\n")
+        editor.refresh_heading_outline()
+        old_position = next(entry["position"] for entry in editor._heading_outline
+                            if entry["title"] == "Tasks")
+        editor.set_markdown("# Destination\n\n## Tasks\n\n### Write Moment Friend Value\n\n"
+                            "A paragraph with different length and wrapping.\n\n"
+                            "Cross-reference :Overview:OverviewSub1#tasks for aligned tasks notes.\n")
+        # Follow immediately, before the queued heading scan runs.
+        assert editor.jump_to_anchor("tasks")
+        assert editor.textCursor().blockNumber() == 2
+        assert "Tasks" in editor.textCursor().block().text()
+        assert editor.textCursor().position() != old_position
+    finally:
+        editor.close()
+
+
+def test_heading_link_does_not_reuse_heading_missing_from_destination(qapp):
+    from sp.app.ui.markdown_editor import MarkdownEditor
+
+    editor = MarkdownEditor()
+    try:
+        editor.set_markdown("# Source\n\n## Tasks\n")
+        editor.refresh_heading_outline()
+        editor.set_markdown("# Destination\n\nNo tasks heading here.\n")
+        assert not editor.jump_to_anchor("tasks")
+    finally:
+        editor.close()
+
+
+def test_left_navigation_actions_open_collapsed_rail_at_quarter_screen(main_window, monkeypatch):
+    from PySide6.QtCore import QRect
+
+    monkeypatch.setattr("sp.app.ui.main_window.popup_available_geometry",
+                        lambda **_: QRect(0, 0, 1600, 1000))
+    monkeypatch.setattr(main_window, "_is_search_index_populated", lambda: True)
+    main_window.resize(1400, 900)
+    main_window.show()
+    QApplication.processEvents()
+    assert main_window.tags_tab is not None
+    monkeypatch.setattr(main_window, "_feature_tags_enabled", True)
+    for action, tab in ((main_window._focus_vault_tab, main_window.left_tab_widget.widget(0)),
+                        (main_window._focus_tags_tab, main_window.tags_tab),
+                        (main_window._search_across_vault, main_window.search_tab)):
+        main_window._set_left_panel_collapsed(True)
+        main_window._saved_left_width = 180
+        action()
+        QApplication.processEvents()
+        assert main_window._is_left_panel_expanded()
+        assert main_window.left_tab_widget.currentWidget() is tab
+        assert main_window._saved_left_width == 400
+        assert abs(main_window.main_splitter.sizes()[0] - 400) <= 2
+        # Repeating navigation while open preserves a manually chosen width.
+        sizes = main_window.main_splitter.sizes()
+        main_window.main_splitter.setSizes([450, sum(sizes) - 450])
+        actual = main_window.main_splitter.sizes()[0]
+        action()
+        assert main_window.main_splitter.sizes()[0] == actual

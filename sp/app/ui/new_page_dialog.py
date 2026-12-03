@@ -16,7 +16,10 @@ from PySide6.QtWidgets import (
 )
 
 
-class NewPageDialog(QDialog):
+from .picker_dialog import PickerDialog
+
+
+class NewPageDialog(PickerDialog):
     def __init__(self, parent=None, filter_hint: Optional[str] = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Create New Page")

@@ -24,6 +24,7 @@ These shortcuts will speed up your workflow:
 - Start with **Record Screen** or **Record Voice Note** in the command palette. See [:Recording] for the full guide.
 
 ### Editing
+- `Enter` (cursor on an image block): Open that image in the image editor in StillPoint or Folder Navigator, including vi navigation mode
 - `Ctrl+Z`: Undo
 - `Ctrl+Y`: Redo
 - `Ctrl+X`: Cut
@@ -136,6 +137,8 @@ If VI mode is enabled:
 - `#`: Find word under cursor (backward)
 - `t`: Open heading picker
 - `v`: Open quick vault picker (`\` inside it collapses the whole popup tree back to the top)
+- `Shift+V`: Open **Where am I?** to see the current page’s parents and children (also available in the command palette and **View → Where am I?**)
+- In **Where am I?**, use `Up`/`Down` or `k`/`j` to select a page and `Enter` to open it. The outlined row starts on the current page.
 - `f`: Open bookmark picker
 - `e`: Edit the task on the cursor line
 - `r`: Remove task indicators and turn the cursor-line task into a plain dash item
@@ -160,3 +163,5 @@ If VI mode is enabled:
 - Use the command bar (Ctrl+Shift+P) to discover more actions.
 - Shortcuts can be customized in Preferences.
 - Practice a few shortcuts daily to build muscle memory.
+
+In the **Open Vault** picker, `j` moves down and `k` moves up when VI mode is enabled. Press `Enter` to open the selected vault.

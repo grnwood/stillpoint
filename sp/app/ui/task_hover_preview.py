@@ -11,7 +11,8 @@ from PySide6.QtWidgets import QFrame, QLabel, QTextBrowser, QTreeWidget, QVBoxLa
 from sp.app.task_mutations import TaskMutationTarget, task_editor_notes
 from sp.server.adapters import files
 from .screen_positioning import popup_available_geometry, clamp_popup_top_left
-from .task_inspector_style import task_inspector_colors, task_source_location
+from .task_style import priority_brush, priority_time_label, due_colors_from_task
+from .task_inspector_style import task_inspector_colors, task_source_location, task_label_color
 
 
 def read_task_notes(task, *, root=None, client=None):
@@ -37,12 +38,30 @@ def _value_html(value):
 
 def task_inspector_html(task, notes, *, column="", error="", colors=None):
     inspector = colors or task_inspector_colors()
-    priority = int(task.get("priority") or 0)
+    label_color = task_label_color()
+    priority = max(0, min(int(task.get("priority") or 0), 3))
+    priority_text, overdue = priority_time_label(dict(task, priority=priority))
+    priority_colors = priority_brush(priority)
+    priority_bg = priority_colors["bg"] if priority_colors else None
+    priority_fg = priority_colors["fg"] if priority_colors else None
+    due_colors = due_colors_from_task(task, include_tomorrow=True)
+    if due_colors:
+        due_fg, due_bg = due_colors
+        priority_bg = due_bg or priority_bg
+        priority_fg = due_fg or priority_fg
+    priority_style = "font-weight:bold;"
+    if priority_bg is not None:
+        priority_style += f"background-color:{priority_bg.name()};"
+    if priority_fg is not None:
+        priority_style += f"color:{priority_fg.name()};"
+    if overdue:
+        priority_style += "text-decoration:underline;"
+
     rows = [
         ("TASK", task.get("text") or "—"),
         ("NOTES", error or notes or "—"),
-        ("STATUS", "DONE" if task.get("status") == "done" else "OPEN"),
-        ("PRIORITY", f"{'!' * priority}  /  {priority}" if priority else "None"),
+        ("STATUS", "☑ CLOSED" if task.get("status") == "done" else "☐ OPEN"),
+        ("PRIORITY", priority_text or "None"),
     ]
     if column:
         rows.append(("COLUMN", column))
@@ -55,9 +74,13 @@ def task_inspector_html(task, notes, *, column="", error="", colors=None):
         rows.append(("ACTIONABLE", "Yes" if task["actionable"] else "No"))
     rows.append(("PAGE / LINE", task_source_location(task)))
     return '<table width="100%" cellspacing="0" cellpadding="7">' + "".join(
-        f'<tr><td width="100" valign="top" style="color:{inspector.LABEL}; border-bottom:1px solid {inspector.DIVIDER};">'
+        f'<tr><td width="100" valign="top" style="color:{label_color}; border-bottom:1px solid {inspector.DIVIDER};">'
         + key + f'</td><td valign="top" style="color:{inspector.TEXT}; border-bottom:1px solid {inspector.DIVIDER};">'
-        + _value_html(value) + "</td></tr>" for key, value in rows
+        + (f'<span style="{priority_style}">&nbsp;{_value_html(value)}&nbsp;</span>'
+           if key == "PRIORITY" and (priority or priority_text) else
+           f'<span style="font-family:sans-serif; font-size:16px;">{value[0]}</span>{_value_html(value[1:])}'
+           if key == "STATUS" else _value_html(value))
+        + "</td></tr>" for key, value in rows
     ) + "</table>"
 
 
@@ -120,7 +143,7 @@ class TaskHoverPreview(QFrame):
         inspector = self._inspector_colors = task_inspector_colors(self.view)
         self.setStyleSheet(
             f"QFrame#taskHoverPreview {{ background:{inspector.BACKGROUND}; border:1px solid {inspector.ACCENT}; border-radius:8px; }}"
-            f"QLabel {{ color:{inspector.TITLE}; background:transparent; border:none; padding:3px; font-weight:bold; }}"
+            f"QLabel {{ color:{task_label_color()}; background:transparent; border:none; padding:3px; font-weight:bold; }}"
             f"QTextBrowser {{ background:{inspector.SURFACE}; color:{inspector.TEXT}; border:none; }}"
         )
 

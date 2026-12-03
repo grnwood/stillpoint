@@ -46,6 +46,11 @@ def test_location_dialog_escapes_titles_and_copies_full_diagram(qapp):
         text = dialog.diagram.toPlainText()
         assert "<script> & stuff  ◀ YOU ARE HERE" in text
         assert "└── Child" in text
+        marker = dialog.diagram.document().find("YOU ARE HERE")
+        marker_format = marker.charFormat()
+        assert marker_format.background().color() == dialog.palette().highlight().color()
+        assert marker_format.foreground().color().name() in {"#000000", "#ffffff"}
+        assert marker_format.fontWeight() >= 700
         dialog._copy_diagram()
         assert qapp.clipboard().text() == text
     finally:
@@ -86,6 +91,7 @@ def test_folder_navigator_reading_edit_and_source_menus(tmp_path, monkeypatch, q
     monkeypatch.setattr(window, "_review_dirty", lambda tabs: True)
     try:
         window.open_file(page)
+        assert any(action.text() == "Where am I?" for action in window._collect_command_actions())
         tab = window.active_tab()
         _trigger_location(window._create_editor_context_menu(tab, QPoint()))
         tab.set_reading_view(True)
@@ -220,3 +226,99 @@ def test_location_links_load_folder_navigator_pages(tmp_path, monkeypatch, qapp)
         assert window.active_tab().reading_view_enabled
     finally:
         window.close()
+
+
+def test_location_command_palette_and_vi_shortcut(main_window, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    shown = []
+    monkeypatch.setattr(PageLocationDialog, "exec", lambda dialog: shown.append(dialog.diagram.toPlainText()))
+    main_window._open_file("/PageA/PageA.md")
+    actions = [action for label, action in main_window._collect_menu_actions()
+               if label == "View / Where am I?"]
+    assert len(actions) == 1
+    actions[0].trigger()
+    main_window.editor.set_vi_mode_enabled(True)
+    QTest.keyClick(main_window.editor, Qt.Key_V, Qt.ShiftModifier)
+    main_window._set_reading_view_enabled(True)
+    main_window.reading_view.browser.set_vi_state(True)
+    QTest.keyClick(main_window.reading_view.browser, Qt.Key_V, Qt.ShiftModifier)
+    assert len(shown) == 3
+    assert all("PageA  ◀ YOU ARE HERE" in diagram for diagram in shown)
+
+
+def test_location_keyboard_selection_starts_at_current_page_and_opens_child(qapp):
+    from PySide6.QtCore import Qt
+
+    location = PageLocation("Vault", "Parent/Here/Here.md", ["Parent"], "Here", ["Child"],
+                            parent_paths=["/Parent/Parent.md"],
+                            child_paths=["/Parent/Here/Child/Child.md"], root_path="/")
+    dialog = PageLocationDialog(location)
+    try:
+        dialog.show()
+        qapp.processEvents()
+        browser = dialog.diagram
+        assert browser.textCursor().blockNumber() == 2
+        QTest.keyClick(browser, Qt.Key_Up)
+        assert browser.textCursor().blockNumber() == 1
+        QTest.keyClick(browser, Qt.Key_K)
+        QTest.keyClick(browser, Qt.Key_K)
+        assert browser.textCursor().blockNumber() == 0
+        QTest.keyClick(browser, Qt.Key_J)
+        QTest.keyClick(browser, Qt.Key_Down)
+        QTest.keyClick(browser, Qt.Key_J)
+        QTest.keyClick(browser, Qt.Key_Down)
+        assert browser.textCursor().blockNumber() == 3
+        QTest.keyClick(browser, Qt.Key_Return)
+        assert dialog.selected_path == "/Parent/Here/Child/Child.md"
+    finally:
+        dialog.close()
+
+
+def test_location_keyboard_skips_unavailable_pages_and_empty_child_note(qapp):
+    from PySide6.QtCore import Qt
+
+    dialog = PageLocationDialog(PageLocation("Vault", "Here.md", [], "Here", []))
+    try:
+        QTest.keyClick(dialog.diagram, Qt.Key_K)
+        QTest.keyClick(dialog.diagram, Qt.Key_J)
+        QTest.keyClick(dialog.diagram, Qt.Key_Down)
+        assert dialog.diagram.textCursor().blockNumber() == 1
+        QTest.keyClick(dialog.diagram, Qt.Key_Enter)
+        assert dialog.selected_path == "/Here.md"
+    finally:
+        dialog.close()
+
+
+def test_location_links_use_editor_theme_link_color(qapp, monkeypatch):
+    from PySide6.QtGui import QColor
+    from sp.app.ui import page_location_dialog
+
+    original = page_location_dialog.theme_color
+    monkeypatch.setattr(page_location_dialog, "theme_color",
+                        lambda key, default: QColor("#83caff") if key == "markdown_editor.syntax.link"
+                        else original(key, default))
+    dialog = PageLocationDialog(PageLocation("Vault", "Here.md", [], "Here", []))
+    try:
+        assert "#83caff" in dialog.path_label.text()
+        cursor = dialog.diagram.document().find("Here")
+        assert cursor.charFormat().foreground().color().name() == "#83caff"
+    finally:
+        dialog.close()
+
+
+def test_location_is_frameless_popup_with_escape_dismissal(qapp):
+    from PySide6.QtCore import Qt
+
+    dialog = PageLocationDialog(PageLocation("Vault", "Here.md", [], "Here", []))
+    try:
+        assert dialog.windowType() == Qt.Popup
+        assert dialog.windowFlags() & Qt.FramelessWindowHint
+        assert dialog.windowFlags() & Qt.NoDropShadowWindowHint
+        dialog.show()
+        qapp.processEvents()
+        QTest.keyClick(dialog.diagram, Qt.Key_Escape)
+        assert not dialog.isVisible()
+        assert dialog.selected_path is None
+    finally:
+        dialog.close()

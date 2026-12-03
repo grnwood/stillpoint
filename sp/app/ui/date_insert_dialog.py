@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from sp.app import config
 from sp.server.adapters.files import PAGE_SUFFIX
 from .task_style import contrast_text_color
+from .picker_dialog import PickerDialog
 from .theme import theme_value
 
 WEEKDAY_MAP = {
@@ -410,7 +411,7 @@ def parse_human_date(text: str, today: date, weekdays_only: bool) -> Optional[da
     return None
 
 
-class DateInsertDialog(QDialog):
+class DateInsertDialog(PickerDialog):
     """Dialog for inserting dates via calendar or text expressions."""
 
     def __init__(
@@ -672,7 +673,7 @@ class DateInsertDialog(QDialog):
         return super().eventFilter(obj, event)
 
 
-class JournalDateJumpDialog(QDialog):
+class JournalDateJumpDialog(PickerDialog):
     """Compact popup for jumping the editor to a journal date."""
 
     def __init__(

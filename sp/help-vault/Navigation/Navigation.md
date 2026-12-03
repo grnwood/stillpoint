@@ -130,3 +130,5 @@ Quick access to everything.
 - Use search for finding specific content.
 - Use tags for ongoing projects.
 - Use tree filtering to zoom into a subproject and reduce noise.
+
+- In VI normal mode, press `Shift+V` to open **Where am I?** and see the current page’s parents and children. It is also available from **View → Where am I?** and the command palette.

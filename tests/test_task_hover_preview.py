@@ -143,3 +143,69 @@ def test_preview_placement_tracks_pointer_quadrant_and_monitor(qtbot, monkeypatc
     else:
         assert preview.y() + preview.height() < pointer.y()
     preview.hide()
+
+
+def test_preview_header_and_labels_use_editor_link_color(qapp, qtbot, monkeypatch):
+    from PySide6.QtGui import QPalette, QTextDocument
+    from PySide6.QtWidgets import QLabel
+    from sp.app.ui import theme
+
+    original = theme.theme_value
+    monkeypatch.setattr(theme, "theme_value", lambda key, default=None:
+                        "#85c7ff" if key == "markdown_editor.syntax.link" else original(key, default))
+    view = QListWidget()
+    qtbot.addWidget(view)
+    preview = TaskHoverPreview(view)
+    qtbot.addWidget(preview)
+    preview.ensurePolished()
+    header = preview.findChild(QLabel)
+    header.ensurePolished()
+    assert header.palette().color(QPalette.WindowText).name() == "#85c7ff"
+    document = QTextDocument()
+    document.setHtml(task_inspector_html(task_record(), "Notes"))
+    for label in ("TASK", "NOTES", "STATUS", "PAGE / LINE"):
+        cursor = document.find(label)
+        assert cursor.charFormat().foreground().color().name() == "#85c7ff"
+
+
+@pytest.mark.parametrize("priority", [1, 2, 3])
+def test_preview_priority_uses_task_list_colors(qapp, priority):
+    from PySide6.QtGui import QTextDocument
+    from sp.app.ui.task_style import priority_brush
+
+    task = dict(task_record(), priority=priority, due="", starts="")
+    document = QTextDocument()
+    document.setHtml(task_inspector_html(task, ""))
+    cursor = document.find("!" * priority)
+    assert not cursor.isNull()
+    fmt = cursor.charFormat()
+    colors = priority_brush(priority)
+    assert fmt.background().color() == colors["bg"]
+    assert fmt.foreground().color() == colors["fg"]
+    assert "/  " + str(priority) not in document.toPlainText()
+
+
+@pytest.mark.parametrize("status,expected", [("todo", "☐ OPEN"), ("done", "☑ CLOSED")])
+def test_preview_status_includes_checkbox_icon(status, expected):
+    from PySide6.QtGui import QTextDocument
+
+    document = QTextDocument()
+    document.setHtml(task_inspector_html(dict(task_record(), status=status), ""))
+    assert expected in document.toPlainText()
+
+
+def test_preview_priority_matches_overdue_task_list(qapp):
+    from datetime import date, timedelta
+    from PySide6.QtGui import QTextDocument
+    from sp.app.ui.task_style import due_colors_from_task, priority_time_label
+
+    task = dict(task_record(), priority=1, due=(date.today() - timedelta(days=1)).isoformat())
+    document = QTextDocument()
+    document.setHtml(task_inspector_html(task, ""))
+    text, overdue = priority_time_label(task)
+    cursor = document.find(text)
+    assert not cursor.isNull()
+    foreground, background = due_colors_from_task(task)
+    assert cursor.charFormat().background().color() == background
+    assert cursor.charFormat().foreground().color() == foreground
+    assert cursor.charFormat().fontUnderline()

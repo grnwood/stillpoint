@@ -289,3 +289,63 @@ def test_editing_auto_short_label_keeps_label_auto_when_target_changes_to_anchor
     assert dialog.selected_colon_path() == ":Journal:2026:06:23#dk-questions"
     assert dialog.selected_link_name() == ":Journal:2026:06:23#dk-questions"
     dialog.close()
+
+
+@pytest.mark.parametrize("editing", [False, True])
+def test_choosing_result_fills_target_and_preserves_custom_label(qapp, monkeypatch, editing):
+    from PySide6.QtTest import QTest
+
+    monkeypatch.setattr("sp.app.ui.insert_link_dialog.config.search_pages",
+                        lambda *_: [{"path": "/Projects/LongPage/LongPage.md", "title": "Long page"}])
+    dialog = InsertLinkDialog(editing=editing, selected_text="My custom label")
+    try:
+        dialog.show()
+        dialog.search.setText("Long#tasks")
+        qapp.processEvents()
+        item = next(dialog.list_widget.item(i) for i in range(dialog.list_widget.count())
+                    if isinstance(dialog.list_widget.item(i).data(Qt.UserRole), str))
+        QTest.mouseClick(dialog.list_widget.viewport(), Qt.LeftButton,
+                         pos=dialog.list_widget.visualItemRect(item).center())
+        assert dialog.search.text() == ":Projects:LongPage#tasks"
+        assert dialog.link_name.text() == "My custom label"
+        assert dialog.selected_colon_path() == ":Projects:LongPage#tasks"
+    finally:
+        dialog.close()
+
+
+def test_edit_link_result_fills_target_and_preserves_custom_label(qapp, monkeypatch):
+    from PySide6.QtTest import QTest
+    from sp.app.ui.edit_link_dialog import EditLinkDialog
+
+    monkeypatch.setattr("sp.app.ui.edit_link_dialog.config.search_pages",
+                        lambda *_: [{"path": "/Projects/LongPage/LongPage.md", "title": "Long page"}])
+    dialog = EditLinkDialog(link_to=":Old#tasks", link_text="My custom label")
+    try:
+        dialog.show()
+        qapp.processEvents()
+        item = dialog.list_widget.item(0)
+        QTest.mouseClick(dialog.list_widget.viewport(), Qt.LeftButton,
+                         pos=dialog.list_widget.visualItemRect(item).center())
+        assert dialog.search_edit.text() == "Projects:LongPage#tasks"
+        assert dialog.text_edit.text() == "My custom label"
+    finally:
+        dialog.close()
+
+
+def test_insert_link_keyboard_choice_updates_target_without_replacing_query_during_refresh(qapp, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    monkeypatch.setattr("sp.app.ui.insert_link_dialog.config.search_pages",
+                        lambda *_: [{"path": "/Projects/LongPage/LongPage.md", "title": "Long page"}])
+    dialog = InsertLinkDialog(selected_text="My label")
+    try:
+        dialog.show()
+        dialog.search.setText("Long#tasks")
+        qapp.processEvents()
+        assert dialog.search.text() == "Long#tasks"
+        dialog.search.setFocus()
+        QTest.keyClick(dialog.search, Qt.Key_Down)
+        assert dialog.search.text() == ":Projects:LongPage#tasks"
+        assert dialog.link_name.text() == "My label"
+    finally:
+        dialog.close()

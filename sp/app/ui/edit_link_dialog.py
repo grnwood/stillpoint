@@ -20,7 +20,10 @@ import html
 import re
 
 
-class EditLinkDialog(QDialog):
+from .picker_dialog import PickerDialog
+
+
+class EditLinkDialog(PickerDialog):
     """Dialog to edit a link with separate display text and target.
 
     - Link to: colon-notation path selected via type-ahead list (like Jump/Insert link)
@@ -32,6 +35,9 @@ class EditLinkDialog(QDialog):
         # Optionally, add validation here if needed
         self.accept()
         return True
+
+    picker_width_fraction = 0.6
+    picker_font_scale = 0.9
 
     def __init__(self, link_to: str = "", link_text: str = "", parent=None) -> None:
         super().__init__(parent)
@@ -69,6 +75,7 @@ class EditLinkDialog(QDialog):
 
         self.list_widget = QListWidget()
         self.list_widget.setItemDelegate(HTMLDelegate(self.list_widget))
+        self.list_widget.itemClicked.connect(lambda item: self._sync_to_current_list_item(force=True))
         self.list_widget.itemDoubleClicked.connect(self._accept_from_list)
         self.list_widget.currentItemChanged.connect(self._on_selection_changed)
         layout.addWidget(self.list_widget, 1)
@@ -182,10 +189,10 @@ class EditLinkDialog(QDialog):
             self.search_edit.blockSignals(True)
             self.search_edit.setText(target)
             self.search_edit.blockSignals(False)
-            self.text_edit.blockSignals(True)
-            self.text_edit.setText(target)
-            self.text_edit.blockSignals(False)
-            self._link_name_manually_edited = False
+            if not self._link_name_manually_edited:
+                self.text_edit.blockSignals(True)
+                self.text_edit.setText(target)
+                self.text_edit.blockSignals(False)
 
     def link_to(self) -> str:
         text = self.search_edit.text().strip()

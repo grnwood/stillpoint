@@ -13,6 +13,12 @@ from sp.app.ui.keyboard_shortcuts import vi_navigation_sequences
 from sp.app.ui.task_quick_editor import TaskQuickEditor, parse_date_shortcut
 
 
+@pytest.fixture(autouse=True)
+def discard_unsaved_edits_during_cleanup(monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+
+
 @pytest.mark.parametrize("system,expected", [("Darwin", "Cmd-Enter saves"), ("Windows", "Ctrl-Enter saves"), ("Linux", "Ctrl-Enter saves")])
 def test_task_editor_save_hint_names_the_platform_modifier(qtbot, monkeypatch, system, expected):
     from sp.app.ui import keyboard_shortcuts
@@ -324,6 +330,9 @@ def test_arrow_and_vi_keys_cycle_editor_inputs(qtbot, qapp) -> None:
 
     QTest.keyClick(editor.status, Qt.Key_J)
     qapp.processEvents()
+    assert editor.status.hasFocus()
+    assert editor.status.currentIndex() == 1
+    QTest.keyClick(editor.status, Qt.Key_J, Qt.ControlModifier | Qt.ShiftModifier)
     assert editor.priority.hasFocus()
 
     QTest.keyClick(editor.priority, Qt.Key_Up)
@@ -432,7 +441,8 @@ def test_task_editor_uses_effective_theme_palette_and_accent(qtbot, qapp, monkey
     parent.setPalette(palette)
     original = theme.theme_value
     monkeypatch.setattr(theme, "theme_value", lambda key, default=None:
-        "#385a9c" if key == "ui.chrome.accent" else original(key, default))
+        "#385a9c" if key == "ui.chrome.accent" else
+        "#85c7ff" if key == "markdown_editor.syntax.link" else original(key, default))
     monkeypatch.setattr(config, "load_vault_accent_color", lambda: "#b04d78" if accent_source == "vault" else None)
     explicit = "#237c52" if accent_source == "explicit" else None
     expected = explicit or ("#b04d78" if accent_source == "vault" else "#385a9c")
@@ -444,7 +454,9 @@ def test_task_editor_uses_effective_theme_palette_and_accent(qtbot, qapp, monkey
     assert editor.text_edit.palette().color(QPalette.Text).name() == text
     keys = editor.findChildren(QLabel, "taskInspectorKey")
     assert keys
-    assert all(key.palette().color(QPalette.WindowText).name() == expected for key in keys)
+    assert all(key.palette().color(QPalette.WindowText).name() == "#85c7ff" for key in keys)
+    header = editor.findChild(QLabel, "taskInspectorHeader")
+    assert header.palette().color(QPalette.WindowText).name() == "#85c7ff"
     assert editor.palette().color(QPalette.Highlight).name() == expected
 
 
@@ -628,45 +640,32 @@ def test_combo_dropdown_vi_navigation_escape_reset_and_focus_handoff(qtbot) -> N
     assert editor.priority.hasFocus()
 
 
-@pytest.mark.parametrize("field_name", ["start", "due"])
-def test_escape_restores_changed_date_field_before_closing(qtbot, qapp, field_name: str) -> None:
-    editor = TaskQuickEditor(
-        {
-            "text": "Call Sarah",
-            "start": "2026-08-20",
-            "due": "2026-08-21",
-        }
-    )
+@pytest.mark.parametrize("field_name,value", [("start", "2026-09-30"), ("due", "invalid date"),
+                                             ("text_edit", "Changed task"), ("priority", 3)])
+def test_escape_prompts_before_discarding_changed_field(qtbot, qapp, monkeypatch, field_name, value):
+    from PySide6.QtWidgets import QMessageBox
+
+    editor = TaskQuickEditor({"text": "Call Sarah", "priority": 1})
     qtbot.addWidget(editor)
     field = getattr(editor, field_name)
-    original = field.text()
     field.setFocus()
-    field.setText("2026-09-30")
-
+    if field_name == "text_edit":
+        field.setPlainText(value)
+    elif field_name == "priority":
+        field.setCurrentIndex(value)
+    else:
+        field.setText(value)
+    changed = editor._edit_state()
+    calls = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: calls.append(args) or QMessageBox.Cancel)
     QTest.keyClick(field, Qt.Key_Escape)
-    qapp.processEvents()
-    assert field.text() == original
+    assert len(calls) == 1
     assert editor.isVisible()
-
+    assert editor._edit_state() == changed
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
     QTest.keyClick(field, Qt.Key_Escape)
-    qapp.processEvents()
     assert not editor.isVisible()
-
-
-def test_escape_restores_changed_task_text_before_closing(qtbot, qapp) -> None:
-    editor = TaskQuickEditor({"text": "Call Sarah"})
-    qtbot.addWidget(editor)
-    editor.text_edit.setFocus()
-    editor.text_edit.setPlainText("Changed task")
-
-    QTest.keyClick(editor.text_edit, Qt.Key_Escape)
-    qapp.processEvents()
-    assert editor.text_edit.toPlainText() == "Call Sarah"
-    assert editor.isVisible()
-
-    QTest.keyClick(editor.text_edit, Qt.Key_Escape)
-    qapp.processEvents()
-    assert not editor.isVisible()
+    assert editor.result() == QDialog.Rejected
 
 
 def test_required_destination_is_validated(qtbot, qapp) -> None:
@@ -691,22 +690,6 @@ def test_required_destination_is_validated(qtbot, qapp) -> None:
     assert editor.values()["destination"] == ":Projects:Launch"
 
 
-def test_escape_restores_changed_combo_before_closing(qtbot, qapp) -> None:
-    editor = TaskQuickEditor({"text": "Call Sarah", "priority": 1})
-    qtbot.addWidget(editor)
-    editor.priority.setFocus()
-    editor.priority.setCurrentIndex(3)
-
-    QTest.keyClick(editor.priority, Qt.Key_Escape)
-    qapp.processEvents()
-    assert editor.priority.currentIndex() == 1
-    assert editor.isVisible()
-
-    QTest.keyClick(editor.priority, Qt.Key_Escape)
-    qapp.processEvents()
-    assert not editor.isVisible()
-
-
 def test_date_picker_sets_selected_date(qtbot, monkeypatch) -> None:
     class FakeDateDialog:
         def __init__(self, *args, **kwargs) -> None:
@@ -725,3 +708,92 @@ def test_date_picker_sets_selected_date(qtbot, monkeypatch) -> None:
     editor._pick_date(editor.due, editor.due_picker.button)
 
     assert editor.due.text() == "2026-09-02"
+
+
+def test_task_editor_is_chromeless_and_source_is_informational(qtbot):
+    from PySide6.QtGui import QPalette
+
+    editor = TaskQuickEditor({"text": "Task", "path": "/Projects/Projects.md", "line": 12})
+    qtbot.addWidget(editor)
+    assert editor.windowFlags() & Qt.FramelessWindowHint
+    source = editor.findChild(QLabel, "taskSourcePath")
+    label = editor.findChild(QLabel, "taskInspectorSourceKey")
+    assert source is not None and label is not None
+    assert source.focusPolicy() == Qt.NoFocus
+    expected = editor._inspector_colors.MUTED
+    for widget in (source, label):
+        widget.ensurePolished()
+        assert widget.palette().color(QPalette.WindowText).name() == expected
+    assert "border-bottom" not in editor.styleSheet()
+
+
+@pytest.mark.parametrize("field", ["status", "priority"])
+def test_task_combo_plain_vi_keys_move_and_enter_selects(qtbot, qapp, field):
+    editor = TaskQuickEditor({"text": "Task"}, vi_mode=True)
+    qtbot.addWidget(editor)
+    qapp.processEvents()
+    combo = getattr(editor, field)
+    combo.setFocus()
+    combo.showPopup()
+    QTest.keyClick(combo.view(), Qt.Key_J)
+    assert combo.currentIndex() == 1
+    QTest.keyClick(combo.view(), Qt.Key_K)
+    assert combo.currentIndex() == 0
+    QTest.keyClick(combo.view(), Qt.Key_J)
+    QTest.keyClick(combo.view(), Qt.Key_Return)
+    assert combo.currentIndex() == 1
+    assert not combo.view().isVisible()
+    assert editor.isVisible()
+
+
+def test_escape_saves_dirty_task_when_requested(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    editor = TaskQuickEditor({"text": "Task"})
+    qtbot.addWidget(editor)
+    editor.text_edit.setPlainText("Changed task")
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Save)
+    QTest.keyClick(editor.text_edit, Qt.Key_Escape)
+    assert not editor.isVisible()
+    assert editor.result() == QDialog.Accepted
+    assert editor.values()["text"] == "Changed task"
+
+
+def test_escape_unchanged_task_closes_without_prompt(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    editor = TaskQuickEditor({"text": "Task"})
+    qtbot.addWidget(editor)
+    def unexpected(*args):
+        raise AssertionError("Unchanged task should not prompt")
+    monkeypatch.setattr(QMessageBox, "question", unexpected)
+    QTest.keyClick(editor.text_edit, Qt.Key_Escape)
+    assert not editor.isVisible()
+
+
+def test_close_dirty_task_honors_cancel_and_discard(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    editor = TaskQuickEditor({"text": "Task"})
+    qtbot.addWidget(editor)
+    editor.tags.setText("@changed")
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+    editor.close()
+    assert editor.isVisible()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    editor.close()
+    assert not editor.isVisible()
+
+
+def test_reverted_task_edits_close_without_prompt(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    editor = TaskQuickEditor({"text": "Task", "priority": 1})
+    qtbot.addWidget(editor)
+    editor.priority.setCurrentIndex(3)
+    editor.priority.setCurrentIndex(1)
+    def unexpected(*args):
+        raise AssertionError("Reverted changes should not prompt")
+    monkeypatch.setattr(QMessageBox, "question", unexpected)
+    editor.reject()
+    assert not editor.isVisible()

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from sp.app import config
 from .keyboard_shortcuts import is_vi_navigation_chord
+from .picker_dialog import PickerDialog
 from .path_utils import path_to_colon
 from .screen_positioning import popup_available_geometry, clamp_popup_top_left
 import html
@@ -82,7 +83,10 @@ class HTMLDelegate(QStyledItemDelegate):
         return QSize(int(size.width()) + icon_width, int(size.height()))
 
 
-class JumpToPageDialog(QDialog):
+class JumpToPageDialog(PickerDialog):
+    picker_width_fraction = 0.6
+    picker_font_scale = 0.9
+
     def __init__(
         self,
         parent=None,

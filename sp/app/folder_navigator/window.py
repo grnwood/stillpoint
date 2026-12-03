@@ -5899,6 +5899,16 @@ class Window(QMainWindow):
         file_menu = self.menuBar().addMenu("&File")
         edit_menu = self.menuBar().addMenu("&Edit")
         view_menu = self.menuBar().addMenu("&View")
+        location_action = QAction("Where am I?", self)
+        view_menu.addAction(location_action)
+        location_action.setObjectName("whereAmIAction")
+        def show_location():
+            from sp.app.ui.page_location_dialog import show_editor_location
+            tab = self.active_tab()
+            editor = getattr(tab, "editor", None)
+            if editor is not None:
+                show_editor_location(editor)
+        location_action.triggered.connect(show_location)
         go_menu = self.menuBar().addMenu("&Go")
         self.commands = []
         def add(menu, title, callback, shortcut=None):

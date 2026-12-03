@@ -23,7 +23,10 @@ from PySide6.QtWidgets import (
 )
 
 
-class FolderTemplateDialog(QDialog):
+from .picker_dialog import PickerDialog
+
+
+class FolderTemplateDialog(PickerDialog):
     """Dialog to select a folder template and specify target folder name."""
 
     def __init__(self, parent=None) -> None:

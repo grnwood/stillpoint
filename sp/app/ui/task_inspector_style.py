@@ -1,7 +1,8 @@
 """Theme and vault-accent colors shared by task inspection and editing."""
 from dataclasses import dataclass
 
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QApplication
 
 from sp.app import config
 from .theme import chrome_colors, theme_color
@@ -47,3 +48,10 @@ def task_inspector_colors(source=None, accent_color=None):
         accent.name(), accent.name(), colors["text"], muted.name(), error.name(),
         "#111111" if brightness >= 150 else "#ffffff",
     )
+
+
+def task_label_color():
+    """Use the editor link color for task inspector headings and field labels."""
+    app = QApplication.instance()
+    light = app is not None and app.palette().color(QPalette.Base).lightness() >= 128
+    return theme_color("markdown_editor.syntax.link", "#2563eb" if light else "#4fa3ff").name()

@@ -416,6 +416,14 @@ class _ReadingBrowser(QTextBrowser):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # type: ignore[override]
         modifiers = event.modifiers() & ~Qt.KeypadModifier
+        if self.vi_enabled and modifiers == Qt.ShiftModifier and event.key() == Qt.Key_V:
+            editor_ref = getattr(self._clipboard_view, "_source_editor", None)
+            editor = editor_ref() if editor_ref else None
+            if editor is not None:
+                from .page_location_dialog import show_editor_location
+                show_editor_location(editor)
+            event.accept()
+            return
         if modifiers == Qt.NoModifier and event.key() == Qt.Key_T:
             self.headingPickerRequested.emit()
             event.accept()

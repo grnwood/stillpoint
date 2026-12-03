@@ -7,10 +7,12 @@ from pathlib import Path
 import re
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QPalette
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QTextBrowser, QVBoxLayout
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QPalette, QPainter, QPen, QTextCursor
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QTextBrowser, QVBoxLayout
 
 from .task_inspector_style import task_inspector_colors
+from .theme import theme_color
+from .screen_positioning import clamp_popup_top_left, popup_available_geometry
 from .path_utils import path_to_colon
 
 
@@ -182,9 +184,56 @@ def location_diagram(location):
     return lines
 
 
+class LocationTreeBrowser(QTextBrowser):
+    """Read-only diagram with a movable, outlined page selection."""
+
+    def set_pages(self, pages, current_row, activate):
+        self._pages = pages
+        self._activate_page = activate
+        self._selected_page = next(index for index, (row, _) in enumerate(pages) if row == current_row)
+        self.setAccessibleDescription("Up/Down or j/k selects a page; Enter opens it.")
+        self._show_selected_page()
+
+    def _show_selected_page(self):
+        row, _ = self._pages[self._selected_page]
+        cursor = QTextCursor(self.document().findBlockByNumber(row))
+        self.setTextCursor(cursor)
+        self.ensureCursorVisible()
+        self.viewport().update()
+
+    def keyPressEvent(self, event):
+        if hasattr(self, "_pages") and event.modifiers() == Qt.NoModifier:
+            key = event.key()
+            if key in (Qt.Key_Up, Qt.Key_K, Qt.Key_Down, Qt.Key_J):
+                step = -1 if key in (Qt.Key_Up, Qt.Key_K) else 1
+                self._selected_page = max(0, min(len(self._pages) - 1, self._selected_page + step))
+                self._show_selected_page()
+                event.accept()
+                return
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                self._activate_page(self._pages[self._selected_page][1])
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not hasattr(self, "_pages"):
+            return
+        row, _ = self._pages[self._selected_page]
+        block = self.document().findBlockByNumber(row)
+        rect = self.cursorRect(QTextCursor(block))
+        height = max(rect.height(), round(block.layout().boundingRect().height()))
+        painter = QPainter(self.viewport())
+        painter.setPen(QPen(self.palette().color(QPalette.Text), 2))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(2, rect.top(), max(0, self.viewport().width() - 4), height, 3, 3)
+        painter.end()
+
+
 class PageLocationDialog(QDialog):
     def __init__(self, location, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.selected_path = None
         self._link_targets = {}
         self.setWindowTitle("Where am I?")
@@ -205,13 +254,21 @@ class PageLocationDialog(QDialog):
                             (QPalette.Highlight, colors.ACCENT), (QPalette.HighlightedText, colors.ON_ACCENT)):
             palette.setColor(role, QColor(color))
         self.setPalette(palette)
+        self.setStyleSheet(
+            f"QDialog#pageLocationDialog {{ background: {colors.BACKGROUND}; "
+            f"border: 1px solid {colors.DIVIDER}; border-radius: 6px; }}"
+        )
         self.resize(720, 460)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         header = QLabel("▸ LOCATION // WHERE AM I?")
         header.setStyleSheet(f"color: {colors.ACCENT}; font-weight: bold; padding: 4px 0;")
         layout.addWidget(header)
-        self._link_color = colors.ACCENT
+        app = QApplication.instance()
+        light_palette = app is not None and app.palette().color(QPalette.Base).lightness() >= 128
+        self._link_color = theme_color(
+            "markdown_editor.syntax.link", "#2563eb" if light_palette else "#4fa3ff"
+        ).name()
         parts = path_to_colon(location.path).split(":")
         breadcrumb_paths = []
         for index in range(len(parts) - 1):
@@ -231,7 +288,7 @@ class PageLocationDialog(QDialog):
         self.path_label.setAccessibleName("Page location breadcrumb")
         self.path_label.setStyleSheet(f"color: {colors.MUTED};")
         layout.addWidget(self.path_label)
-        self.diagram = QTextBrowser()
+        self.diagram = LocationTreeBrowser()
         self.diagram.setAccessibleName("Page location diagram")
         self.diagram.setFont(self.font())
         self.diagram.setLineWrapMode(QTextBrowser.NoWrap)
@@ -239,6 +296,14 @@ class PageLocationDialog(QDialog):
         self.diagram.setOpenExternalLinks(False)
         self.diagram.anchorClicked.connect(lambda url: self._activate_link(url.toString()))
         self.diagram.setStyleSheet(f"border: 1px solid {colors.DIVIDER}; padding: 14px;")
+        # Choose the stronger contrast against the actual theme accent, including
+        # custom colors whose configured on-accent text may be hard to read.
+        accent = QColor(colors.ACCENT)
+        channels = [accent.redF(), accent.greenF(), accent.blueF()]
+        linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+                  for value in channels]
+        luminance = sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+        marker_text = "#000000" if luminance > 0.179 else "#ffffff"
         rows = []
         targets = [(location.root, location.root_path)]
         targets.extend((title, location.parent_paths[index] if index < len(location.parent_paths)
@@ -255,10 +320,16 @@ class PageLocationDialog(QDialog):
             else:
                 text = escape(text)
             if current:
-                text = f'<span style="color: {colors.ACCENT}; font-weight: bold;">{text}</span>'
+                marker = "◀ YOU ARE HERE"
+                before, _, after = text.rpartition(marker)
+                text = (f'<span style="font-weight: bold;">{before}'
+                        f'<span style="background-color: {accent.name()}; color: {marker_text}; '
+                        f'font-size: 110%;">{marker}</span>{after}</span>')
             rows.append(text)
         family = escape(font.family(), quote=True)
         self.diagram.setHtml(f'<pre style="font-family: \'{family}\'; line-height: 160%;">' + "\n".join(rows) + "</pre>")
+        pages = [(row, target) for row, (_, target) in enumerate(targets) if target]
+        self.diagram.set_pages(pages, len(location.parents) + 1, self._activate_path)
         layout.addWidget(self.diagram, 1)
         if location.note:
             layout.addWidget(QLabel(location.note))
@@ -280,8 +351,11 @@ class PageLocationDialog(QDialog):
     def _activate_link(self, link):
         target = self._link_targets.get(link)
         if target is not None:
-            self.selected_path = target
-            self.accept()
+            self._activate_path(target)
+
+    def _activate_path(self, target):
+        self.selected_path = target
+        self.accept()
 
     def _copy_diagram(self):
         from PySide6.QtWidgets import QApplication
@@ -296,6 +370,12 @@ def show_editor_location(editor):
     if location is not None:
         window = editor.window()
         dialog = PageLocationDialog(location, window)
+        anchor_widget = editor if editor.isVisible() else window
+        center = anchor_widget.mapToGlobal(anchor_widget.rect().center())
+        available = popup_available_geometry(anchor=center, parent=anchor_widget)
+        dialog.resize(min(dialog.width(), available.width()), min(dialog.height(), available.height()))
+        desired = center - dialog.rect().center()
+        dialog.move(clamp_popup_top_left(desired, dialog.size(), available))
         dialog.exec()
         selected_path = dialog.selected_path
         dialog.deleteLater()
