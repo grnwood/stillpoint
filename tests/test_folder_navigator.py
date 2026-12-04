@@ -180,6 +180,7 @@ def test_markdown_flyover_opens_full_editor_on_pin(tmp_path, app, monkeypatch):
 
 
 def test_supplied_wms_hover_files_keep_event_loop_responsive(tmp_path, app, monkeypatch):
+    import time
     from PySide6.QtTest import QTest
     from sp.app.folder_navigator.editors import SourceEditor
     from sp.app.folder_navigator.window import Window
@@ -200,7 +201,9 @@ def test_supplied_wms_hover_files_keep_event_loop_responsive(tmp_path, app, monk
         window.open_file(large, defer_enhancements=True)
         assert isinstance(window.active_tab().editor, SourceEditor)
         window.open_file(regular, defer_enhancements=True)
-        QTest.qWait(window.markdown_preview_delay_ms + 100)
+        deadline = time.monotonic() + 2
+        while not window.active_tab().property("folderMarkdownRendered") and time.monotonic() < deadline:
+            QTest.qWait(10)
         assert isinstance(window.active_tab().editor, MarkdownEditor)
         assert window.active_tab().property("folderMarkdownRendered")
         window.open_file(large, pinned=True)
@@ -932,7 +935,6 @@ def test_ctrl_shift_enter_opens_tree_selection_with_os_handler(
         tmp_path, monkeypatch, app):
     import time
     from PySide6.QtCore import Qt
-    from PySide6.QtGui import QDesktopServices
     from PySide6.QtTest import QTest
     from sp.app.folder_navigator.window import Window
 
@@ -940,7 +942,8 @@ def test_ctrl_shift_enter_opens_tree_selection_with_os_handler(
     path = tmp_path / "native.txt"
     path.write_text("open me", encoding="utf-8")
     opened = []
-    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True)
+    monkeypatch.setattr("sp.app.folder_navigator.window.open_path_in_system",
+                        lambda target: opened.append(str(target)) or True)
     window = Window(tmp_path)
     window.show()
     deadline = time.monotonic() + 2
@@ -3991,6 +3994,30 @@ def test_folder_reading_view_follows_root_color_changes(tmp_path, monkeypatch, a
     finally:
         window.close()
         app.setStyleSheet(previous_stylesheet)
+
+
+def test_preview_in_colored_folder_leaves_pinned_reader_rendered(tmp_path, monkeypatch, app):
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    note = tmp_path / "pinned.md"
+    note.write_text("# Pinned note\n", encoding="utf-8")
+    source = tmp_path / "preview.txt"
+    source.write_text("preview", encoding="utf-8")
+    window = Window(tmp_path)
+    try:
+        window._set_folder_identity_accent("#8b6fcb")
+        window.open_file(note, pinned=True)
+        pinned = window.active_tab()
+        pinned.set_reading_view(True)
+        document = pinned.reading_view.browser.document()
+        revision = document.revision()
+
+        window.open_file(source, defer_enhancements=True)
+        assert window.active_tab().editor._folder_navigator_vi_cursor_color == "#8b6fcb"
+        assert document.revision() == revision
+    finally:
+        window.close()
 
 
 def test_hidden_files_toggle_persists_and_syncs_with_view_action(

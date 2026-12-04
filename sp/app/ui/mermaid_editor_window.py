@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QDesktopServices
 
 from .keyboard_shortcuts import shortcut_hint
+from .mermaid_preview import MermaidPreviewSource, MermaidSvgExport
 from .screen_positioning import fit_window_to_available_screen, popup_available_geometry
 
 
@@ -233,6 +234,7 @@ class MermaidEditorWindow(QMainWindow):
         self._editor_dirty: bool = False
         self._last_saved_content: Optional[str] = None
         self._last_svg: str = ""
+        self._svg_export = None
         self._window_shown = False
         self._splitter_layout_initialized = False
         self._pending_hsplit_state: Optional[str] = None
@@ -679,8 +681,7 @@ class MermaidEditorWindow(QMainWindow):
         if self._use_web_preview and self.preview_web is not None:
             return
         try:
-            self.preview_label.setPixmap(QPixmap())
-            self.preview_label.setText(message)
+            self.preview_label.set_preview_message(message)
         except Exception:
             pass
 
@@ -1538,6 +1539,7 @@ class MermaidEditorWindow(QMainWindow):
             if choice == "discard":
                 remove_recovery(self.file_path)
         self._closing = True
+        self._cancel_svg_export()
         try:
             self.render_timer.stop()
         except Exception:
@@ -1720,12 +1722,13 @@ class MermaidEditorWindow(QMainWindow):
             return
 
         if self._stable_cli_raster_preview:
+            self._cancel_svg_export()
             self._last_svg = ""
             self._show_loading("Generating preview…")
-            preview_bg = self._preview_background_color()
+            background = self._preview_background_color()
+            source = MermaidPreviewSource(mermaid_text, self._mermaid_theme, background)
             self._run_render_in_background(
-                token,
-                lambda: self._render_web_preview_assets(mermaid_text, preview_bg),
+                token, lambda: source.render_preview(self.renderer, png_background=background),
             )
             return
 
@@ -1852,60 +1855,36 @@ class MermaidEditorWindow(QMainWindow):
         if self._closing or token != self._render_request_token:
             return
 
-        if self._stable_cli_raster_preview and isinstance(result, dict):
+        if self._stable_cli_raster_preview:
             self._render_in_progress = False
-            svg_result = result.get("svg")
-            png_result = result.get("png")
+            if self._render_requeued:
+                self._render()
+                return
             try:
-                if (
-                    error is None
-                    and svg_result
-                    and getattr(svg_result, "success", False)
-                    and getattr(svg_result, "svg_content", "")
-                ):
-                    self._last_svg = svg_result.svg_content
-
-                pixmap = QPixmap()
-                if (
-                    error is None
-                    and png_result
-                    and getattr(png_result, "success", False)
-                    and getattr(png_result, "png_bytes", b"")
-                ):
-                    pixmap.loadFromData(png_result.png_bytes, "PNG")
-
-                if not pixmap.isNull():
-                    self.preview_pixmap = pixmap
-                    self._update_preview_display()
-                    self.render_btn.setText("Render OK")
-                    return
-
-                if self._last_svg:
-                    compatible_svg = self.renderer._normalize_svg_for_qtsvg(self._last_svg)
-                    fallback = self._svg_to_pixmap(
-                        compatible_svg,
-                        background_color=self._preview_background_color(),
+                if error is not None:
+                    raise error
+                image, vector = result
+                if isinstance(vector, MermaidPreviewSource):
+                    self.preview_pixmap = QPixmap.fromImage(image)
+                    self._svg_export = MermaidSvgExport(self, vector, self.renderer)
+                else:
+                    self._last_svg = vector
+                    compatible_svg = self.renderer._normalize_svg_for_qtsvg(vector)
+                    self.preview_pixmap = self._svg_to_pixmap(
+                        compatible_svg, background_color=self._preview_background_color(),
                     )
-                    if fallback is not None and not fallback.isNull():
-                        self.preview_pixmap = fallback
-                        self._update_preview_display()
-                        self.render_btn.setText("Render OK")
-                        return
-
-                failure = png_result if png_result and not getattr(png_result, "success", False) else svg_result
-                message = _render_failure_details(failure, error)
-                error_svg = _generate_error_svg(message)
-                self._last_svg = error_svg
+                if not self.preview_pixmap or self.preview_pixmap.isNull():
+                    raise ValueError("Could not display the rendered Mermaid diagram.")
+                self.render_btn.setText("Render OK")
+            except Exception as exc:
+                self._last_svg = _generate_error_svg(_render_failure_details(None, exc))
                 self.preview_pixmap = self._svg_to_pixmap(
-                    error_svg,
-                    background_color=self._preview_background_color(),
+                    self._last_svg, background_color=self._preview_background_color(),
                 )
-                self._update_preview_display()
                 self.render_btn.setText("Render Failed")
             finally:
+                self._update_preview_display()
                 self._hide_loading()
-                if self._render_requeued and not self._closing:
-                    QTimer.singleShot(0, self._render)
             return
 
         if self._use_web_preview and self.preview_web is not None:
@@ -2019,27 +1998,14 @@ class MermaidEditorWindow(QMainWindow):
         except RuntimeError:
             return
 
-        try:
-            self.preview_label.setText("")
-        except Exception:
-            pass
         zoom_factor = (
             self._preview_fit_scale
             if self._preview_fit_mode
             else 1.0 + (self.preview_zoom_level * 0.1)
         )
         size = self.preview_pixmap.size()
-        new_size = QSize(int(size.width() * zoom_factor), int(size.height() * zoom_factor))
-        scaled_pixmap = self.preview_pixmap.scaledToWidth(
-            new_size.width(),
-            Qt.SmoothTransformation
-        )
-        try:
-            self.preview_label.setMinimumSize(scaled_pixmap.size())
-            self.preview_label.resize(scaled_pixmap.size())
-            self.preview_label.setPixmap(scaled_pixmap)
-        except RuntimeError:
-            pass
+        new_size = QSize(max(1, int(size.width() * zoom_factor)), max(1, int(size.height() * zoom_factor)))
+        self.preview_label.set_diagram(self.preview_pixmap, new_size)
 
     def _show_preview_error(self, message: str) -> None:
         self._refresh_preview_mode()
@@ -2053,9 +2019,8 @@ class MermaidEditorWindow(QMainWindow):
         except RuntimeError:
             return
         try:
-            self.preview_label.setPixmap(QPixmap())
             self.preview_label.setMinimumSize(400, 300)
-            self.preview_label.setText(message)
+            self.preview_label.set_preview_message(message)
         except Exception:
             pass
 
@@ -2116,8 +2081,8 @@ class MermaidEditorWindow(QMainWindow):
     def _preview_zoom_anchor_state(self, anchor):
         if not isinstance(anchor, QPointF) or not self.preview_pixmap:
             return None
-        displayed = self.preview_label.pixmap()
-        if displayed is None or displayed.isNull():
+        displayed = self.preview_label.display_size
+        if displayed.isEmpty():
             return None
         viewport_point = QPointF(
             self.preview_label.mapTo(self.preview_scroll_area.viewport(), anchor.toPoint())
@@ -2134,8 +2099,8 @@ class MermaidEditorWindow(QMainWindow):
         if state is None:
             return
         viewport_point, source = state
-        displayed = self.preview_label.pixmap()
-        if displayed is None or displayed.isNull() or not self.preview_pixmap:
+        displayed = self.preview_label.display_size
+        if displayed.isEmpty() or not self.preview_pixmap:
             return
         offset_x = (self.preview_label.width() - displayed.width()) / 2.0
         offset_y = (self.preview_label.height() - displayed.height()) / 2.0
@@ -2233,11 +2198,24 @@ class MermaidEditorWindow(QMainWindow):
         if hasattr(self, "_geom_timer"):
             self._geom_timer.start()
 
-    def _export_svg(self) -> None:
-        if not self._ensure_svg():
-            QMessageBox.warning(self, "No Diagram", "Render the diagram first.")
-            return
+    def _cancel_svg_export(self):
+        if self._svg_export is not None:
+            self._svg_export.cancel()
+            self._svg_export.deleteLater()
+            self._svg_export = None
 
+    def _with_svg(self, callback):
+        if self._svg_export is not None:
+            self._svg_export.request(callback)
+        elif self._ensure_svg():
+            callback(self._last_svg)
+        else:
+            QMessageBox.warning(self, "No Diagram", "Render the diagram first.")
+
+    def _export_svg(self) -> None:
+        self._with_svg(self._save_svg_text)
+
+    def _save_svg_text(self, svg: str) -> None:
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             "Export as SVG",
@@ -2247,7 +2225,7 @@ class MermaidEditorWindow(QMainWindow):
 
         if file_path:
             try:
-                Path(file_path).write_text(self._last_svg, encoding="utf-8")
+                Path(file_path).write_text(svg, encoding="utf-8")
                 QMessageBox.information(self, "Exported", f"Saved to {file_path}")
             except Exception as exc:
                 QMessageBox.critical(self, "Error", f"Failed to export: {exc}")
@@ -2288,12 +2266,12 @@ class MermaidEditorWindow(QMainWindow):
                 QMessageBox.critical(self, "Error", f"Failed to export: {exc}")
 
     def _copy_svg(self) -> None:
-        if not self._ensure_svg():
-            QMessageBox.warning(self, "No Diagram", "Render the diagram first.")
-            return
+        self._with_svg(self._copy_svg_text)
+
+    def _copy_svg_text(self, svg: str) -> None:
         clipboard = QApplication.clipboard()
         if clipboard:
-            clipboard.setText(self._last_svg)
+            clipboard.setText(svg)
             self.statusBar().showMessage("SVG copied to clipboard", 2000)
 
     def _ensure_svg(self) -> bool:

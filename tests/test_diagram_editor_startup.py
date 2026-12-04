@@ -186,7 +186,7 @@ def test_plantuml_scaled_preview_expands_scrollable_canvas(
     assert window.preview_scroll.verticalScrollBar().value() > old_vertical
     window.preview_fit_btn.click()
     qapp.processEvents()
-    fitted = window.preview_label.pixmap().size()
+    fitted = window.preview_label.display_size
     viewport = window.preview_scroll.viewport().size()
     assert fitted.width() <= viewport.width()
     assert fitted.height() <= viewport.height()
@@ -550,18 +550,13 @@ def test_mermaid_editor_defers_initial_render_until_window_is_shown(qapp, monkey
     monkeypatch.setattr("sp.app.ui.mermaid_editor_window._should_use_web_preview", lambda: False)
     calls: list[str] = []
 
-    def fake_render(
-        self,
-        text: str,
-        *,
-        theme: str = "neutral",
-        background_color: str | None = None,
-        normalize_for_qtsvg: bool = True,
-    ):
+    def fake_render_png(self, text, **kwargs):
         calls.append(text)
-        return MermaidRenderResult(success=False, error_message="stub")
+        return MermaidRenderResult(success=False, error_message="PNG unavailable")
 
-    monkeypatch.setattr("sp.app.mermaid_renderer.MermaidRenderer.render_svg", fake_render)
+    monkeypatch.setattr("sp.app.mermaid_renderer.MermaidRenderer.render_png", fake_render_png)
+    monkeypatch.setattr("sp.app.mermaid_renderer.MermaidRenderer.render_svg",
+                        lambda *a, **kw: MermaidRenderResult(success=False, error_message="stub"))
 
     file_path = tmp_path / "sample.mmd"
     file_path.write_text("flowchart TD\n  A --> B\n", encoding="utf-8")
@@ -1372,7 +1367,7 @@ def test_mermaid_fit_scales_cli_raster_to_visible_viewport(monkeypatch, tmp_path
     window._reset_preview_view()
     qapp.processEvents()
 
-    displayed = window.preview_label.pixmap()
+    displayed = window.preview_label.display_size
     viewport = window.preview_scroll_area.viewport().size()
     assert window._preview_fit_mode is True
     assert displayed.width() <= viewport.width()
@@ -1760,3 +1755,104 @@ def test_diagram_windows_share_editor_find_and_vi_preferences(qtbot, monkeypatch
     assert window.editor.toPlainText() == text
     assert window.find_bar.palette().color(QPalette.Base).name() == window.editor.palette().color(QPalette.Base).name()
     window.close()
+
+
+@pytest.mark.parametrize("surface", ["popup", "folder"])
+@pytest.mark.parametrize("retire", [False, True])
+def test_mermaid_png_preview_precedes_vector_actions_and_uses_displayed_source(
+        qtbot, qapp, tmp_path, monkeypatch, surface, retire):
+    import threading
+    from PySide6.QtGui import QColor, QImage
+    from sp.app.folder_navigator.window import ImageView, Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    _patch_common_editor_deps(monkeypatch)
+    monkeypatch.setattr(mermaid_editor_window, "_inline_preview_preference_enabled", lambda: True)
+    diagram = tmp_path / "flow.mmd"
+    original = "flowchart TD\nA --> B\n"
+    diagram.write_text(original)
+    png = tmp_path / "preview.png"
+    image = QImage(22, 11, QImage.Format_RGB32)
+    image.fill(QColor("blue"))
+    assert image.save(str(png))
+    calls = []
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    vector = "<svg>displayed revision</svg>"
+
+    def render_png(self, source, **options):
+        calls.append(("png", source, options))
+        return MermaidRenderResult(success=True, png_bytes=png.read_bytes())
+
+    def render_svg(self, source, **options):
+        calls.append(("svg", source, options))
+        started.set()
+        release.wait(3)
+        finished.set()
+        return MermaidRenderResult(success=True, svg_content=vector)
+
+    monkeypatch.setattr(MermaidRenderer, "render_png", render_png)
+    monkeypatch.setattr(MermaidRenderer, "render_svg", render_svg)
+    if surface == "folder":
+        window = Window(tmp_path)
+        qtbot.addWidget(window)
+        window.open_file(diagram)
+        _wait_for(qapp, lambda: isinstance(getattr(window.active_tab(), "viewer", None), ImageView))
+        viewer = window.active_tab().viewer
+        assert viewer.original.size() == image.size()
+        copy_svg = viewer.copy_svg
+        diagram.write_text("flowchart TD\nX --> Y\n")
+    else:
+        window = MermaidEditorWindow(str(diagram))
+        qtbot.addWidget(window)
+        window.show()
+        _wait_for(qapp, lambda: window.preview_pixmap is not None and window.render_btn.text() == "Render OK")
+        assert window.preview_pixmap.size() == image.size()
+        copy_svg = window._copy_svg
+        window.editor.setPlainText("flowchart TD\nX --> Y\n")
+    assert [kind for kind, *_ in calls] == ["png"]
+    try:
+        copy_svg()
+        copy_svg()
+        assert started.wait(1)
+        assert qapp.clipboard().text() != vector
+        if retire:
+            if surface == "folder":
+                other = tmp_path / "other.txt"
+                other.write_text("Other")
+                window.open_file(other)
+            else:
+                window.editor.setPlainText(original)
+                window.close()
+    finally:
+        release.set()
+    if retire:
+        assert finished.wait(1)
+        from PySide6.QtTest import QTest
+        QTest.qWait(30)
+        assert qapp.clipboard().text() != vector
+    else:
+        _wait_for(qapp, lambda: qapp.clipboard().text() == vector)
+    assert [kind for kind, *_ in calls] == ["png", "svg"]
+    assert all(source == original for _, source, _ in calls)
+    assert calls[0][2]["theme"] == calls[1][2]["theme"]
+    if surface == "popup":
+        window.editor.setPlainText(original)
+    window.close()
+
+
+def test_diagram_canvas_paints_only_visible_region_at_the_current_zoom(qapp):
+    from PySide6.QtCore import QRect, QSize
+    from PySide6.QtGui import QColor, QPainter, QPixmap
+    label = ZoomablePreviewLabel()
+    pixmap = QPixmap(100, 60)
+    pixmap.fill(QColor("red"))
+    painter = QPainter(pixmap)
+    painter.fillRect(50, 0, 50, 60, QColor("blue"))
+    painter.end()
+    label.set_diagram(pixmap, QSize(2000, 1200))
+    # Grab an interior damage rectangle crossing the color boundary.
+    strip = label.grab(QRect(950, 400, 100, 10)).toImage()
+    assert strip.pixelColor(0, 5) == QColor("red")
+    assert strip.pixelColor(99, 5) == QColor("blue")
+    label.set_preview_message("Loading")
+    assert label.text() == "Loading" and label.display_size.isEmpty()

@@ -345,3 +345,27 @@ def test_reading_options_focus_and_zoom_keep_navigation_responsive(main_window, 
     main_window._set_reading_view_enabled(False)
     QTest.qWait(160)
     assert main_window.editor.is_ready_for_page_switch()
+
+
+def test_reader_only_filters_application_events_in_focus_mode(qapp, qtbot):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QWidget
+    from sp.app.ui.markdown_preview import MarkdownReadingView
+
+    probe = QWidget()
+    qtbot.addWidget(probe)
+    calls = []
+
+    class Reader(MarkdownReadingView):
+        def eventFilter(self, watched, event):
+            if watched is probe and event.type() == QEvent.User:
+                calls.append(watched)
+            return super().eventFilter(watched, event)
+
+    reader = Reader()
+    qtbot.addWidget(reader)
+    reader.configure_focus_mode(lambda: [probe])
+    for enabled, count in [(False, 0), (True, 1), (False, 1)]:
+        reader.set_focus_mode(enabled)
+        qapp.sendEvent(probe, QEvent(QEvent.User))
+        assert len(calls) == count

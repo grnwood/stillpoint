@@ -1184,3 +1184,28 @@ def test_reading_view_keeps_tabbed_prose_indentation(qtbot, indent) -> None:
     assert "\n" + " " * (width * 2) + "Evaluate decisions" in rendered
     assert view.browser.document().find("Evaluate decisions").charFormat().fontWeight() >= 700
     assert "<pre>" not in view.last_html
+
+
+def test_reader_indexes_source_anchors_once_per_revision(monkeypatch, qtbot):
+    import sp.markdown_html as html
+    from sp.app.ui import markdown_preview as preview
+
+    calls = []
+    scan = html.source_block_lines
+
+    def count_scan(markdown):
+        calls.append(markdown)
+        return scan(markdown)
+
+    monkeypatch.setattr(html, "source_block_lines", count_scan)
+    monkeypatch.setattr(preview, "source_block_lines", count_scan)
+    reader = preview.MarkdownReadingView()
+    qtbot.addWidget(reader)
+    first = "\n\n".join(f"```text\nblock {i}\n```" for i in range(12))
+    second = "# Heading\n\n" + first
+    for document in (first, second):
+        reader.set_markdown(document)
+        assert len(reader._copy_buttons) == 12
+        assert reader.source_block_line(2) >= 1
+        reader.scroll_to_source_line(5)
+    assert calls == [first, second]

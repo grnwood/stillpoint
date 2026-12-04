@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import re
+from bisect import bisect_right
 from xml.etree import ElementTree
 from urllib.parse import quote, unquote
 
@@ -87,22 +88,21 @@ def source_block_lines(text: str) -> list[int]:
     return starts or ([1] if text else [])
 
 
+def nearest_source_line(starts: list[int], source_line: int) -> int:
+    """Look up a line in the sorted block starts for this document."""
+    if not starts:
+        return 1
+    return starts[max(0, bisect_right(starts, int(source_line)) - 1)]
+
+
 def nearest_source_anchor(text: str, source_line: int) -> str:
     """Return the block anchor at or immediately before ``source_line``."""
     starts = source_block_lines(text)
-    if not starts:
-        return ""
-    target = max(1, int(source_line))
-    nearest = starts[0]
-    for line in starts:
-        if line > target:
-            break
-        nearest = line
-    return f"sp-source-{nearest}"
+    return f"sp-source-{nearest_source_line(starts, source_line)}" if starts else ""
 
 
-def _add_source_anchors(text: str) -> str:
-    starts = set(source_block_lines(text))
+def _add_source_anchors(text: str, anchor_lines: list[int] | None) -> str:
+    starts = set(source_block_lines(text) if anchor_lines is None else anchor_lines)
     if not starts:
         return text
     output: list[str] = []
@@ -126,9 +126,9 @@ def _add_source_anchors(text: str) -> str:
     return "\n".join(output)
 
 
-def render_markdown_html(text: str, *, source_anchors: bool = False) -> str:
+def render_markdown_html(text: str, *, source_anchors: bool = False, anchor_lines: list[int] | None = None) -> str:
     """Render Stillpoint Markdown consistently for print and reading views."""
-    normalized = _add_source_anchors(text) if source_anchors else text
+    normalized = _add_source_anchors(text, anchor_lines) if source_anchors else text
     normalized = _rewrite_zim_links(normalized)
     normalized = _normalize_markdown_image_blocks(normalized)
     normalized = _rewrite_markdown_image_sizes(normalized)

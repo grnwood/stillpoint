@@ -1029,40 +1029,23 @@ class LinkNavigatorPanel(QWidget):
             return
         self.raw_view.hide()
         self.graph_view.show()
-        nodes, edges = self._load_vault_graph()
         center = self.current_page
-        node_by_path = {n.path: n for n in nodes}
-        if center not in node_by_path:
-            node_by_path[center] = _NodeData(center, self._label_for_path(center, {}), 0)
-        linked_paths = {center}
+        nodes, edges = self._load_vault_graph()
+        visible_paths = {node.path for node in nodes}
+        if center not in visible_paths:
+            nodes.append(_NodeData(center, self._label_for_path(center, {}), 0))
+            visible_paths.add(center)
         for src, dst in edges:
-            if src == center:
-                linked_paths.add(dst)
-            elif dst == center:
-                linked_paths.add(src)
-        folder_paths = {center}
-        if self._show_orphans:
-            folder_prefix = self._folder_prefix(center)
-            if folder_prefix:
-                for path in node_by_path:
-                    if path.startswith(folder_prefix):
-                        folder_paths.add(path)
-        visible_paths = linked_paths | folder_paths
-        filtered_nodes = [node_by_path[p] for p in node_by_path if p in visible_paths]
-        filtered_edges = [
-            (src, dst)
-            for src, dst in edges
-            if src in visible_paths and dst in visible_paths and (src == center or dst == center)
-        ]
-        attachment_nodes, attachment_edges = self._collect_attachment_nodes(visible_paths)
+            visible_paths.update((src, dst))
         if self._show_attachments:
-            filtered_nodes.extend(attachment_nodes)
-            filtered_edges.extend(attachment_edges)
+            attachment_nodes, attachment_edges = self._collect_attachment_nodes(visible_paths)
+            nodes.extend(attachment_nodes)
+            edges.extend(attachment_edges)
         self.graph_view.set_arrow_mode(self._show_arrows)
         self.graph_view.set_graph(
             center,
-            filtered_nodes,
-            filtered_edges,
+            nodes,
+            edges,
             focus_paths=visible_paths,
             preserve_zoom=preserve_zoom,
         )
@@ -1099,39 +1082,46 @@ class LinkNavigatorPanel(QWidget):
         self.refresh(self.current_page)
 
     def _load_vault_graph(self) -> tuple[list[_NodeData], list[tuple[str, str]]]:
-        conn = None
+        center = self.current_page
+        prefix = self._folder_prefix(center) if self._show_orphans else ""
+        scope = """
+            SELECT :center AS path
+            UNION SELECT to_path FROM links WHERE from_path = :center AND to_path != ''
+            UNION SELECT from_path FROM links WHERE to_path = :center AND from_path != ''
+        """
+        params = {"center": center}
+        if prefix:
+            # Match startswith(), including case and literal glob characters.
+            params["folder"] = prefix.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]") + "*"
+            scope += " UNION SELECT path FROM pages WHERE path GLOB :folder"
+        query = f"""
+            SELECT p.path, p.title,
+                (SELECT count(*) FROM links WHERE from_path = p.path AND to_path != '') +
+                (SELECT count(*) FROM links WHERE to_path = p.path AND from_path != '')
+            FROM pages p WHERE p.path IN ({scope})
+        """
         try:
             conn = config._connect_to_vault_db()
         except Exception:
             return [], []
-        nodes: list[_NodeData] = []
-        edges: list[tuple[str, str]] = []
-        titles: dict[str, str] = {}
         try:
+            conn.execute("BEGIN")
             try:
-                rows = conn.execute("SELECT path, title FROM pages WHERE deleted = 0").fetchall()
-            except sqlite3.OperationalError:
-                rows = conn.execute("SELECT path, title FROM pages").fetchall()
-            titles = {row[0]: (row[1] or "") for row in rows}
-            link_rows = conn.execute("SELECT from_path, to_path FROM links").fetchall()
-            edges = [(row[0], row[1]) for row in link_rows if row[0] and row[1]]
-        except Exception:
+                rows = conn.execute(query + " AND p.deleted = 0 ORDER BY p.rowid", params).fetchall()
+            except sqlite3.OperationalError as exc:
+                if "no such column: p.deleted" not in str(exc):
+                    raise
+                rows = conn.execute(query + " ORDER BY p.rowid", params).fetchall()
+            edges = conn.execute(
+                "SELECT from_path, to_path FROM links WHERE (from_path = ? OR to_path = ?) "
+                "AND from_path != '' AND to_path != '' ORDER BY rowid", (center, center),
+            ).fetchall()
+        except sqlite3.Error:
             return [], []
         finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-        degree_map: dict[str, int] = {}
-        for src, dst in edges:
-            degree_map[src] = degree_map.get(src, 0) + 1
-            degree_map[dst] = degree_map.get(dst, 0) + 1
-
-        for path, title in titles.items():
-            if not path:
-                continue
-            nodes.append(_NodeData(path=path, label=self._label_for_path(path, titles), degree=degree_map.get(path, 0)))
+            conn.close()
+        nodes = [_NodeData(path, title or self._label_for_path(path, {}), degree)
+                 for path, title, degree in rows if path]
         return nodes, edges
 
     def _label_for_path(self, path: str, titles: dict[str, str]) -> str:
@@ -1147,8 +1137,7 @@ class LinkNavigatorPanel(QWidget):
     def _collect_attachment_nodes(self, visible_paths: set[str]) -> tuple[list[_NodeData], list[tuple[str, str]]]:
         nodes: list[_NodeData] = []
         edges: list[tuple[str, str]] = []
-        for page_path in visible_paths:
-            attachments = config.list_page_attachments(page_path) or []
+        for page_path, attachments in config.list_attachments_for_pages(visible_paths).items():
             for entry in attachments:
                 if not isinstance(entry, dict):
                     continue

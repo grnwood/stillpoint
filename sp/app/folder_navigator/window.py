@@ -89,6 +89,7 @@ from sp.app.ui.theme import (
 )
 from sp.app.ui.utility_header import CompactToolbarIdentity, UtilityPanelHeader
 from sp.app.ui.markdown_preview import MarkdownReadingView
+from sp.app.ui.mermaid_preview import MermaidPreviewSource, MermaidSvgExport
 from sp.app.ui.toc_widget import TableOfContentsWidget
 from sp.app.ui.screen_positioning import (
     clamp_popup_top_left,
@@ -2844,6 +2845,8 @@ class Tab(QWidget):
         if self._retired:
             return
         self._retired = True
+        if isinstance(getattr(self, "viewer", None), ImageView) and self.viewer.svg_export is not None:
+            self.viewer.svg_export.cancel()
         self._reading_view_refresh_timer.stop()
         self.setUpdatesEnabled(False)
         uninstall_primary_wheel_zoom(self)
@@ -3271,6 +3274,7 @@ class ImageView(QWidget):
         self.original = QPixmap.fromImage(pixels)
         self.path = Path(path)
         self.canvas_color = canvas_color
+        self.svg_export = None
         self.svg_text = svg_text
         self.reveal_callback = reveal_callback
         self.full_resolution_callback = full_resolution_callback
@@ -3412,8 +3416,12 @@ class ImageView(QWidget):
         menu.exec(self.label.mapToGlobal(pos))
 
     def export_svg(self):
-        if not self.svg_text:
-            return
+        if self.svg_export is not None:
+            self.svg_export.request(self._save_svg_text)
+        elif self.svg_text:
+            self._save_svg_text(self.svg_text)
+
+    def _save_svg_text(self, svg):
         destination, _ = QFileDialog.getSaveFileName(
             self, "Export as SVG", str(self.path.with_suffix(".svg")),
             "SVG Files (*.svg)",
@@ -3421,7 +3429,7 @@ class ImageView(QWidget):
         if not destination:
             return
         try:
-            Path(destination).write_text(self.svg_text, encoding="utf-8")
+            Path(destination).write_text(svg, encoding="utf-8")
         except OSError as exc:
             QMessageBox.warning(self, "Export failed", f"Could not save the SVG:\n{exc}")
 
@@ -3544,7 +3552,9 @@ class ImageView(QWidget):
         self.full_resolution_callback()
 
     def copy_svg(self):
-        if self.svg_text:
+        if self.svg_export is not None:
+            self.svg_export.request(QApplication.clipboard().setText)
+        elif self.svg_text:
             QApplication.clipboard().setText(self.svg_text)
 
     def copy_png(self):
@@ -4636,6 +4646,11 @@ class Picker(QDialog):
         return super().eventFilter(obj, event)
 
 
+_NAVIGATOR_FILTER_EVENTS = frozenset((
+    QEvent.KeyPress, QEvent.KeyRelease, QEvent.Move, QEvent.Resize, QEvent.Close,
+))
+
+
 class Window(QMainWindow):
     def __init__(self, root: Path):
         self._suppress_focus_borders = False
@@ -5365,35 +5380,37 @@ class Window(QMainWindow):
             if widget is not None:
                 widget.setPalette(palette)
         self.statusBar().setStyleSheet(status_bar_stylesheet(self.statusBar()))
+        self._folder_palette = palette
         for tab in self.all_tabs():
-            editor = getattr(tab, "editor", None)
-            if editor is not None:
-                editor.setPalette(palette)
-                set_cursor_color = getattr(
-                    editor, "set_folder_navigator_vi_cursor_color", None
-                )
-                if set_cursor_color is not None:
-                    set_cursor_color(accent.name() if isinstance(saved_accent, str) else None)
-            reading_view = getattr(tab, "reading_view", None)
-            if reading_view is not None:
-                reading_view.set_theme_palette(palette)
-                reading_view.set_folder_navigator_vi_cursor_color(
-                    accent.name() if isinstance(saved_accent, str) else None
-                )
-            toc_widget = getattr(tab, "toc_widget", None)
-            if toc_widget is not None:
-                toc_widget.set_host_palette(palette)
-                toc_widget.set_vault_accent_color(accent.name())
-                tab._position_editor_toc()
-            status = getattr(tab, "editor_status", None)
-            if status is not None:
-                status.setStyleSheet(
-                    "QFrame#folderEditorStatus {"
-                    f"background: {palette.color(QPalette.AlternateBase).name()};"
-                    f"color: {palette.color(QPalette.Text).name()};"
-                    f"border-top: 1px solid {palette.color(QPalette.Mid).name()};"
-                    "} QLabel { border: none; background: transparent; }"
-                )
+            self._apply_tab_palette(tab)
+
+    def _apply_tab_palette(self, tab):
+        palette = self._folder_palette
+        accent = self._folder_identity_accent
+        cursor_color = accent if isinstance(self.state.get("identity_accent"), str) else None
+        editor = tab.editor
+        if editor is not None:
+            editor.setPalette(palette)
+            set_cursor_color = getattr(editor, "set_folder_navigator_vi_cursor_color", None)
+            if set_cursor_color is not None:
+                set_cursor_color(cursor_color)
+        if tab.reading_view is not None:
+            tab.reading_view.set_theme_palette(palette)
+            tab.reading_view.set_folder_navigator_vi_cursor_color(cursor_color)
+        toc_widget = getattr(tab, "toc_widget", None)
+        if toc_widget is not None:
+            toc_widget.set_host_palette(palette)
+            toc_widget.set_vault_accent_color(accent)
+            tab._position_editor_toc()
+        status = getattr(tab, "editor_status", None)
+        if status is not None:
+            status.setStyleSheet(
+                "QFrame#folderEditorStatus {"
+                f"background: {palette.color(QPalette.AlternateBase).name()};"
+                f"color: {palette.color(QPalette.Text).name()};"
+                f"border-top: 1px solid {palette.color(QPalette.Mid).name()};"
+                "} QLabel { border: none; background: transparent; }"
+            )
 
     def _apply_chat_minibar_style(self):
         tab = getattr(self, "chat_minibar_tab", None)
@@ -6923,6 +6940,9 @@ class Window(QMainWindow):
         tab.pinned = pinned
         if getattr(tab, "preview_kind", None):
             tab.setProperty("folderPreviewHydrated", False)
+        if isinstance(self.state.get("identity_accent"), str):
+            # Adding the tab can activate Reading View and render it immediately.
+            self._apply_tab_palette(tab)
         index = (
             self.tabs.insertTab(preview, tab, path.name)
             if preview >= 0 else self.tabs.addTab(tab, path.name)
@@ -6938,8 +6958,6 @@ class Window(QMainWindow):
             tab.preview_signature = fingerprint(path)
         self._update_tab_tooltip(tab)
         self.tabs.setCurrentIndex(index)
-        if isinstance(self.state.get("identity_accent"), str):
-            self._apply_folder_palette(QColor(self._folder_identity_accent))
         if not tab.editor:
             self._install_preview_context_menu(tab, getattr(tab, "viewer", tab))
         if tab.editor:
@@ -7000,6 +7018,7 @@ class Window(QMainWindow):
             replacement.editor.setReadOnly(tab.editor.isReadOnly())
             replacement.setProperty("folderMarkdownRendered", True)
             replacement.setProperty("folderFullMarkdownOverride", True)
+            self._apply_tab_palette(replacement)
             self._configure_editor_tab(replacement)
             if self._reading_view_preferred:
                 replacement.set_reading_view(True)
@@ -7019,7 +7038,6 @@ class Window(QMainWindow):
         self.tabs.removeTab(self.tabs.indexOf(tab))
         tab.deleteLater()
         self.tabs.setCurrentWidget(replacement)
-        self._apply_folder_palette(QColor(self._folder_identity_accent))
         replacement.editor.document().setModified(was_dirty)
         self._modified(replacement, was_dirty)
         self._reveal_editor_line(replacement, line)
@@ -7532,7 +7550,8 @@ class Window(QMainWindow):
 
     @staticmethod
     def _diagram_payload_size(svg, pixels, error):
-        size = len((svg or "").encode("utf-8")) + len((error or "").encode("utf-8"))
+        vector_source = svg.text if isinstance(svg, MermaidPreviewSource) else svg
+        size = len((vector_source or "").encode("utf-8")) + len((error or "").encode("utf-8"))
         if pixels is not None:
             try:
                 size += int(pixels.sizeInBytes())
@@ -7657,32 +7676,10 @@ class Window(QMainWindow):
                 source = read_text(path).text
                 renderer = self._diagram_renderer(suffix)
                 if suffix == ".mmd":
-                    theme = config.load_mermaid_render_theme(default="default")
-                    result = renderer.render_svg(
-                        source,
-                        theme=theme,
-                        normalize_for_qtsvg=False,
-                    )
-                    png_result = renderer.render_png(
-                        source,
-                        theme=theme,
-                        background_color="white",
-                        scale=2.0,
-                    )
-                    pixels = QImage()
-                    if png_result.success and png_result.png_bytes:
-                        pixels.loadFromData(png_result.png_bytes, "PNG")
-                    if pixels.isNull() and result.success and result.svg_content:
-                        compatible_svg = renderer._normalize_svg_for_qtsvg(
-                            result.svg_content
-                        )
-                        pixels = self._rasterize_diagram_svg(compatible_svg)
+                    vector_source = MermaidPreviewSource(source, signature[2], None)
+                    pixels, svg = vector_source.render_preview(renderer, png_background="white")
                     if pixels.isNull():
-                        failure = png_result if not png_result.success else result
-                        details = [failure.error_message or "Diagram render failed"]
-                        if failure.stderr and failure.stderr not in details:
-                            details.extend(("Details:", failure.stderr))
-                        raise ValueError("\n\n".join(details))
+                        pixels = self._rasterize_diagram_svg(renderer._normalize_svg_for_qtsvg(svg))
                 else:
                     result = renderer.render_svg(source)
                     if not result.success or not result.svg_content:
@@ -7690,9 +7687,10 @@ class Window(QMainWindow):
                         if result.stderr and result.stderr not in details:
                             details.extend(("Details:", result.stderr))
                         raise ValueError("\n\n".join(details))
-                    pixels = self._rasterize_diagram_svg(result.svg_content)
+                    svg = result.svg_content
+                    pixels = self._rasterize_diagram_svg(svg)
                 self._emit_bridge_result((
-                    "diagram", path, signature, result.svg_content, pixels, None,
+                    "diagram", path, signature, svg, pixels, None,
                 ))
             except Exception as exc:
                 self._emit_bridge_result(("diagram", path, signature, None, None, str(exc)))
@@ -7738,6 +7736,8 @@ class Window(QMainWindow):
         self._finish_preview_loading(tab)
         current = getattr(tab, "viewer", None)
         if current is not None:
+            if isinstance(current, ImageView) and current.svg_export is not None:
+                current.svg_export.cancel()
             tab.layout().removeWidget(current)
             current.deleteLater()
         if error:
@@ -7760,11 +7760,13 @@ class Window(QMainWindow):
             open_label=self._diagram_editor_label(path),
             open_callback=lambda checked=False, selected=path: self._open_specialized_editor(selected),
             canvas_color="#ffffff" if path.suffix.casefold() in {".puml", ".mmd"} else None,
-            svg_text=svg if path.suffix.casefold() in {".puml", ".mmd"} else None,
+            svg_text=svg if isinstance(svg, str) else None,
             fit_upscale=True,
             reveal_callback=lambda selected=path: self.reveal_tree(selected),
             diagram_preview=path.suffix.casefold() in {".puml", ".mmd"},
         )
+        if isinstance(svg, MermaidPreviewSource):
+            tab.viewer.svg_export = MermaidSvgExport(tab.viewer, svg, self._diagram_renderer(".mmd"))
         tab.layout().addWidget(tab.viewer)
         self._install_preview_context_menu(tab, tab.viewer)
         tab.notice.hide()
@@ -8291,18 +8293,21 @@ class Window(QMainWindow):
         self.statusBar().showMessage("Markdown table aligned", 3000)
 
     def eventFilter(self, obj, event):  # type: ignore[override]
+        event_type = event.type()
+        if event_type not in _NAVIGATOR_FILTER_EVENTS:
+            return super().eventFilter(obj, event)
         geometry_key = (
             self._specialized_geometry_windows.get(obj)
             if isinstance(obj, QMainWindow)
             else None
         )
         if geometry_key:
-            if event.type() in (QEvent.Move, QEvent.Resize):
+            if event_type in (QEvent.Move, QEvent.Resize):
                 self._pending_specialized_geometry[geometry_key] = obj
                 self.specialized_geometry_timer.start()
-            elif event.type() == QEvent.Close:
+            elif event_type == QEvent.Close:
                 self._save_specialized_editor_geometry(obj, geometry_key)
-        if (event.type() == QEvent.KeyPress
+        if (event_type == QEvent.KeyPress
                 and event.key() in (Qt.Key_F, Qt.Key_V)
                 and event.modifiers() == Qt.NoModifier):
             tab = self.active_tab()
@@ -8316,7 +8321,7 @@ class Window(QMainWindow):
                 else:
                     self.folder_picker()
                 return True
-        if (event.type() == QEvent.KeyPress
+        if (event_type == QEvent.KeyPress
                 and event.key() == Qt.Key_Escape
                 and event.modifiers() == Qt.NoModifier
                 and self.rail.isHidden()
@@ -8341,17 +8346,13 @@ class Window(QMainWindow):
             else:
                 self._focus_tree_when_tabs_empty()
             return True
-        release_keys = {history_cycle_modifier_release_key()}
-        if sys.platform == "darwin":
-            # Accept both Qt's macOS Control aliases. This mirrors the two
-            # QShortcut spellings installed for Control+Tab above.
-            release_keys.update((Qt.Key_Control, Qt.Key_Meta))
-        if (event.type() == QEvent.KeyRelease
-                and event.key() in release_keys
-                and self.tab_switcher_paths):
-            self._activate_tab_switcher_selection()
-            return True
-        if (event.type() == QEvent.KeyPress
+        if event_type == QEvent.KeyRelease and self.tab_switcher_paths:
+            release_key = event.key()
+            if (release_key == history_cycle_modifier_release_key()
+                    or (sys.platform == "darwin" and release_key in (Qt.Key_Control, Qt.Key_Meta))):
+                self._activate_tab_switcher_selection()
+                return True
+        if (event_type == QEvent.KeyPress
                 and obj.property("folderNavigatorMarkdown")
                 and event.key() == Qt.Key_Escape
                 and event.modifiers() == Qt.NoModifier
@@ -8367,7 +8368,7 @@ class Window(QMainWindow):
             if tab is not None:
                 self._focus_tree_from_editor(tab)
                 return True
-        if (event.type() == QEvent.KeyPress
+        if (event_type == QEvent.KeyPress
                 and obj.property("folderNavigatorMarkdown")
                 and event.key() == Qt.Key_T
                 and event.modifiers() == Qt.NoModifier

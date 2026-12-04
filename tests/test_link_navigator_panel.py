@@ -677,3 +677,57 @@ def test_editor_footer_refreshes_effective_application_and_vault_theme(
             assert "Themed response" in ai_panel.chat_view.toPlainText()
     finally:
         theme.reload_theme()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_graph_refresh_queries_the_neighborhood_and_keeps_full_degrees(
+        qtbot, monkeypatch, tmp_path, legacy):
+    import sqlite3
+    from sp.app import config
+
+    path = tmp_path / "vault.db"
+    conn = sqlite3.connect(path)
+    deleted_column = "" if legacy else ", deleted INTEGER DEFAULT 0"
+    conn.execute(f"CREATE TABLE pages(path TEXT PRIMARY KEY, title TEXT{deleted_column})")
+    conn.executescript("""
+        CREATE TABLE links(from_path TEXT, to_path TEXT);
+        CREATE TABLE attachments(page_path TEXT, attachment_path TEXT, stored_path TEXT, updated REAL);
+    """)
+    center = "/a[?]*/center"
+    neighbor = "/b/neighbor"
+    orphan = "/a[?]*/sub/orphan"
+    outside = "/other"
+    conn.executemany("INSERT INTO pages(path,title) VALUES (?,?)",
+                     [(p, p) for p in (center, neighbor, orphan, outside, "/A[?]*/case")])
+    if not legacy:
+        conn.execute("INSERT INTO pages VALUES ('/a[?]*/deleted','Deleted',1)")
+    edges = [(center, neighbor), (neighbor, center), (center, center), (center, neighbor)]
+    conn.executemany("INSERT INTO links VALUES (?,?)", edges + [(neighbor, outside), (None, center), (center, "")])
+    conn.execute("INSERT INTO attachments VALUES (?, '/b/asset.png', 'asset.png', 0)", (neighbor,))
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(config, "_vault_db_path", lambda: path)
+    monkeypatch.setattr(config, "has_active_vault", lambda: True)
+    panel = LinkNavigatorPanel()
+    qtbot.addWidget(panel)
+    captured = {}
+    monkeypatch.setattr(panel.graph_view, "set_graph", lambda center, nodes, edges, **kw:
+                        captured.update(nodes=nodes, edges=edges))
+    lookups = []
+    batch = config.list_attachments_for_pages
+
+    def attachments(paths):
+        lookups.append(set(paths))
+        return batch(paths)
+
+    monkeypatch.setattr(config, "list_attachments_for_pages", attachments)
+    panel._show_orphans = False
+    panel.refresh(center)
+    assert [(n.path, n.degree) for n in captured["nodes"]] == [(center, 5), (neighbor, 4)]
+    assert captured["edges"] == edges
+    assert lookups == []
+    panel._toggle_orphans(True)
+    assert [n.path for n in captured["nodes"]] == [center, neighbor, orphan]
+    panel._toggle_attachments(True)
+    assert lookups == [{center, neighbor, orphan}]
+    assert captured["edges"][-1] == (neighbor, neighbor + "::attach::asset.png")

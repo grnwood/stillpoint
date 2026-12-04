@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QPlainTextEdit,
     QLabel,
+    QFrame,
     QScrollArea,
     QSplitter,
     QToolButton,
@@ -899,11 +900,49 @@ class ZoomablePreviewLabel(QLabel):
     
     def __init__(self):
         super().__init__()
+        self._source_pixmap = QPixmap()
+        self.display_size = QSize()
         self.pan_start_pos = None
         self.is_panning = False
         self._touchpad_zoom_accumulator = 0
         self.setFocusPolicy(Qt.StrongFocus)
         self.grabGesture(Qt.PinchGesture)
+
+    def set_diagram(self, pixmap: QPixmap, display_size: QSize) -> None:
+        if self.text():
+            self.clear()
+        self._source_pixmap = pixmap
+        self.display_size = display_size
+        self.setMinimumSize(display_size)
+        self.resize(display_size)
+        # Qt combines update requests between input events into one paint.
+        self.update()
+
+    def set_preview_message(self, message: str) -> None:
+        self._source_pixmap = QPixmap()
+        self.display_size = QSize()
+        self.setText(message)
+
+    def paintEvent(self, event) -> None:
+        if self._source_pixmap.isNull():
+            super().paintEvent(event)
+            return
+        QFrame.paintEvent(self, event)
+        size = self.display_size
+        canvas = QRectF((self.width() - size.width()) / 2, (self.height() - size.height()) / 2,
+                        size.width(), size.height())
+        damage = event.rect().intersected(self.contentsRect())
+        visible = canvas.intersected(QRectF(damage))
+        if visible.isEmpty():
+            return
+        sx = self._source_pixmap.width() / canvas.width()
+        sy = self._source_pixmap.height() / canvas.height()
+        source = QRectF((visible.x() - canvas.x()) * sx, (visible.y() - canvas.y()) * sy,
+                        visible.width() * sx, visible.height() * sy)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.drawPixmap(visible, self._source_pixmap, source)
+        painter.end()
 
     def keyPressEvent(self, event) -> None:
         modifiers = event.modifiers()
@@ -973,8 +1012,7 @@ class ZoomablePreviewLabel(QLabel):
     def mousePressEvent(self, event) -> None:
         """Start pan operation with the standard canvas drag buttons."""
         self.setFocus(Qt.MouseFocusReason)
-        pixmap = self.pixmap()
-        if event.button() in (Qt.MiddleButton, Qt.RightButton) and pixmap:
+        if event.button() in (Qt.MiddleButton, Qt.RightButton) and not self._source_pixmap.isNull():
             self.is_panning = True
             self.pan_start_pos = event.globalPos()
             self.setCursor(Qt.ClosedHandCursor)
@@ -1562,8 +1600,7 @@ class PlantUMLEditorWindow(QMainWindow):
     def _set_preview_loading_state(self, message: str = "Generating preview…") -> None:
         """Show a lightweight placeholder while the preview is pending."""
         try:
-            self.preview_label.setPixmap(QPixmap())
-            self.preview_label.setText(f"{message}\n\nThe window is ready. Rendering continues in the background.")
+            self.preview_label.set_preview_message(f"{message}\n\nThe window is ready. Rendering continues in the background.")
         except Exception:
             pass
 
@@ -2680,20 +2717,7 @@ B --> A: response
         size = self.preview_pixmap.size()
         new_size = QSize(max(1, int(size.width() * zoom_factor)), max(1, int(size.height() * zoom_factor)))
         
-        scaled_pixmap = self.preview_pixmap.scaledToWidth(
-            new_size.width(),
-            Qt.SmoothTransformation
-        )
-        
-        try:
-            # QScrollArea can only pan beyond the viewport when its child
-            # reflects the scaled canvas size. Mermaid and StillPoint's other
-            # diagram canvases follow the same sizing rule.
-            self.preview_label.setMinimumSize(scaled_pixmap.size())
-            self.preview_label.resize(scaled_pixmap.size())
-            self.preview_label.setPixmap(scaled_pixmap)
-        except RuntimeError:
-            pass  # Widget was deleted, ignore
+        self.preview_label.set_diagram(self.preview_pixmap, new_size)
 
     def _zoom_in_editor(self) -> None:
         """Zoom in editor text."""
@@ -2769,8 +2793,8 @@ B --> A: response
     def _preview_zoom_anchor_state(self, anchor):
         if not isinstance(anchor, QPointF) or not self.preview_pixmap:
             return None
-        displayed = self.preview_label.pixmap()
-        if displayed is None or displayed.isNull():
+        displayed = self.preview_label.display_size
+        if displayed.isEmpty():
             return None
         viewport_point = QPointF(
             self.preview_label.mapTo(self.preview_scroll.viewport(), anchor.toPoint())
@@ -2787,8 +2811,8 @@ B --> A: response
         if state is None:
             return
         viewport_point, source = state
-        displayed = self.preview_label.pixmap()
-        if displayed is None or displayed.isNull() or not self.preview_pixmap:
+        displayed = self.preview_label.display_size
+        if displayed.isEmpty() or not self.preview_pixmap:
             return
         offset_x = (self.preview_label.width() - displayed.width()) / 2.0
         offset_y = (self.preview_label.height() - displayed.height()) / 2.0

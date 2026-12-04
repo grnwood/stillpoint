@@ -6075,6 +6075,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             to_path TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_links_to ON links(to_path);
+        CREATE INDEX IF NOT EXISTS idx_links_from ON links(from_path, to_path);
         CREATE TABLE IF NOT EXISTS tasks (
             task_id TEXT PRIMARY KEY,
             path TEXT,
@@ -6138,22 +6139,35 @@ def _normalize_vault_relative_path(path: str) -> str:
 
 def list_page_attachments(page_path: str) -> list[dict]:
     """Return index rows for attachments belonging to a page."""
+    return list_attachments_for_pages([page_path]).get(page_path, [])
+
+
+def list_attachments_for_pages(page_paths: Iterable[str]) -> dict[str, list[dict]]:
+    """Read attachments for a graph neighborhood using one database connection."""
+    page_keys = {path: _normalize_vault_relative_path(path) for path in page_paths}
     db_path = _vault_db_path()
-    if not db_path:
-        return []
+    if not page_keys or not db_path:
+        return {}
+    keys = sorted(set(page_keys.values()))
+    grouped: dict[str, list[dict]] = {}
     conn = sqlite3.connect(db_path, check_same_thread=False)
     try:
-        page_key = _normalize_vault_relative_path(page_path)
-        rows = conn.execute(
-            "SELECT attachment_path, stored_path, updated FROM attachments WHERE page_path = ? ORDER BY attachment_path",
-            (page_key,),
-        ).fetchall()
-        return [
-            {"attachment_path": row[0], "stored_path": row[1], "updated": row[2]}
-            for row in rows
-        ]
+        # Leave room below the variable limit on older SQLite builds.
+        for offset in range(0, len(keys), 500):
+            batch = keys[offset:offset + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                "SELECT page_path, attachment_path, stored_path, updated FROM attachments "
+                f"WHERE page_path IN ({placeholders}) ORDER BY page_path, attachment_path",
+                batch,
+            )
+            for key, attachment, stored, updated in rows:
+                grouped.setdefault(key, []).append({
+                    "attachment_path": attachment, "stored_path": stored, "updated": updated,
+                })
     finally:
         conn.close()
+    return {path: grouped[key] for path, key in page_keys.items() if key in grouped}
 
 
 def upsert_attachment_entry(page_path: str, attachment_path: str, stored_path: str, updated: float | None = None) -> None:

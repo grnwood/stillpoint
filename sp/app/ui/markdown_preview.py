@@ -66,7 +66,7 @@ from sp.app.ui.markdown_clipboard import clipboard_from_html, clipboard_from_mar
 from sp.app.ui.reading_options import ReadingOptionsPopup, reading_source_blocks
 from sp.app.ui.toc_widget import TableOfContentsWidget
 from sp.app.ui.screen_positioning import popup_available_geometry, clamp_popup_top_left
-from sp.markdown_html import decode_vault_link_href, nearest_source_anchor, render_markdown_html
+from sp.markdown_html import decode_vault_link_href, nearest_source_line, render_markdown_html, source_block_lines
 
 
 def _reading_table_border(paper: str, header: str, border: str) -> str:
@@ -111,6 +111,11 @@ class _ReadingBrowser(QTextBrowser):
     searchRequested = Signal()
     headingPickerRequested = Signal()
     vaultPickerRequested = Signal()
+    viewportResized = Signal()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.viewportResized.emit()
 
     def leaveEvent(self, event):
         self._clipboard_view.linkHovered.emit("")
@@ -564,6 +569,7 @@ class MarkdownReadingView(QWidget):
         super().__init__(parent)
         self.preference_scope = preference_scope
         self.last_markdown = ""
+        self._anchor_lines = []
         self.last_html = ""
         self.base_directory: Path | None = None
         self._reading_background = config.load_reading_view_background()
@@ -742,8 +748,7 @@ class MarkdownReadingView(QWidget):
         self.browser.verticalScrollBar().valueChanged.connect(self._position_reader_tools)
         self.browser.horizontalScrollBar().valueChanged.connect(self._position_reader_tools)
         self.browser.document().documentLayout().documentSizeChanged.connect(self._schedule_reader_tools)
-        self.browser.viewport().installEventFilter(self)
-        QApplication.instance().installEventFilter(self)
+        self.browser.viewportResized.connect(self._schedule_reader_tools)
         self.setFocusProxy(self.browser)
         self.theme_toggle.clicked.connect(self._cycle_background)
         self._instances.add(self)
@@ -909,7 +914,10 @@ class MarkdownReadingView(QWidget):
                 if widget is not None:
                     self._focus_restore.append((widget, not widget.isHidden()))
                     widget.hide()
+            if self._focus_restore:
+                QApplication.instance().installEventFilter(self)
         else:
+            QApplication.instance().removeEventFilter(self)
             for widget, visible in self._focus_restore:
                 widget.setVisible(visible)
             self._focus_restore = []
@@ -924,9 +932,6 @@ class MarkdownReadingView(QWidget):
             self.scroll_to_source_line(source_line, anchor_global_y=screen_y)
 
     def eventFilter(self, obj, event):
-        if obj is getattr(self, "browser", None) or obj is getattr(getattr(self, "browser", None), "viewport", lambda: None)():
-            if event.type() == QEvent.Resize:
-                self._schedule_reader_tools()
         if self._focus_restore and event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
             if self.window().isActiveWindow() and QApplication.activePopupWidget() is None and not self.find_bar.isVisible():
                 self.set_focus_mode(False)
@@ -1382,8 +1387,22 @@ class MarkdownReadingView(QWidget):
     @staticmethod
     def editor_view_position(editor) -> tuple[int, int]:
         cursor = editor.textCursor()
-        if not editor.viewport().rect().intersects(editor.cursorRect(cursor)):
+        viewport = editor.viewport().rect()
+        if not viewport.intersects(editor.cursorRect(cursor)):
             cursor = editor.cursorForPosition(QPoint(12, 4))
+            # A paragraph gap has height in the reader but no source anchor.
+            # Hand off a visible paragraph together with its own screen position.
+            block = cursor.block()
+            while not block.text().strip():
+                block = block.next()
+                if not block.isValid():
+                    break
+                candidate = QTextCursor(block)
+                if not viewport.intersects(editor.cursorRect(candidate)):
+                    break
+                if block.text().strip():
+                    cursor = candidate
+                    break
         block_cursor = QTextCursor(cursor.block())
         screen_y = editor.viewport().mapToGlobal(editor.cursorRect(block_cursor).topLeft()).y()
         return cursor.blockNumber() + 1, screen_y
@@ -1549,6 +1568,7 @@ class MarkdownReadingView(QWidget):
             self._apply_palette()
             self._zoom_css_dirty = False
         self.last_markdown = markdown_text or ""
+        self._anchor_lines = source_block_lines(self.last_markdown)
         self._source_line_positions = {}
         self._source_blocks = reading_source_blocks(self.last_markdown)
         self.base_directory = Path(base_directory).resolve() if base_directory else None
@@ -1557,7 +1577,7 @@ class MarkdownReadingView(QWidget):
             self.browser.document().setBaseUrl(base_url)
         else:
             self.browser.document().setBaseUrl(QUrl())
-        body = render_markdown_html(self.last_markdown, source_anchors=True)
+        body = render_markdown_html(self.last_markdown, source_anchors=True, anchor_lines=self._anchor_lines)
         body = re.sub(
             r'<hr(?:\s+id="(?P<anchor>[^"]+)")?\s*/>',
             lambda match: (
@@ -1638,8 +1658,7 @@ class MarkdownReadingView(QWidget):
         original_positions = dict((line, position) for position, line in self._source_positions)
         self._source_line_positions = dict(original_positions)
         for source in self._source_blocks:
-            anchor = nearest_source_anchor(self.last_markdown, source.line)
-            line = int(anchor.rsplit("-", 1)[-1]) if anchor else source.line
+            line = nearest_source_line(self._anchor_lines, source.line)
             position = original_positions.get(line)
             if position is None:
                 continue
@@ -1813,9 +1832,7 @@ class MarkdownReadingView(QWidget):
             line = max((line for line in self._source_line_positions if line <= source_line), default=1)
             position = self._source_line_positions.get(line)
             return max((candidate for candidate, value in self._source_line_positions.items() if value == position), default=line)
-        anchor = nearest_source_anchor(self.last_markdown, source_line)
-        match = re.fullmatch(r"sp-source-(\d+)", anchor)
-        return int(match.group(1)) if match else 1
+        return nearest_source_line(self._anchor_lines, source_line)
 
     def current_source_line(self) -> int:
         """Return the Markdown block line nearest the reading rail marker."""
@@ -1865,7 +1882,7 @@ class MarkdownReadingView(QWidget):
         self._scroll_request_id += 1
         request_id = self._scroll_request_id
         self._pending_source_position = (source_line, anchor_global_y)
-        anchor = f"sp-source-{self.source_block_line(source_line)}" if self._source_line_positions else nearest_source_anchor(self.last_markdown, source_line)
+        anchor = f"sp-source-{self.source_block_line(source_line)}" if self._source_line_positions or self._anchor_lines else ""
         if anchor:
             def scroll_and_mark(value=anchor):
                 if request_id != self._scroll_request_id:
