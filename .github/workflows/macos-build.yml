@@ -1,4 +1,4 @@
-name: Build macOS App (zip)
+name: Build macOS Installer (DMG)
 
 on:
   push:
@@ -21,68 +21,31 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install deps
-        run: |
-          set -euo pipefail
-          python -m pip install --upgrade pip
-          pip install pyinstaller
-          pip install --no-binary charset_normalizer -r sp/requirements.txt
-
-      - name: PyInstaller build (.app)
+      - name: Build DMG using the local macOS builder
         env:
-          STILLPOINT_VERSION: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: |
           set -euo pipefail
-          python packaging/fetch_ripgrep.py
-          pyinstaller -y --clean packaging/sp-macos.spec
-          packaging/macos/build-folder-navigator-app.sh dist "${{ github.ref_name }}"
-          ls -lah dist
+          version="${RELEASE_VERSION:-$(python -c 'from sp import VERSION; print(VERSION)')}"
+          bash packaging/macos/build-macos.sh --dmg-only --version "$version"
 
-      - name: Smoke test bundle
+      - name: Verify DMG
         run: |
           set -euo pipefail
-          test -d dist/StillPoint.app
-          test -f dist/StillPoint.app/Contents/Info.plist
-          test -x dist/StillPoint.app/Contents/MacOS/StillPoint
-          test -f "dist/StillPoint Folder Navigator.app/Contents/Info.plist"
-          test -x "dist/StillPoint Folder Navigator.app/Contents/MacOS/stillpoint-folder-navigator"
-          test -n "$(find dist/StillPoint.app -type f -name rg -perm -111 -print -quit)"
-          test -x packaging/macos/stillpoint.sh
+          test -d packaging/macos/dist/StillPoint.app
+          test -d "packaging/macos/dist/StillPoint Folder Navigator.app"
+          test -s packaging/macos/dist/StillPoint-macOS.dmg
+          hdiutil verify packaging/macos/dist/StillPoint-macOS.dmg
 
-          # Ensure it's a real mac binary, not a stub script
-          file dist/StillPoint.app/Contents/MacOS/StillPoint
-          file dist/StillPoint.app/Contents/MacOS/StillPoint | grep -q "Mach-O"
-          HOST_ARCH="$(uname -m)"
-          lipo -archs dist/StillPoint.app/Contents/MacOS/StillPoint | tr ' ' '\n' | grep -qx "$HOST_ARCH"
-
-          # Sanity size check
-          SIZE=$(du -sm dist/StillPoint.app | cut -f1)
-          echo "Bundle size: ${SIZE}MB"
-          if [ "$SIZE" -lt 50 ]; then
-            echo "ERROR: Bundle is too small (${SIZE}MB), likely missing dependencies"
-            exit 1
-          fi
-
-      - name: Zip bundle
-        run: |
-          set -euo pipefail
-          rm -rf dist/bundle
-          mkdir -p dist/bundle
-          cp -R dist/StillPoint.app dist/bundle/
-          cp -R "dist/StillPoint Folder Navigator.app" dist/bundle/
-          cp packaging/macos/README.txt dist/bundle/README.txt
-          cp packaging/macos/stillpoint.sh dist/bundle/stillpoint.sh
-          test -x dist/bundle/stillpoint.sh
-          ditto -c -k --sequesterRsrc --keepParent dist/bundle StillPoint-macOS.zip
-
-      - name: Upload artifact
+      - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: StillPoint-macOS
-          path: StillPoint-macOS.zip
+          path: packaging/macos/dist/StillPoint-macOS.dmg
+          if-no-files-found: error
 
-      - name: Upload to GitHub Release
+      - name: Upload DMG to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash packaging/upload-release-asset.sh StillPoint-macOS.zip
+        run: bash packaging/upload-release-asset.sh packaging/macos/dist/StillPoint-macOS.dmg

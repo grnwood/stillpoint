@@ -928,6 +928,14 @@ def main() -> None:
     if args.startup_smoke_report:
         # Packaging checks must never read or overwrite the runner's preferences.
         config.GLOBAL_CONFIG = Path(args.startup_smoke_report).parent / "preferences.json"
+        if sys.stdout is None or sys.stderr is None:
+            # Windows windowed bundles have no standard streams. Keep server
+            # exceptions and lifecycle logs available to the packaging check.
+            output = open(Path(args.startup_smoke_report).parent / "startup.log", "a", encoding="utf-8", buffering=1)
+            if sys.stdout is None:
+                sys.stdout = output
+            if sys.stderr is None:
+                sys.stderr = output
         from PySide6.QtCore import QSettings
         QSettings.setDefaultFormat(QSettings.IniFormat)
         QSettings.setPath(QSettings.IniFormat, QSettings.UserScope,
@@ -1077,6 +1085,9 @@ def main() -> None:
         local_auth_token=local_ui_token,
         embedded_server_admin_password=server_admin_password
     )
+    if args.startup_smoke_report:
+        from sp.app.qt_runtime import install_startup_smoke_error_handlers
+        install_startup_smoke_error_handlers(window, args.startup_smoke_report)
     phase_started_at = _record_startup_phase(
         "main_window", phase_started_at, startup_started_at
     )

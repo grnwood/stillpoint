@@ -81,3 +81,20 @@ def write_runtime_info(path, **extra):
     temporary = target.with_name(target.name + f".{os.getpid()}.tmp")
     temporary.write_text(json.dumps(info, indent=2), encoding="utf-8")
     temporary.replace(target)
+
+
+def install_startup_smoke_error_handlers(window, report_path):
+    """Report unattended startup errors instead of waiting inside a modal dialog."""
+    def fail(message, exc=None):
+        response = getattr(exc, "response", None)
+        detail = dict(message=message, exception=str(exc) if exc is not None else None)
+        if response is not None:
+            detail.update(status=response.status_code, body=response.text,
+                          url=str(response.request.url))
+        write_runtime_info(report_path, responsive=False, error=detail)
+        raise RuntimeError(f"Startup smoke check failed: {detail}") from exc
+
+    window._alert = lambda message: fail(message)
+    window._alert_api_error = lambda exc, fallback: fail(fallback, exc)
+    window._alert_issue_report = lambda message, exception, stacktrace: fail(
+        f"{message}\n{exception}\n{stacktrace}")

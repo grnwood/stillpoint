@@ -2,7 +2,9 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from sp.app import qt_runtime
@@ -39,6 +41,23 @@ def test_runtime_report_identifies_compiled_modules(tmp_path):
     assert info["bindings"]["PySide6.QtGui"]["path"] == qt_runtime.QtGui.__file__
 
 
+def test_unattended_api_error_records_response_instead_of_opening_dialog(tmp_path):
+    report = tmp_path / "responsive.json"
+    window = SimpleNamespace()
+    qt_runtime.install_startup_smoke_error_handlers(window, report)
+    request = httpx.Request("POST", "http://127.0.0.1:8765/api/vault/select")
+    response = httpx.Response(500, json={"detail": "Failed to initialize vault: database is locked"},
+                              request=request)
+    error = httpx.HTTPStatusError("Server error", request=request, response=response)
+    with pytest.raises(RuntimeError, match="Failed to set vault"):
+        window._alert_api_error(error, "Failed to set vault")
+    info = json.loads(report.read_text())
+    assert not info["responsive"]
+    assert info["error"]["status"] == 500
+    assert "database is locked" in info["error"]["body"]
+    assert info["error"]["url"].endswith("/api/vault/select")
+
+
 def smoke_module():
     path = Path(__file__).resolve().parents[1] / "packaging/windows_startup_smoke.py"
     spec = importlib.util.spec_from_file_location("windows_startup_smoke", path)
@@ -67,3 +86,21 @@ def test_bundle_check_requires_matching_runtime_and_responsive_page(monkeypatch,
             smoke.run_check(Path("stillpoint.exe"), "6.11.2")
     else:
         smoke.run_check(Path("stillpoint.exe"), "6.11.2")
+
+
+def test_failed_process_emits_report_and_startup_log(monkeypatch, capsys):
+    smoke = smoke_module()
+    def launch(arguments, **kwargs):
+        target = Path(arguments[-1])
+        if "--runtime-info" in arguments:
+            target.write_text(json.dumps(dict(pyside="6.11.2", shiboken="6.11.2", qt="6.11.2", bindings={})))
+            return subprocess.CompletedProcess(arguments, 0)
+        target.write_text(json.dumps(dict(responsive=False, error="API selection failed")))
+        (target.parent / "startup.log").write_text("Detailed API exception")
+        raise subprocess.CalledProcessError(1, arguments)
+    monkeypatch.setattr(smoke.subprocess, "run", launch)
+    with pytest.raises(subprocess.CalledProcessError):
+        smoke.run_check(Path("stillpoint.exe"), "6.11.2")
+    output = capsys.readouterr().out
+    assert "API selection failed" in output
+    assert "Detailed API exception" in output

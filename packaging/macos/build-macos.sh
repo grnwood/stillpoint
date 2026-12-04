@@ -4,7 +4,8 @@
 
 # Usage:
 #   ./build-macos.sh                    # Build ZIP and DMG
-#   ./build-macos.sh --zip-only         # Build only the ZIP used by GitHub Actions
+#   ./build-macos.sh --zip-only         # Build only the ZIP
+#   ./build-macos.sh --dmg-only         # Build only the DMG used by GitHub Actions
 #   ./build-macos.sh --version v1.2.3   # Override the embedded release version
 
 set -euo pipefail
@@ -13,16 +14,23 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 BUILD_DMG=1
+BUILD_ZIP=1
 VERSION=""
 
 usage() {
-  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,9p' "$SCRIPT_DIR/build-macos.sh" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --zip-only)
       BUILD_DMG=0
+      BUILD_ZIP=1
+      shift
+      ;;
+    --dmg-only)
+      BUILD_DMG=1
+      BUILD_ZIP=0
       shift
       ;;
     --version)
@@ -104,6 +112,7 @@ test -d "$FOLDER_NAV_APP"
 test -x "$FOLDER_NAV_EXECUTABLE"
 test -f "$MAIN_APP/Contents/Info.plist"
 test -x "$MAIN_APP/Contents/MacOS/StillPoint"
+test -n "$(find "$MAIN_APP" -type f -name rg -perm -111 -print -quit)"
 test -x ../../packaging/macos/stillpoint.sh
 
 MAIN_BINARY_TYPE="$(file "$MAIN_APP/Contents/MacOS/StillPoint")"
@@ -124,17 +133,19 @@ if (( BUNDLE_SIZE_MB < 50 )); then
   exit 1
 fi
 
-rm -rf "$BUNDLE_DIR"
-mkdir -p "$BUNDLE_DIR"
-cp -R "$MAIN_APP" "$BUNDLE_DIR/"
-cp -R "$FOLDER_NAV_APP" "$BUNDLE_DIR/"
-cp ../../packaging/macos/README.txt "$BUNDLE_DIR/README.txt"
-cp ../../packaging/macos/stillpoint.sh "$BUNDLE_DIR/stillpoint.sh"
-test -x "$BUNDLE_DIR/stillpoint.sh"
+if (( BUILD_ZIP )); then
+  rm -rf "$BUNDLE_DIR"
+  mkdir -p "$BUNDLE_DIR"
+  cp -R "$MAIN_APP" "$BUNDLE_DIR/"
+  cp -R "$FOLDER_NAV_APP" "$BUNDLE_DIR/"
+  cp ../../packaging/macos/README.txt "$BUNDLE_DIR/README.txt"
+  cp ../../packaging/macos/stillpoint.sh "$BUNDLE_DIR/stillpoint.sh"
+  test -x "$BUNDLE_DIR/stillpoint.sh"
 
-rm -f "$ZIP_PATH"
-ditto -c -k --sequesterRsrc --keepParent "$BUNDLE_DIR" "$ZIP_PATH"
-echo "Created: $ZIP_PATH"
+  rm -f "$ZIP_PATH"
+  ditto -c -k --sequesterRsrc --keepParent "$BUNDLE_DIR" "$ZIP_PATH"
+  echo "Created: $ZIP_PATH"
+fi
 
 if (( BUILD_DMG )); then
   DMG_STAGE="$OUTPUT_DIR/dmg"

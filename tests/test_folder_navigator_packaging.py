@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 
@@ -32,7 +33,12 @@ def test_desktop_bundles_require_pinned_ripgrep() -> None:
 
     for workflow_name in ("windows-build.yml", "linux-build.yml", "macos-build.yml"):
         workflow = (ROOT / ".github" / "workflows" / workflow_name).read_text()
-        assert "python packaging/fetch_ripgrep.py" in workflow
+        if workflow_name == "macos-build.yml":
+            assert "bash packaging/macos/build-macos.sh --dmg-only" in workflow
+            builder = (ROOT / "packaging/macos/build-macos.sh").read_text()
+            assert '"$VENV_PYTHON" ../../packaging/fetch_ripgrep.py' in builder
+        else:
+            assert "python packaging/fetch_ripgrep.py" in workflow
 
 
 def test_ripgrep_fetch_manifest_covers_release_platforms() -> None:
@@ -83,8 +89,10 @@ def test_macos_bundle_includes_companion_launcher_and_icon() -> None:
     assert "FolderNavigator.icns" in launcher_script
     assert "app.stillpoint.foldernavigator" in launcher_script
     assert 'exec "$STILLPOINT_EXECUTABLE" --folder-navigator "$@"' in launcher_script
-    assert "build-folder-navigator-app.sh dist" in workflow
-    assert 'cp -R "dist/StillPoint Folder Navigator.app" dist/bundle/' in workflow
+    assert "bash packaging/macos/build-macos.sh --dmg-only" in workflow
+    assert 'cp -R "$FOLDER_NAV_APP" "$DMG_STAGE/"' in script
+    assert "path: packaging/macos/dist/StillPoint-macOS.dmg" in workflow
+    assert "upload-release-asset.sh packaging/macos/dist/StillPoint-macOS.dmg" in workflow
 
 
 def test_macos_companion_builder_creates_app_in_requested_output(tmp_path: Path) -> None:
@@ -92,7 +100,7 @@ def test_macos_companion_builder_creates_app_in_requested_output(tmp_path: Path)
     subprocess.run(
         [str(script), str(tmp_path), "1.2.3"],
         check=True,
-        env={**os.environ, "PLUTIL_BIN": "/bin/true"},
+        env={**os.environ, "PLUTIL_BIN": shutil.which("true")},
     )
 
     app = tmp_path / "StillPoint Folder Navigator.app"

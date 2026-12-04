@@ -13,7 +13,8 @@ def run_check(executable, expected_qt):
         runtime = root / "runtime.json"
         report = root / "responsive.json"
         crash_log = root / "faulthandler.log"
-        env = {**os.environ, "STILLPOINT_FAULTHANDLER_LOG": str(crash_log)}
+        env = {**os.environ, "STILLPOINT_FAULTHANDLER_LOG": str(crash_log),
+               "SP_LOG_API_SERVER": "1"}
         try:
             subprocess.run([str(executable), "--runtime-info", str(runtime)],
                            env=env, timeout=30, check=True)
@@ -35,8 +36,10 @@ def run_check(executable, expected_qt):
                 raise RuntimeError(f"Fresh vault was not loaded: {result}")
             print(f"Fresh vault loaded and Qt timers responsive: {result['page']}")
         except Exception:
-            if crash_log.exists():
-                print(crash_log.read_text(encoding="utf-8", errors="replace"), flush=True)
+            for diagnostic in (report, root / "startup.log", crash_log):
+                if diagnostic.exists():
+                    print(f"--- {diagnostic.name} ---", flush=True)
+                    print(diagnostic.read_text(encoding="utf-8", errors="replace"), flush=True)
             raise
 
 
