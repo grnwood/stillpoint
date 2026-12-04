@@ -5257,7 +5257,7 @@ def test_specialized_editor_labels_are_extension_specific():
         (".mmd", "Open with Mermaid Editor"),
     ],
 )
-def test_diagram_enter_and_double_click_open_specialized_editor_by_default(
+def test_diagram_enter_focuses_preview_and_double_click_opens_editor(
         tmp_path, monkeypatch, app, suffix, editor_label):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -5270,14 +5270,43 @@ def test_diagram_enter_and_double_click_open_specialized_editor_by_default(
     window.show()
     opened = []
     monkeypatch.setattr(window, "_open_specialized_editor", opened.append)
+    monkeypatch.setattr(window, "_load_diagram_preview", lambda *_args, **_kwargs: None)
     index = window.model.index(str(source))
     window.tree.setCurrentIndex(index)
     window.tree.setFocus()
 
-    QTest.keyClick(window.tree, Qt.Key_Return)
+    QTest.keyClick(window.tree, Qt.Key_Return, Qt.ShiftModifier)
+    assert opened == []
+    tab = window.active_tab()
+    assert tab.path == source
+    assert tab.pinned
+    from PySide6.QtGui import QImage
+    image = QImage(2400, 1600, QImage.Format_ARGB32)
+    image.fill(Qt.white)
+    window._show_diagram_preview(source, window._diagram_preview_signature(source),
+                                 None, image, None)
+    app.processEvents()
+    viewer = tab.viewer
+    assert viewer.hasFocus(), (window.focusWidget(), window.tabs, tab.property("folderNavigatorPendingContentFocus"))
+    viewer._vi_enabled = True
+    viewer.actual()
+    app.processEvents()
+    for key, modifiers in ((Qt.Key_J, Qt.ShiftModifier), (Qt.Key_Down, Qt.ShiftModifier)):
+        before = viewer.zoom
+        QTest.keyClick(viewer, key, modifiers)
+        assert viewer.zoom < before
+    for key in (Qt.Key_K, Qt.Key_Up):
+        before = viewer.zoom
+        QTest.keyClick(viewer, key, Qt.ShiftModifier)
+        assert viewer.zoom > before
+    for key in (Qt.Key_J, Qt.Key_Down):
+        bar = viewer.scroll.verticalScrollBar()
+        bar.setValue(0)
+        QTest.keyClick(viewer, key)
+        assert bar.value() > 0
     window.tree.doubleClicked.emit(index)
 
-    assert opened == [source, source]
+    assert opened == [source]
     menu = window._create_tree_context_menu(index)
     labels = [action.text() for action in menu.actions() if not action.isSeparator()]
     assert labels[:3] == [
@@ -5397,7 +5426,7 @@ def test_diagram_selection_renders_preview_and_refreshes_after_disk_save(
     }
     assert set(export_actions) == {
         "Export as SVG…", "Export as PNG…", "Copy SVG", "Copy PNG",
-        "Reveal in Folder",
+        "Reveal in Folder", open_label,
     }
     export_actions["Copy PNG"].trigger()
     assert not app.clipboard().pixmap().isNull()

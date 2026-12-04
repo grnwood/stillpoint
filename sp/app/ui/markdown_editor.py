@@ -10744,6 +10744,12 @@ class MarkdownEditor(QTextEdit):
 
     def _apply_scroll_past_end_margin(self, load_token: Optional[int] = None) -> None:
         """Add bottom margin to the document so the view can scroll past the last line."""
+        from sp.app.qt_runtime import needs_windows_text_frame_workaround
+        if needs_windows_text_frame_workaround():
+            # Optional scroll padding must not enter the 6.12 Shiboken parent
+            # cycle traversal. A Python exception handler cannot stop that loop.
+            self._scroll_margin_retry_pending = False
+            return
         if not self._editor_alive:
             self._scroll_margin_retry_pending = False
             return

@@ -53,6 +53,7 @@ class VoiceNoteDialog(AudioWindow):
 
     def __init__(self, parent, page_name: str, save_attachment, *, auth_prompt=None):
         super().__init__(parent)
+        self.enable_desktop_recording_controls()
         self.setWindowTitle("Record voice note")
         microphone_icon = QIcon(str(ASSETS / "microphone.svg"))
         self.setWindowIcon(microphone_icon)

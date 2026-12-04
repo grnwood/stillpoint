@@ -993,6 +993,14 @@ class AttachmentsPanel(QWidget):
                                 launch_position=QCursor.pos() if launch_position is None else launch_position)
 
     def _record_attachment(self, kind: str, *, auto_start=False, global_only=False, launch_position=None):
+        if global_only and sys.platform == "darwin" and QApplication.platformName() == "cocoa":
+            from sp.app.recorder_companion import present_recorder
+            companion = present_recorder(self.window(), kind, auto_start=auto_start,
+                                         anchor=launch_position or QCursor.pos())
+            if kind == "screen":
+                self._global_screen_dialog = companion
+                companion.exited.connect(lambda: setattr(self, "_global_screen_dialog", None))
+            return companion
         page = None if global_only else self.current_page_path
         if page is None and not global_only and kind == "voice":
             return

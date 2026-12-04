@@ -3286,6 +3286,7 @@ class ImageView(QWidget):
         self._fitting = False
         self._last_fit_size = None
         self._diagram_preview = bool(svg_text) or bool(diagram_preview)
+        self._vi_enabled = config.load_vi_mode_enabled()
         if self._diagram_preview:
             self.setFocusPolicy(Qt.StrongFocus)
         layout = QVBoxLayout(self)
@@ -3397,6 +3398,9 @@ class ImageView(QWidget):
     def _diagram_menu(self):
         menu = QMenu(self)
         apply_menu_theme(menu, self)
+        if hasattr(self, "open_button"):
+            menu.addAction(self.open_button.text(), self.open_button.click)
+            menu.addSeparator()
         menu.addAction("Export as SVG…", self.export_svg)
         menu.addAction("Export as PNG…", self.export_png)
         menu.addSeparator()
@@ -3469,6 +3473,30 @@ class ImageView(QWidget):
         """Claim keyboard focus after direct interaction with a diagram."""
         if self._diagram_preview:
             self.setFocus(Qt.MouseFocusReason)
+
+    def keyPressEvent(self, event):
+        if self._diagram_preview:
+            key = event.key()
+            modifiers = event.modifiers() & ~Qt.KeypadModifier
+            vi_key = self._vi_enabled and key in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L)
+            if modifiers == Qt.ShiftModifier and (key in (Qt.Key_Up, Qt.Key_Down)
+                                                  or (vi_key and key in (Qt.Key_J, Qt.Key_K))):
+                (self.zoom_in if key in (Qt.Key_Up, Qt.Key_K) else self.zoom_out)()
+                event.accept()
+                return
+            directions = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0),
+                          Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
+            if vi_key:
+                directions.update({Qt.Key_H: (-1, 0), Qt.Key_L: (1, 0),
+                                   Qt.Key_K: (0, -1), Qt.Key_J: (0, 1)})
+            if modifiers == Qt.NoModifier and key in directions:
+                dx, dy = directions[key]
+                for bar, direction in ((self.scroll.horizontalScrollBar(), dx),
+                                       (self.scroll.verticalScrollBar(), dy)):
+                    bar.setValue(bar.value() + direction * max(20, bar.singleStep()))
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
     def _schedule_fit(self):
         if self._fit_mode and not self._fit_scheduled:
@@ -6800,9 +6828,6 @@ class Window(QMainWindow):
         """Open a tree selection and hand keyboard control to its editor."""
         self._cancel_pending_tree_markdown()
         path = Path(path)
-        if path.suffix.casefold() in {".puml", ".mmd"}:
-            self._open_specialized_editor(path)
-            return
         self.open_file(path, pinned=pinned)
         tab = self.active_tab()
         if tab and tab.editor:
@@ -6811,6 +6836,10 @@ class Window(QMainWindow):
 
     def _tree_double_clicked(self, index):
         if index.isValid() and not self.model.isDir(index):
+            path = Path(self.model.filePath(index))
+            if path.suffix.casefold() in {".puml", ".mmd"}:
+                self._open_specialized_editor(path)
+                return
             self._open_tree_file(self.model.filePath(index), True)
 
     def open_file(self, path: Path, pinned=False, line=None, defer_enhancements=False,
@@ -7735,6 +7764,13 @@ class Window(QMainWindow):
         tab.preview_signature = signature
         self._finish_preview_loading(tab)
         current = getattr(tab, "viewer", None)
+        focused = self.focusWidget()
+        focus_preview = tab is self.active_tab() and (
+            (bool(tab.property("folderNavigatorPendingContentFocus")) and
+             (focused is None or focused is self.tabs or self.tabs.isAncestorOf(focused)))
+            or focused is self.tabs or (current is not None and focused is not None
+                                    and (focused is current or current.isAncestorOf(focused)))
+        )
         if current is not None:
             if isinstance(current, ImageView) and current.svg_export is not None:
                 current.svg_export.cancel()
@@ -7771,8 +7807,16 @@ class Window(QMainWindow):
         self._install_preview_context_menu(tab, tab.viewer)
         tab.notice.hide()
         self._record_preview_visible(path, "diagram")
-        if tab is self.active_tab() and self.focusWidget() is self.tabs:
+        tab.setProperty("folderNavigatorPendingContentFocus", False)
+        if focus_preview:
             tab.viewer.setFocus(Qt.OtherFocusReason)
+            def finish_focus():
+                if (tab is self.active_tab() and tab.viewer is not None
+                        and (self.focusWidget() in (self.tabs, self.tabs.tabBar(), tab.viewer)
+                             or (self.focusWidget() is not None
+                                 and tab.isAncestorOf(self.focusWidget())))):
+                    tab.viewer.setFocus(Qt.OtherFocusReason)
+            QTimer.singleShot(0, tab.viewer, finish_focus)
 
     @staticmethod
     def _diagram_editor_label(path):
@@ -11401,6 +11445,9 @@ class Window(QMainWindow):
                 menu = create_standard()
         if menu is None:
             menu = QMenu(self)
+        specialized_label = self._specialized_editor_label(tab.path)
+        if specialized_label:
+            menu.addAction(specialized_label, lambda: self._open_specialized_editor(tab.path))
         if menu.actions() and not menu.actions()[-1].isSeparator():
             menu.addSeparator()
         menu.addAction("Reveal in Folder", lambda: self.reveal_tree(tab.path))

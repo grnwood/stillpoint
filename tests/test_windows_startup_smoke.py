@@ -1,0 +1,69 @@
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from sp.app import qt_runtime
+
+
+def test_affected_windows_binding_never_enters_root_frame(qtbot, monkeypatch):
+    from sp.app.ui.markdown_editor import MarkdownEditor
+    editor = MarkdownEditor()
+    qtbot.addWidget(editor)
+    monkeypatch.setattr(qt_runtime.sys, "platform", "win32")
+    monkeypatch.setattr(qt_runtime, "_qtgui_version", lambda: "6.12.1")
+    monkeypatch.setattr(editor, "document", lambda: pytest.fail("would enter native rootFrame traversal"))
+    editor._scroll_margin_retry_pending = True
+    editor._apply_scroll_past_end_margin()
+    assert not editor._scroll_margin_retry_pending
+
+
+@pytest.mark.parametrize("platform,version,required", [
+    ("win32", (6, 12, 0), True), ("win32", (6, 12, 1), True),
+    ("win32", (6, 11, 2), False), ("darwin", (6, 12, 1), False),
+])
+def test_workaround_uses_compiled_binding_version(monkeypatch, platform, version, required):
+    monkeypatch.setattr(qt_runtime.sys, "platform", platform)
+    monkeypatch.setattr(qt_runtime, "_qtgui_version", lambda: ".".join(map(str, version)))
+    assert qt_runtime.needs_windows_text_frame_workaround() is required
+
+
+def test_runtime_report_identifies_compiled_modules(tmp_path):
+    report = tmp_path / "runtime.json"
+    qt_runtime.write_runtime_info(report, responsive=True)
+    info = json.loads(report.read_text())
+    assert info["responsive"]
+    assert info["bindings"]["PySide6.QtGui"]["version"] == qt_runtime._qtgui_version()
+    assert info["bindings"]["PySide6.QtGui"]["path"] == qt_runtime.QtGui.__file__
+
+
+def smoke_module():
+    path = Path(__file__).resolve().parents[1] / "packaging/windows_startup_smoke.py"
+    spec = importlib.util.spec_from_file_location("windows_startup_smoke", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("actual_version", ["6.11.2", "6.12.1"])
+def test_bundle_check_requires_matching_runtime_and_responsive_page(monkeypatch, actual_version):
+    smoke = smoke_module()
+    def launch(arguments, **kwargs):
+        target = Path(arguments[-1])
+        if "--runtime-info" in arguments:
+            info = dict(pyside=actual_version, shiboken=actual_version, qt=actual_version,
+                        bindings={"PySide6.QtGui": dict(version=actual_version)})
+        else:
+            assert "--vault" in arguments
+            assert kwargs["timeout"] == 60
+            info = dict(responsive=True, page="/Fresh Vault/Fresh Vault.md")
+        target.write_text(json.dumps(info))
+        return subprocess.CompletedProcess(arguments, 0)
+    monkeypatch.setattr(smoke.subprocess, "run", launch)
+    if actual_version == "6.12.1":
+        with pytest.raises(RuntimeError, match="Frozen Qt runtime differs"):
+            smoke.run_check(Path("stillpoint.exe"), "6.11.2")
+    else:
+        smoke.run_check(Path("stillpoint.exe"), "6.11.2")

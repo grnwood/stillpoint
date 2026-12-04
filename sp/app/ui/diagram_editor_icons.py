@@ -21,6 +21,7 @@ _ICON_STEMS = {
     "quick_capture": "StillPoint",
     "screen_capture": "StillPoint",
     "clipboard": "StillPoint",
+    "recorder": "StillPoint",
     "link_navigator": "LinkNavigator",
     "tasks": "Tasks",
     "calendar": "Calendar",
@@ -37,6 +38,7 @@ _DISPLAY_NAMES = {
     "quick_capture": "StillPoint Quick Capture",
     "screen_capture": "StillPoint Region Capture",
     "clipboard": "StillPoint Clipboard",
+    "recorder": "StillPoint Recorder",
     "link_navigator": "StillPoint Link Navigator",
     "tasks": "StillPoint Tasks",
     "calendar": "StillPoint Calendar",
@@ -64,7 +66,7 @@ def _icon_candidates(editor: str) -> list[Path]:
     except KeyError as exc:
         raise ValueError(f"Unknown diagram editor: {editor}") from exc
 
-    png = f"linux-png/{'stillpoint' if editor in ('quick_capture', 'screen_capture', 'clipboard') else editor}-512x512.png"
+    png = f"linux-png/{'stillpoint' if editor in ('quick_capture', 'screen_capture', 'clipboard', 'recorder') else editor}-512x512.png"
     if sys.platform == "win32":
         names = (f"{stem}.ico", png)
     elif sys.platform == "darwin":

@@ -34,7 +34,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           python -m pip install pytest-qt
-          python -m pytest -q tests/test_open_vault_dialog.py tests/test_qt_text_ownership.py
+          python -m pytest -q tests/test_open_vault_dialog.py tests/test_qt_text_ownership.py tests/test_windows_startup_smoke.py
 
       - name: PyInstaller build
         run: |
@@ -48,19 +48,7 @@ jobs:
 
       - name: Runtime smoke test (stillpoint startup)
         run: |
-          $exe = "dist/stillpoint/stillpoint.exe"
-          $proc = Start-Process -FilePath $exe -PassThru
-          Start-Sleep -Seconds 8
-
-          if ($proc.HasExited) {
-            if ($proc.ExitCode -ne 0) {
-              throw "stillpoint.exe exited early with non-zero code $($proc.ExitCode)"
-            }
-            Write-Host "stillpoint.exe exited cleanly during smoke window."
-          } else {
-            Stop-Process -Id $proc.Id -Force
-            Write-Host "stillpoint.exe started successfully and was terminated after smoke timeout."
-          }
+          python packaging/windows_startup_smoke.py dist/stillpoint/stillpoint.exe --expected-qt 6.11.2
 
       - name: Generate Inno version include
         run: |

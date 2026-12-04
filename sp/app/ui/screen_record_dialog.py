@@ -64,6 +64,7 @@ class ScreenRecordDialog(AudioWindow):
 
     def __init__(self, parent, page_name: str, save_attachment, *, launch_position=None):
         super().__init__(parent)
+        self.enable_desktop_recording_controls()
         self.setWindowTitle("Record screen")
         self.setWindowIcon(QIcon(str(ASSETS / "video-record.svg")))
         self.setAttribute(Qt.WA_DeleteOnClose)

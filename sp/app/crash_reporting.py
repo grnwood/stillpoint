@@ -10,6 +10,13 @@ import tempfile
 _FAULTHANDLER_FILE = None
 
 
+def arm_startup_timeout(seconds=20):
+    """Capture Python frames if a packaging startup check freezes in native code."""
+    if _FAULTHANDLER_FILE is not None:
+        import faulthandler
+        faulthandler.dump_traceback_later(seconds, file=_FAULTHANDLER_FILE)
+
+
 def enable_faulthandler_log() -> Path | None:
     """Append fatal Python/native crash traces to StillPoint's shared log."""
     global _FAULTHANDLER_FILE

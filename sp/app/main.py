@@ -435,6 +435,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="Run StillPoint in API server-only mode (no UI).",
     )
     parser.add_argument("--vault", help="Path to a vault to open at startup.")
+    parser.add_argument("--runtime-info", help=argparse.SUPPRESS)
+    parser.add_argument("--startup-smoke-report", help=argparse.SUPPRESS)
     parser.add_argument("--open-page", help="Vault-relative page to open after startup.")
     parser.add_argument(
         "--vault-ref",
@@ -919,6 +921,22 @@ def main() -> None:
         from sp.app.ui.task_board import main as task_board_main
         raise SystemExit(task_board_main(sys.argv[2:]))
     args = _parse_args(sys.argv[1:])
+    if args.runtime_info:
+        from sp.app.qt_runtime import write_runtime_info
+        write_runtime_info(args.runtime_info)
+        return
+    if args.startup_smoke_report:
+        # Packaging checks must never read or overwrite the runner's preferences.
+        config.GLOBAL_CONFIG = Path(args.startup_smoke_report).parent / "preferences.json"
+        from PySide6.QtCore import QSettings
+        QSettings.setDefaultFormat(QSettings.IniFormat)
+        QSettings.setPath(QSettings.IniFormat, QSettings.UserScope,
+                          str(Path(args.startup_smoke_report).parent))
+        from sp.app.crash_reporting import arm_startup_timeout
+        arm_startup_timeout()
+    if sys.platform == "win32":
+        from sp.app.qt_runtime import write_runtime_info
+        write_runtime_info(Path(tempfile.gettempdir()) / "stillpoint-runtime.json")
 
     if args.mermaid_renderer:
         from sp.app.mermaid_renderer_process import main as mermaid_renderer_main
@@ -1106,6 +1124,16 @@ def main() -> None:
                 ),
             )
             _sp("Main window open.")
+            if args.startup_smoke_report:
+                from sp.app.qt_runtime import write_runtime_info
+                def report_responsive_startup():
+                    loaded = bool(window.current_path and window.editor.toPlainText().strip())
+                    write_runtime_info(args.startup_smoke_report, responsive=loaded,
+                                       page=window.current_path)
+                    qt_app.exit(0 if loaded else 1)
+                # This must execute after initial-file and editor-layout timers;
+                # an alive but frozen process cannot write a passing report.
+                QTimer.singleShot(2000, window, report_responsive_startup)
             rc = qt_app.exec()
             uptime = time.time() - start_ts
             if rc == 0:
