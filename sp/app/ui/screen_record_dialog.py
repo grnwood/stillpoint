@@ -87,7 +87,8 @@ class ScreenRecordDialog(AudioWindow):
         self._show_recording_bar = self._bar_settings.value("screenRecording/showBar", True, type=bool)
         self._wayland = QGuiApplication.platformName().lower().startswith("wayland")
         self._x11 = sys.platform.startswith("linux") and QGuiApplication.platformName().lower() == "xcb"
-        if self._x11:
+        self._macos = sys.platform == "darwin" and QGuiApplication.platformName() == "cocoa"
+        if self._x11 or self._macos:
             # Changing native window flags after QVideoWidget has rendered can
             # crash Mesa's GLX renderer. Set the hint before the first preview.
             self.setWindowFlag(Qt.WindowStaysOnTopHint)
@@ -501,7 +502,7 @@ class ScreenRecordDialog(AudioWindow):
             self._hotkeys.close()
         self._placing_bar = True
         self._is_compact = compact
-        if not self._x11:
+        if not self._x11 and not self._macos:
             self.setWindowFlag(Qt.WindowStaysOnTopHint, compact)
             self.setWindowFlag(Qt.FramelessWindowHint, compact)
         for widget in (self.heading, self.destination, self.settings, self.video,

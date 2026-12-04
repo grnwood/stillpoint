@@ -22727,7 +22727,6 @@ class MainWindow(QMainWindow):
         if page is not None:
             if panel.current_page_path != page:
                 panel.set_page(page)
-            self._focus_attachments_tab()
             panel._record_screen(auto_start=auto_start, launch_position=launch_position)
         else:
             panel._record_screen(auto_start=auto_start, global_only=True, launch_position=launch_position)
@@ -22740,7 +22739,6 @@ class MainWindow(QMainWindow):
         if not self.current_path:
             self.statusBar().showMessage("Open a page to record a voice note", 3000)
             return
-        self._focus_attachments_tab()
         return panel._record_voice_note()
 
     def _focus_attachments_tab(self) -> None:

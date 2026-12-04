@@ -544,6 +544,7 @@ class ClipboardManager(QObject):
         self._server.newConnection.connect(self._show_from_peer)
         self._history = ClipboardHistory(config.GLOBAL_CONFIG.with_name(".stillpoint_clipboard_pins"))
         self._picker = None
+        self._companion = None
         self._last_entry = None
         self._restoring = False
         self._sequence = None
@@ -655,7 +656,8 @@ class ClipboardManager(QObject):
             os.environ["XDG_ACTIVATION_TOKEN"] = token
         try:
             self._show(QCursor.pos())
-            self._hotkeys.activate_window(self._picker)
+            if self._picker is not None:
+                self._hotkeys.activate_window(self._picker)
         finally:
             if token and previous is None:
                 os.environ.pop("XDG_ACTIVATION_TOKEN", None)
@@ -663,11 +665,25 @@ class ClipboardManager(QObject):
                 os.environ["XDG_ACTIVATION_TOKEN"] = previous
 
     def _show(self, anchor):
+        if sys.platform == "darwin" and self._app.platformName() == "cocoa":
+            from sp.app.clipboard_companion import ClipboardCompanion
+            if self._companion is None:
+                companion = ClipboardCompanion(self, anchor)
+                self._companion = companion
+                companion.exited.connect(lambda: self._companion_exited(companion))
+            self._companion.present()
+            return
         if self._picker is None:
             self._picker = ClipboardPicker(self._history, self._set_clipboard)
         self._picker.present(anchor, vi_keys=config.load_vi_mode_enabled())
 
+    def _companion_exited(self, companion):
+        if self._companion is companion:
+            self._companion = None
+
     def close(self):
+        if self._companion is not None:
+            self._companion.close()
         self._register.stop()
         if self._lock.isLocked():
             self._poll.stop()

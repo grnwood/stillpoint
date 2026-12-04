@@ -488,12 +488,16 @@ class OpenVaultDialog(PickerDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Open Vault")
-        if sys.platform == "darwin":
-            # At startup the main window is still hidden. A Cocoa popup tied
-            # to that hidden parent cannot reliably become the keyboard window.
+        if sys.platform in {"darwin", "win32"}:
+            # A startup picker must survive activation of its child dialogs.
+            # Windows native folder dialogs dismiss Qt.Popup windows; Cocoa
+            # popups tied to a hidden main window cannot take keyboard focus.
             self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setModal(True)
         self.resize(520, 520)
+        # Startup opens this picker before the main window is visible. Closing
+        # it must return the selection, rather than request application exit.
+        self.setAttribute(Qt.WA_QuitOnClose, False)
 
         self.local_vaults: list[dict[str, str]] = vaults if vaults is not None else config.load_known_vaults()
         local_homebase_paths = self._reload_homebase_vaults()
@@ -1373,6 +1377,7 @@ class OpenVaultDialog(PickerDialog):
             config.upsert_homebase_vault_profile(profile)
             self._reload_homebase_vaults()
             self._refresh_local_list(select_id=profile.get("id"))
+            self._accept_current()
             return
         self._seed_new_vault(Path(result["path"]))
         self.local_vaults = [v for v in self.local_vaults if v.get("path") != result["path"]]
@@ -1380,6 +1385,7 @@ class OpenVaultDialog(PickerDialog):
         self._mark_local_vault_modes()
         config.remember_vault(result["path"], result["name"])
         self._refresh_local_list(select_path=result["path"])
+        self._accept_current()
 
     def _configure_homebase_vault_from_local_metadata(
         self,

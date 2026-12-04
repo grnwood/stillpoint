@@ -7,6 +7,44 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog
 
 
+def test_add_first_vault_accepts_picker_and_returns_seeded_vault(qtbot, monkeypatch, tmp_path):
+    from PySide6.QtCore import QTimer
+    from sp.app import config
+    from sp.app.ui import open_vault_dialog as module
+
+    vault = tmp_path / "Fresh Vault"
+    vault.mkdir()
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    monkeypatch.setattr(config, "load_homebase_vault_profiles", lambda: [])
+    monkeypatch.setattr(config, "load_default_vault", lambda: None)
+    monkeypatch.setattr(config, "load_feature_homebase_vaults_enabled", lambda: False)
+    original_add = module.AddVaultDialog
+
+    class AddFirstVault(original_add):
+        def exec(self):
+            self.name_edit.setText("Fresh Vault")
+            self.path_edit.setText(str(vault))
+            QTimer.singleShot(0, self, self.accept)
+            return super().exec()
+
+    monkeypatch.setattr(module, "AddVaultDialog", AddFirstVault)
+    picker = module.OpenVaultDialog(vaults=[])
+    qtbot.addWidget(picker)
+    if module.sys.platform in {"darwin", "win32"}:
+        assert picker.windowType() == Qt.Dialog
+    assert not picker.testAttribute(Qt.WA_QuitOnClose)
+    timeout = QTimer(picker)
+    timeout.setSingleShot(True)
+    timeout.timeout.connect(picker.reject)
+    timeout.start(2000)
+    QTimer.singleShot(0, picker, picker._add_vault)
+    assert picker.exec() == QDialog.Accepted
+    timeout.stop()
+    assert picker.selected_vault()["path"] == str(vault)
+    assert picker.selected_vault_new_window() is None
+    assert (vault / vault.name / f"{vault.name}.md").is_file()
+
+
 def test_open_vault_dialog_uses_single_vaults_tab(qtbot, monkeypatch) -> None:
     from sp.app.ui.open_vault_dialog import OpenVaultDialog
     from sp.app import config

@@ -16,7 +16,7 @@ import uuid
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Qt, QEvent, QEventLoop
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-KINDS = ("mindmap", "focus", "audience", "quick_capture", "screen_capture", "link_navigator", "tasks", "calendar", "ai")
+KINDS = ("mindmap", "focus", "audience", "quick_capture", "screen_capture", "clipboard", "link_navigator", "tasks", "calendar", "ai")
 
 
 def companion_command(kind: str, endpoint: str) -> list[str]:
@@ -538,6 +538,9 @@ def main(argv=None):
     elif args.companion == "screen_capture":
         from sp.app.screen_capture_companion import ScreenCaptureHost
         host = ScreenCaptureHost(app, channel)
+    elif args.companion == "clipboard":
+        from sp.app.clipboard_companion import ClipboardHost
+        host = ClipboardHost(app, channel)
     elif args.companion == "link_navigator":
         from sp.app.link_navigator_companion import LinkNavigatorHost
         host = LinkNavigatorHost(app, channel)

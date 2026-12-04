@@ -1008,9 +1008,6 @@ class AttachmentsPanel(QWidget):
                 if kind == "screen" and idle:
                     existing.select_launch_screen(launch_position)
                 existing.show()
-                if kind == "voice" and global_only:
-                    from .application_activation import activate_application
-                    activate_application()
                 existing.raise_()
                 existing.activateWindow()
                 if auto_start and idle:
@@ -1095,9 +1092,6 @@ class AttachmentsPanel(QWidget):
             dialog.attachmentSaved.connect(saved)
         dialog.finished.connect(lambda _result: setattr(dialog_owner, dialog_attribute, None))
         dialog.show()
-        if kind == "voice" and global_only:
-            from .application_activation import activate_application
-            activate_application()
         if auto_start:
             dialog.raise_()
             dialog.activateWindow()

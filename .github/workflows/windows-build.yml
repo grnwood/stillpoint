@@ -26,6 +26,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install pyinstaller
           pip install --no-binary charset_normalizer -r sp/requirements.txt
+          python -m pip check
+          python -c "import PySide6, shiboken6; assert PySide6.__version__ == shiboken6.__version__ == '6.11.2'; print('Windows Qt bindings:', PySide6.__version__)"
+
+      - name: Validate fresh vault and text object startup
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install pytest-qt
+          python -m pytest -q tests/test_open_vault_dialog.py tests/test_qt_text_ownership.py
 
       - name: PyInstaller build
         run: |
