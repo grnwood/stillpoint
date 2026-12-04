@@ -10,22 +10,23 @@ import tempfile
 import uuid
 
 from PySide6.QtCore import QCoreApplication, QEasingCurve, QElapsedTimer, QMicrophonePermission, QPropertyAnimation, QPoint, QRect, QSettings, QSize, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QIcon, QPainter, QPen
 from PySide6.QtMultimedia import (
     QAudioInput, QAudioOutput, QMediaCaptureSession, QMediaDevices,
     QMediaFormat, QMediaPlayer, QMediaRecorder, QScreenCapture,
 )
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+    QApplication, QComboBox, QFormLayout, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMessageBox, QPushButton,
     QSlider, QVBoxLayout, QWidget,
 )
 
 from .audio_window import AudioWindow
+from .capture_files import choose_capture_file, copy_recording
 from .voice_note_dialog import _SaveVoiceNote
 from .video_preferences import RECORDING_PROFILES, countdown_seconds
 from .screen_record_tray import ScreenRecordingTray
-from .recording_hotkeys import RecordingHotkeys
+from .recording_hotkeys import RecordingHotkeys, recording_bindings
 from sp.app.macos_permissions import microphone_usage_description
 from sp.app import config
 
@@ -57,8 +58,11 @@ def recording_format() -> QMediaFormat | None:
 
 class ScreenRecordDialog(AudioWindow):
     attachmentSaved = Signal(str)
+    ACTIVE_STATES = frozenset({
+        "waiting", "shortcuts", "countdown", "starting", "recording", "paused", "retrying", "stopping",
+    })
 
-    def __init__(self, parent, page_name: str, save_attachment):
+    def __init__(self, parent, page_name: str, save_attachment, *, launch_position=None):
         super().__init__(parent)
         self.setWindowTitle("Record screen")
         self.setWindowIcon(QIcon(str(ASSETS / "video-record.svg")))
@@ -131,7 +135,7 @@ class ScreenRecordDialog(AudioWindow):
         heading.setFont(font)
         layout.addWidget(heading)
         self.add_drag_handle(heading)
-        self.destination = QLabel(f"Attach to: {page_name}")
+        self.destination = QLabel(f"Attach to: {page_name}" if save_attachment is not None else "Save to a file after recording")
         self.destination.setTextFormat(Qt.PlainText)
         self.destination.setWordWrap(True)
         layout.addWidget(self.destination)
@@ -150,19 +154,7 @@ class ScreenRecordDialog(AudioWindow):
             screen_row.addWidget(self.screen, 1)
         screen_row.addWidget(self.choose_button)
         settings.addRow("Screen", screen_row)
-        saved_screen = self._bar_settings.value("screenRecording/screenName", "")
-        available_screens = QGuiApplication.screens()
-        matching_screen = next((index for index, screen in enumerate(available_screens)
-                                if screen.name() == saved_screen), None)
-        if saved_screen and matching_screen is None and not self._wayland:
-            self.screen.addItem(f"Unavailable: {saved_screen}", None)
-            self.screen.setCurrentIndex(self.screen.count() - 1)
-        elif matching_screen is not None:
-            self.screen.setCurrentIndex(matching_screen)
-        else:
-            primary = QGuiApplication.primaryScreen()
-            if primary in available_screens:
-                self.screen.setCurrentIndex(available_screens.index(primary))
+        self.select_launch_screen(launch_position)
         self.screen.currentIndexChanged.connect(self._screen_changed)
         self.microphone = QComboBox()
         self.microphone.setAccessibleName("Microphone")
@@ -250,6 +242,11 @@ class ScreenRecordDialog(AudioWindow):
         self.save_button.setAutoDefault(False)
         self.save_button.clicked.connect(self._save)
         actions.addWidget(self.save_button)
+        self.save_button.setVisible(save_attachment is not None)
+        self.save_as_button = QPushButton(QIcon(str(ASSETS / "save-as.svg")), "Save As…")
+        self.save_as_button.setAutoDefault(False)
+        self.save_as_button.clicked.connect(self._save_as)
+        actions.addWidget(self.save_as_button)
         layout.addWidget(self.actions)
         self._countdown = QTimer(self)
         self._countdown.setInterval(1000)
@@ -283,14 +280,20 @@ class ScreenRecordDialog(AudioWindow):
         self._hotkeys.ready.connect(self._hotkeys_ready)
         self._hotkeys.activated.connect(self._global_recording_action)
         self._hotkeys.statusChanged.connect(lambda _status: self._tray_controls.update())
-        self.screen.currentIndexChanged.connect(self._remember_capture_defaults)
         self.microphone.currentIndexChanged.connect(self._remember_capture_defaults)
         self._update_controls()
 
+    def select_launch_screen(self, position):
+        if self._wayland:
+            return
+        if position is None:
+            position = QCursor.pos()
+        target = QGuiApplication.screenAt(position) or QGuiApplication.primaryScreen()
+        index = self.screen.findData(target)
+        if index >= 0:
+            self.screen.setCurrentIndex(index)
+
     def _remember_capture_defaults(self, *_args):
-        screen = self.screen.currentData()
-        if screen is not None and not self._wayland:
-            self._bar_settings.setValue("screenRecording/screenName", screen.name())
         if not self.microphone.currentData(Qt.UserRole + 1):
             device = self.microphone.currentData()
             self._bar_settings.setValue("screenRecording/microphoneId", bytes(device.id()).hex() if device is not None else "")
@@ -313,7 +316,7 @@ class ScreenRecordDialog(AudioWindow):
             return self.capture.isActive()
         selected = self.screen.currentData()
         if not self._wayland and selected not in QGuiApplication.screens():
-            self._show_error("The saved screen is unavailable. Choose an available screen before recording.")
+            self._show_error("The selected screen is unavailable. Choose an available screen before recording.")
             return False
         self.error_label.hide()
         self._has_frame = False
@@ -354,6 +357,11 @@ class ScreenRecordDialog(AudioWindow):
 
     def _record(self):
         if self._state != "idle" or self._format is None or self._permission_pending:
+            return
+        if any(isinstance(window, ScreenRecordDialog) and window is not self
+               and (window._state in self.ACTIVE_STATES or window._permission_pending)
+               for window in QApplication.topLevelWidgets()):
+            self._show_error("Another screen recording is already in progress.")
             return
         if self.microphone.currentData(Qt.UserRole + 1):
             self._show_error("The saved microphone is unavailable. Choose another microphone or explicitly select Off.")
@@ -398,6 +406,7 @@ class ScreenRecordDialog(AudioWindow):
         self._state = "shortcuts"
         self.status.setText("Registering global shortcuts; approve the desktop prompt if shown…")
         self._update_controls()
+        self._hotkeys.set_bindings(recording_bindings(("pause", "stop"), self._bar_settings))
         self._hotkeys.start()
 
     def _hotkeys_ready(self):
@@ -766,7 +775,8 @@ class ScreenRecordDialog(AudioWindow):
         self.pause_button.setAccessibleName(self.pause_button.toolTip())
         self.stop_button.setEnabled(self._state in ("waiting", "shortcuts", "countdown", "starting", "recording", "paused", "stopped"))
         self.play_button.setEnabled(ready)
-        self.save_button.setEnabled(ready)
+        self.save_button.setEnabled(ready and self._save_attachment is not None)
+        self.save_as_button.setEnabled(ready)
         self.cancel_button.setEnabled(self._state != "saving" and not self._permission_pending)
         self.cancel_button.setText("Discard" if self._path else "Cancel")
         self._update_recording_indicator()
@@ -788,18 +798,31 @@ class ScreenRecordDialog(AudioWindow):
             self._fail("The selected screen was disconnected.")
 
     def _save(self):
-        if self._recording_failed or self._state != "stopped" or not self._path or not self._path.is_file():
+        if self._save_attachment is not None and self.save_button.isEnabled():
+            self._start_save(self._save_attachment, attachment=True)
+
+    def _save_as(self):
+        if not self.save_as_button.isEnabled():
             return
+        source = self._path
+        destination = choose_capture_file(self, "Save screen recording", source.name,
+                                          f"Video (*{source.suffix})")
+        if destination is None:
+            return
+        if self._draft_dir is not None and destination.resolve().is_relative_to(self._draft_dir.resolve()):
+            self._show_error("Choose a location outside the recording draft folder.")
+            return
+        self._start_save(lambda source, _name: copy_recording(source, destination), attachment=False)
+
+    def _start_save(self, save, *, attachment):
         self.player.stop()
         self.player.setSource(QUrl())
-        self._start_save()
-
-    def _start_save(self):
         self._state = "saving"
-        self.status.setText("Saving attachment…")
+        self._saving_attachment = attachment
+        self.status.setText("Saving attachment…" if attachment else "Saving recording…")
         self.error_label.hide()
         self._update_controls()
-        self._worker = _SaveVoiceNote(self._save_attachment, self._path, self._path.name, self)
+        self._worker = _SaveVoiceNote(save, self._path, self._path.name, self)
         self._worker.finished.connect(self._save_finished)
         self._worker.start()
 
@@ -809,11 +832,13 @@ class ScreenRecordDialog(AudioWindow):
         if worker.error is not None:
             self._state = "stopped"
             self.status.setText("Ready to retry save")
-            self._show_error(f"Could not save attachment: {worker.error}\nDraft retained at {self._path}")
+            kind = "attachment" if self._saving_attachment else "recording"
+            self._show_error(f"Could not save {kind}: {worker.error}\nDraft retained at {self._path}")
             self.player.setSource(QUrl.fromLocalFile(str(self._path)))
             self._update_controls()
         else:
-            self.attachmentSaved.emit(str(worker.result))
+            if self._saving_attachment:
+                self.attachmentSaved.emit(str(worker.result))
             self._cleanup()
             self.accept()
         worker.deleteLater()

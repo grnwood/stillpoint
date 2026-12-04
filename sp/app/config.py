@@ -2891,6 +2891,9 @@ def load_audio_settings() -> dict:
     settings = {key: str(payload.get(key) or "").strip() for key in (
         "microphone_id", "microphone_name", "transcription_server", "transcription_model")}
     settings["recording_format"] = payload.get("recording_format") if payload.get("recording_format") in (".wav", ".m4a") else ".m4a"
+    recording_hotkey = payload.get("recording_hotkey")
+    default_hotkey = "Meta+Alt+Shift+A" if platform.system() == "Darwin" else "Ctrl+Alt+Shift+A"
+    settings["recording_hotkey"] = recording_hotkey.strip() if isinstance(recording_hotkey, str) else default_hotkey
     settings["transcription_path"] = str(payload.get("transcription_path") or "/v1/audio/transcriptions").strip()
     try:
         settings["playback_volume"] = max(0, min(100, int(payload.get("playback_volume", 75))))

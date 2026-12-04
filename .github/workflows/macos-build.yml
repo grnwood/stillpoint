@@ -82,6 +82,7 @@ jobs:
           path: StillPoint-macOS.zip
 
       - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: StillPoint-macOS.zip
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packaging/upload-release-asset.sh StillPoint-macOS.zip

@@ -18,9 +18,12 @@ from PySide6.QtWidgets import (
 
 from .voice_recorder import VoiceEncoder, VoiceRecorder, aac_available
 from .audio_window import AudioWindow
+from .capture_files import choose_capture_file, copy_recording
 from sp.app.macos_permissions import microphone_usage_description
 from sp.app import config
 from .audio_preferences import microphone_id
+
+ASSETS = Path(__file__).resolve().parents[2] / "assets"
 
 
 def voice_filename(suffix: str) -> str:
@@ -51,11 +54,12 @@ class VoiceNoteDialog(AudioWindow):
     def __init__(self, parent, page_name: str, save_attachment, *, auth_prompt=None):
         super().__init__(parent)
         self.setWindowTitle("Record voice note")
-        microphone_icon = QIcon(str(Path(__file__).resolve().parents[2] / "assets" / "microphone.svg"))
+        microphone_icon = QIcon(str(ASSETS / "microphone.svg"))
         self.setWindowIcon(microphone_icon)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.resize(420, 330)
         self._save_attachment = save_attachment
+        self._save_destination = None
         self._auth_prompt = auth_prompt
         self._auth_retried = False
         self._draft_dir = None
@@ -93,7 +97,7 @@ class VoiceNoteDialog(AudioWindow):
         layout.addWidget(self.heading)
         for handle in (self.heading, icon, title):
             self.add_drag_handle(handle)
-        self.destination = QLabel(f"Attach to: {page_name}")
+        self.destination = QLabel(f"Attach to: {page_name}" if save_attachment is not None else "Save to a file")
         self.destination.setTextFormat(Qt.PlainText)
         self.destination.setWordWrap(True)
         layout.addWidget(self.destination)
@@ -142,13 +146,13 @@ class VoiceNoteDialog(AudioWindow):
         self.play_button.clicked.connect(self._play)
         for button, name in ((self.record_button, "record"), (self.pause_button, "pause"),
                              (self.stop_button, "stop"), (self.play_button, "play")):
-            button.setIcon(QIcon(str(Path(__file__).resolve().parents[2] / "assets" / f"{name}.svg")))
+            button.setIcon(QIcon(str(ASSETS / f"{name}.svg")))
         for button in (self.record_button, self.pause_button, self.stop_button, self.play_button):
             button.setAutoDefault(False)
             controls.addWidget(button)
         layout.addLayout(controls)
         formats = QHBoxLayout()
-        formats.addWidget(QLabel("Save as"))
+        formats.addWidget(QLabel("Format"))
         self.file_format = QComboBox()
         if aac_available():
             self.file_format.addItem("M4A · compact audio", ".m4a")
@@ -175,12 +179,17 @@ class VoiceNoteDialog(AudioWindow):
         self.discard_button = QPushButton("Cancel")
         self.discard_button.setAutoDefault(False)
         self.discard_button.clicked.connect(self.reject)
-        self.save_button = QPushButton("Save")
+        self.save_button = QPushButton(QIcon(str(ASSETS / "attachment-paperclip.svg")), "Attach")
         self.save_button.setAutoDefault(False)
         self.save_button.clicked.connect(self._save)
+        self.save_button.setVisible(save_attachment is not None)
+        self.save_as_button = QPushButton(QIcon(str(ASSETS / "save-as.svg")), "Save As…")
+        self.save_as_button.setAutoDefault(False)
+        self.save_as_button.clicked.connect(self._save_as)
         actions.addWidget(self.discard_button)
         actions.addStretch()
         actions.addWidget(self.save_button)
+        actions.addWidget(self.save_as_button)
         layout.addLayout(actions)
         self._timer = QTimer(self)
         self._timer.setInterval(50)
@@ -329,7 +338,8 @@ class VoiceNoteDialog(AudioWindow):
         self.play_button.setAccessibleName("Stop playback" if self.player.playbackState() == QMediaPlayer.PlayingState else "Play")
         self.play_button.setIcon(QIcon(str(Path(__file__).resolve().parents[2] / "assets" /
                                           ("stop.svg" if self.player.playbackState() == QMediaPlayer.PlayingState else "play.svg"))))
-        self.save_button.setEnabled(ready and not self._busy)
+        self.save_button.setEnabled(ready and not self._busy and self._save_attachment is not None)
+        self.save_as_button.setEnabled(ready and not self._busy)
         self.file_format.setEnabled(not self._busy)
         self.discard_button.setEnabled(not self._busy and not self._permission_pending)
         self.discard_button.setText("Discard" if self.recorder.frames else "Cancel")
@@ -343,10 +353,28 @@ class VoiceNoteDialog(AudioWindow):
             self.resize(self.width(), needed)
 
     def _save(self):
+        if self.save_button.isEnabled():
+            self._start_save()
+
+    def _save_as(self):
+        if not self.save_as_button.isEnabled():
+            return
+        suffix = self.file_format.currentData()
+        destination = choose_capture_file(self, "Save audio recording", self.filename.text(),
+                                          f"{suffix[1:].upper()} audio (*{suffix})")
+        if destination is None:
+            return
+        if self._draft_dir is not None and destination.resolve().is_relative_to(self._draft_dir.resolve()):
+            self._show_error("Choose a location outside the recording draft folder.")
+            return
+        self._start_save(destination)
+
+    def _start_save(self, destination=None):
         if self._busy or self.recorder.state != "stopped" or not self.recorder.frames:
             return
         self.player.stop()
         self.player.setSource(QUrl())
+        self._save_destination = destination
         self._busy = True
         self._auth_retried = False
         self.error_label.hide()
@@ -363,12 +391,14 @@ class VoiceNoteDialog(AudioWindow):
     def _encoding_failed(self, message):
         self._busy = False
         self.file_format.setCurrentIndex(self.file_format.findData(".wav"))
-        self._show_error(message + " Your WAV draft is retained; press Save to use it.")
+        self._show_error(message + " Your WAV draft is retained and ready to save.")
         self._update_controls()
 
     def _save_file(self, path):
-        self.status.setText("Saving attachment…")
-        self._worker = _SaveVoiceNote(self._save_attachment, path, self.filename.text(), self)
+        destination = self._save_destination
+        save = self._save_attachment if destination is None else lambda source, _name: copy_recording(source, destination)
+        self.status.setText("Saving attachment…" if destination is None else "Saving recording…")
+        self._worker = _SaveVoiceNote(save, path, self.filename.text(), self)
         self._worker.finished.connect(self._save_finished)
         self._worker.start()
 
@@ -376,7 +406,8 @@ class VoiceNoteDialog(AudioWindow):
         worker = self._worker
         self._worker = None
         self._busy = False
-        if worker.error_status == 401 and self._auth_prompt and not self._auth_retried:
+        attachment = self._save_destination is None
+        if attachment and worker.error_status == 401 and self._auth_prompt and not self._auth_retried:
             self._auth_retried = True
             self._busy = True
             try:
@@ -389,10 +420,12 @@ class VoiceNoteDialog(AudioWindow):
                 return
             self._busy = False
         if worker.error is not None:
-            self._show_error(f"Could not save the attachment: {worker.error}\nYour recording is retained at {self.recorder.path}. You can retry Save.")
+            kind = "attachment" if attachment else "recording"
+            self._show_error(f"Could not save the {kind}: {worker.error}\nYour recording is retained at {self.recorder.path}. You can retry saving it.")
             self._update_controls()
         else:
-            self.attachmentSaved.emit(str(worker.result))
+            if attachment:
+                self.attachmentSaved.emit(str(worker.result))
             self._cleanup()
             self.accept()
         worker.deleteLater()

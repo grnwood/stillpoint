@@ -1,9 +1,11 @@
 """Audio defaults, with device-local identity and independent transcription models."""
 from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtGui import QKeySequence
 from PySide6.QtMultimedia import QMediaDevices
 from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget
 
 from sp.app import config
+from .global_hotkey_edit import GlobalHotkeyEdit
 
 
 def microphone_id(device) -> str:
@@ -36,6 +38,13 @@ class AudioPreferences(QWidget):
         self.recording_format.addItem("WAV (uncompressed)", ".wav")
         self.recording_format.setCurrentIndex(self.recording_format.findData(self._settings["recording_format"]))
         form.addRow("Recording format:", self.recording_format)
+        self.recording_hotkey = GlobalHotkeyEdit(
+            QKeySequence.fromString(self._settings["recording_hotkey"], QKeySequence.PortableText)
+        )
+        self.recording_hotkey.setMaximumSequenceLength(1)
+        self.recording_hotkey.setClearButtonEnabled(True)
+        self.recording_hotkey.setToolTip("Starts a file-only audio recording while StillPoint is running. Clear to disable.")
+        form.addRow("Record audio hotkey (global):", self.recording_hotkey)
         self.playback_volume = QSlider(Qt.Horizontal)
         self.playback_volume.setAccessibleName("Default playback volume")
         self.playback_volume.setRange(0, 100)
@@ -133,6 +142,7 @@ class AudioPreferences(QWidget):
             "microphone_id": self.microphone.currentData() or "",
             "microphone_name": self.microphone.currentData(Qt.UserRole + 1) or "",
             "recording_format": self.recording_format.currentData(),
+            "recording_hotkey": self.recording_hotkey.keySequence().toString(QKeySequence.PortableText),
             "playback_volume": self.playback_volume.value(),
             "transcription_server": self.transcription_server.currentData() or "",
             "transcription_model": self.transcription_model.currentText().strip(),

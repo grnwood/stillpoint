@@ -3,7 +3,17 @@ import weakref
 from PySide6.QtCore import QCoreApplication, QSettings, QTimer, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QApplication
-from .recording_hotkeys import RecordingStartShortcut
+from .recording_hotkeys import RecordingStartShortcut, native_hotkey
+
+
+CAPTURE_HOTKEY_KEY = "screenCapture/hotkey"
+
+
+def capture_hotkey(settings=None):
+    if settings is None:
+        settings = QSettings("StillPoint", "StillPoint")
+    # Existing settings store physical modifiers. Use Qt's spelling for display.
+    return native_hotkey(settings.value(CAPTURE_HOTKEY_KEY, "Alt+Shift+S", type=str))
 
 
 class CaptureShortcut(RecordingStartShortcut):
@@ -15,16 +25,17 @@ class CaptureShortcut(RecordingStartShortcut):
         self.sequence = None
 
     def refresh(self):
-        sequence = QSettings("StillPoint", "StillPoint").value("screenCapture/hotkey", "Alt+Shift+S")
+        sequence = capture_hotkey()
         if sequence != self.sequence:
             self.hotkeys.close()
             self.sequence = sequence
-            self.hotkeys._bindings = (("capture", sequence, "Capture screen region"),) if sequence else ()
+            self.hotkeys._bindings = (("capture", native_hotkey(sequence), "Capture screen region"),) if sequence else ()
             if sequence:
                 QTimer.singleShot(0, self.hotkeys.start)
         for window in self._live_windows():
             action = window._capture_region_action
-            action.setShortcut(QKeySequence(sequence) if "unavailable" in self.hotkeys.status.lower() else QKeySequence())
+            action.setShortcut(QKeySequence.fromString(sequence, QKeySequence.PortableText)
+                               if "unavailable" in self.hotkeys.status.lower() else QKeySequence())
             action.setShortcutContext(Qt.ApplicationShortcut)
 
     def _status_changed(self, status):
@@ -36,12 +47,9 @@ class CaptureShortcut(RecordingStartShortcut):
     def _activate(self, action):
         if action != "capture" or QApplication.activeModalWidget() is not None:
             return
-        windows = self._live_windows()
-        target = self._last_window() if self._last_window else None
-        if target not in windows:
-            target = windows[-1] if windows else None
+        target, global_only = self._capture_target(self._live_windows())
         if target is not None:
-            target._capture_screen()
+            target._capture_screen(global_only=global_only)
 
 
 def register_capture_shortcut(window):

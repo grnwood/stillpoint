@@ -6,6 +6,7 @@ import platform
 import re
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
 
 
 def primary_modifier_label() -> str:
@@ -31,6 +32,12 @@ def shortcut_hint(text: str) -> str:
         text = re.sub(r"\bCtrl(?=[+\-])", "Cmd", text)
         text = re.sub(r"\bAlt(?=[+\-])", "Option", text)
     return text
+
+
+def shortcut_menu_label(label: str, sequence: str) -> str:
+    """Display a configured global key without installing a second shortcut."""
+    native = QKeySequence.fromString(sequence, QKeySequence.PortableText).toString(QKeySequence.NativeText)
+    return f"{label} ({native})" if native else label
 
 
 def vi_navigation_sequences() -> tuple[str, str]:

@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import os
-import sys
 
 from PySide6.QtCore import QLockFile, QObject, QTimer, Qt
 from PySide6.QtGui import QKeySequence
 
 from sp.app import config
 
-from .recording_hotkeys import RecordingHotkeys
+from .recording_hotkeys import RecordingHotkeys, native_hotkey
 from .keyboard_shortcuts import shortcut_hint, shortcut_modifiers_label
 
 
@@ -49,6 +48,7 @@ class QuickCaptureShortcut(QObject):
     description = "Open Quick Capture"
     lock_name = ".stillpoint-quick-capture.lock"
     fallback = "Open Quick Capture from the Tools menu."
+    status_action = "_action_quick_capture"
 
     def __init__(self, app):
         super().__init__(app)
@@ -74,7 +74,7 @@ class QuickCaptureShortcut(QObject):
     def _load_sequence(self):
         return config.load_quick_capture_app_hotkey()
 
-    def refresh(self):
+    def refresh(self, *, defer_registration=False):
         sequence = self._load_sequence()
         if not sequence:
             self.close()
@@ -91,20 +91,22 @@ class QuickCaptureShortcut(QObject):
         if keys.isEmpty() or error:
             self._status(f"Global {self.label} shortcut unavailable: {error or 'invalid key sequence'}")
             return
-        native = keys.toString(QKeySequence.PortableText)
-        if sys.platform == "darwin":
-            # Qt's primary modifier is Command. Carbon labels the physical keys.
-            parts = native.split("+")
-            native = "+".join({"Ctrl": "Meta", "Meta": "Ctrl"}.get(part, part) for part in parts)
-
         self._hotkeys = RecordingHotkeys(
             self,
-            bindings=((self.action_name, native, self.description),),
+            bindings=((self.action_name, native_hotkey(keys.toString(QKeySequence.PortableText)), self.description),),
             fallback=self.fallback,
         )
         self._hotkeys.statusChanged.connect(self._status)
         self._hotkeys.activated.connect(self._activate)
-        self._hotkeys.start()
+        if defer_registration:
+            hotkeys = self._hotkeys
+            QTimer.singleShot(0, self, lambda: self._start_if_current(hotkeys))
+        else:
+            self._hotkeys.start()
+
+    def _start_if_current(self, hotkeys):
+        if hotkeys is self._hotkeys:
+            hotkeys.start()
 
     def _present(self, window):
         window._show_quick_capture_overlay()
@@ -132,7 +134,7 @@ class QuickCaptureShortcut(QObject):
     def _status(self, status):
         window = self._window()
         if window is not None and "Registering" not in status:
-            window._action_quick_capture.setToolTip(status)
+            getattr(window, self.status_action).setToolTip(status)
             if window.isActiveWindow() and ("unavailable" in status or "revoked" in status):
                 window.statusBar().showMessage(status, 8000)
 

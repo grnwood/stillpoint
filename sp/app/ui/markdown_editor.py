@@ -43,6 +43,7 @@ from PySide6.QtGui import (
     QFont,
     QFontDatabase,
     QImage,
+    QPixmap,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
@@ -3876,20 +3877,7 @@ class MarkdownEditor(QTextEdit):
         if self._vault_root and self._current_path:
             image = self._image_from_mime_data(source)
             if image is not None:
-                insert_width = self._clamped_image_insert_width(image)
-                self._prepare_image_paste_target()
-                if self._remote_mode:
-                    filename = self._next_remote_paste_image_name()
-                    payload = self._encode_image_png(image)
-                    if filename and payload and self._upload_remote_bytes(filename, payload):
-                        self._cache_remote_bytes(filename, payload)
-                        self._insert_image_from_path(filename, alt=Path(filename).stem, width=insert_width)
-                        self.imageSaved.emit(filename)
-                        return
-                saved = self._save_image(image)
-                if saved:
-                    self._insert_image_from_path(saved.name, alt=saved.stem, width=insert_width)
-                    self.imageSaved.emit(saved.name)
+                if self._paste_image(image):
                     return
 
         # 2) Explicit markdown MIME should bypass HTML flattening.
@@ -3933,6 +3921,44 @@ class MarkdownEditor(QTextEdit):
             return
         super().insertFromMimeData(source)
 
+    def _paste_image(self, image: QImage) -> bool:
+        insert_width = self._clamped_image_insert_width(image)
+        self._prepare_image_paste_target()
+        if self._remote_mode:
+            filename = self._next_remote_paste_image_name()
+            payload = self._encode_image_png(image)
+            if filename and payload and self._upload_remote_bytes(filename, payload):
+                self._cache_remote_bytes(filename, payload)
+                self._insert_image_from_path(filename, alt=Path(filename).stem, width=insert_width)
+                self.imageSaved.emit(filename)
+                return True
+        saved = self._save_image(image)
+        if saved:
+            self._insert_image_from_path(saved.name, alt=saved.stem, width=insert_width)
+            self.imageSaved.emit(saved.name)
+            return True
+        return False
+
+    def _add_paste_image_action(self, menu: QMenu) -> None:
+        if self.isReadOnly() or self._read_only_mode or not (self._vault_root and self._current_path):
+            return
+        mime = QGuiApplication.clipboard().mimeData()
+        if mime is None:
+            return
+        if not (mime.hasImage() or any(
+                fmt.lower().startswith(("image/", "public.png", "public.jpeg", "public.tiff"))
+                or fmt.lower() == "application/x-qt-image" for fmt in mime.formats())):
+            return
+        action = menu.addAction("Paste image…", self._paste_clipboard_image)
+        action.setObjectName("pasteImageAction")
+
+    def _paste_clipboard_image(self):
+        if self.isReadOnly() or self._read_only_mode:
+            return
+        image = self._image_from_mime_data(QGuiApplication.clipboard().mimeData())
+        if image is not None:
+            self._paste_image(image)
+
     def _image_from_mime_data(self, source: Optional[QMimeData]) -> Optional[QImage]:
         if source is None:
             return None
@@ -3944,6 +3970,8 @@ class MarkdownEditor(QTextEdit):
                 image = source.imageData()
             except Exception:
                 image = None
+            if isinstance(image, QPixmap):
+                image = image.toImage()
             if isinstance(image, QImage) and not image.isNull():
                 return image
         image_formats = {
@@ -5955,6 +5983,7 @@ class MarkdownEditor(QTextEdit):
     def createStandardContextMenu(self, *args, **kwargs):  # type: ignore[override]
         menu = super().createStandardContextMenu(*args, **kwargs)
         self._add_copy_plain_action(menu)
+        self._add_paste_image_action(menu)
         if self._current_path and not self.property("folderNavigatorMarkdown"):
             from .page_location_dialog import add_where_am_i_action
             add_where_am_i_action(menu, self)
@@ -6107,7 +6136,7 @@ class MarkdownEditor(QTextEdit):
                 pass
             edit_sub = menu.addMenu("Edit")
             for act in base_menu.actions():
-                if act.objectName() == "whereAmIAction":
+                if act.objectName() in ("whereAmIAction", "pasteImageAction"):
                     continue
                 edit_sub.addAction(act)
             insert_link_action = menu.addAction("Insert Link…")
@@ -6206,7 +6235,7 @@ class MarkdownEditor(QTextEdit):
 
             edit_sub = menu.addMenu("Edit")
             for act in base_menu.actions():
-                if act.objectName() == "whereAmIAction":
+                if act.objectName() in ("whereAmIAction", "pasteImageAction"):
                     continue
                 edit_sub.addAction(act)
             insert_link_action = menu.addAction("Insert Link…")
@@ -6293,6 +6322,7 @@ class MarkdownEditor(QTextEdit):
     def _add_paste_action_header(self, menu: QMenu) -> None:
         if not menu:
             return
+        self._add_paste_image_action(menu)
         cursor = self.textCursor()
         if cursor.hasSelection():
             return

@@ -306,7 +306,7 @@ def test_windows_start_uses_its_own_hotkey_identifier(qapp, monkeypatch):
 
 
 def test_global_start_routes_to_last_focused_vault_and_ignores_active_recording(qapp, qtbot, monkeypatch):
-    from PySide6.QtWidgets import QLineEdit, QWidget
+    from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
     from PySide6.QtTest import QTest
     controller = hotkeys.RecordingStartShortcut(qapp)
     monkeypatch.setattr(controller.hotkeys, "start", lambda: None)
@@ -316,20 +316,27 @@ def test_global_start_routes_to_last_focused_vault_and_ignores_active_recording(
         window = QWidget()
         qtbot.addWidget(window)
         window.right_panel = SimpleNamespace(attachments_panel=SimpleNamespace(_screen_dialog=None))
-        window._start_screen_recording_from_hotkey = lambda name=name: called.append(name)
+        window._start_screen_recording_from_hotkey = lambda *, global_only, name=name: called.append((name, global_only))
         windows.append(window)
         controller.register_window(window)
+    monkeypatch.setattr(QApplication, "activeWindow", lambda: None)
     child = QLineEdit(windows[0])
     controller._focus_changed(None, child)
     controller._activate("start")
-    assert called == ["first"]
+    assert called == [("first", True)]
     windows[1].right_panel.attachments_panel._screen_dialog = SimpleNamespace(_state="recording")
     controller._activate("start")
-    assert called == ["first"]
+    assert called == [("first", True)]
     windows[1].right_panel.attachments_panel._screen_dialog = None
     controller._focus_changed(None, windows[1])
     controller._activate("start")
-    assert called == ["first", "second"]
+    assert called == [("first", True), ("second", True)]
+    from PySide6.QtCore import Qt
+    windows[0].show()
+    monkeypatch.setattr(QApplication, "applicationState", lambda: Qt.ApplicationActive)
+    monkeypatch.setattr(QApplication, "activeWindow", lambda: windows[0])
+    controller._activate("start")
+    assert called[-1] == ("first", False)
     controller.deleteLater()
     QTest.qWait(1)
 
@@ -381,7 +388,8 @@ def test_x11_focus_request_uses_global_keypress_time(qapp):
     flushed = []
     backend = hotkeys._X11Hotkeys.__new__(hotkeys._X11Hotkeys)
     backend._X = X
-    backend._keys = {49: "focus_stillpoint"}
+    backend._modifier_mask = X.ControlMask | X.Mod1Mask | X.ShiftMask | X.Mod4Mask
+    backend._keys = {(49, X.ControlMask | X.ShiftMask): "focus_stillpoint"}
     backend._down = set()
     backend._activation_time = 0
     backend._display = SimpleNamespace(
@@ -398,7 +406,7 @@ def test_x11_focus_request_uses_global_keypress_time(qapp):
     manager.activated.connect(lambda action: manager.activate_window(SimpleNamespace(winId=lambda: 456)))
     try:
         events.extend([
-            SimpleNamespace(type=X.KeyPress, detail=49, time=98765),
+            SimpleNamespace(type=X.KeyPress, detail=49, state=X.ControlMask | X.ShiftMask, time=98765),
             SimpleNamespace(type=X.KeyRelease, detail=49, time=98766),
         ])
         backend._events()
@@ -415,3 +423,14 @@ def test_x11_focus_request_uses_global_keypress_time(qapp):
     finally:
         manager._backend = None
         manager.close()
+
+
+@pytest.mark.parametrize("installed, expected", [
+    ({"stillpoint.desktop", "app.stillpoint.StillPoint.desktop"}, "app.stillpoint.StillPoint"),
+    ({"stillpoint.desktop"}, "stillpoint"),
+    (set(), "app.stillpoint.StillPoint"),
+])
+def test_portal_id_prefers_the_installed_desktop_entry(monkeypatch, installed, expected):
+    monkeypatch.setattr(hotkeys.QStandardPaths, "locate",
+                        lambda _location, name: "/applications/" + name if name in installed else "")
+    assert hotkeys.installed_portal_app_id() == expected

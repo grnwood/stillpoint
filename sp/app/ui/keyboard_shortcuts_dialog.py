@@ -1,4 +1,4 @@
-"""In-app reference for standard shortcuts and vi navigation bindings."""
+"""In-app reference for configured global shortcuts and local key bindings."""
 import sys
 
 from PySide6.QtCore import Qt
@@ -8,8 +8,10 @@ from PySide6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QLabel, QPushBu
 from sp.app import config
 
 from .keyboard_shortcuts import history_cycle_sequences, vi_navigation_sequences
-from .recording_hotkeys import BINDINGS, START_BINDINGS
+from .clipboard_manager import clipboard_manager_enabled, clipboard_manager_hotkey
+from .recording_hotkeys import recording_shortcuts
 from .screen_capture import ACTION_KEYS, TOOL_KEYS
+from .screen_capture_hotkeys import capture_hotkey
 
 
 # Each row is an action, its standard shortcut, and its vi navigation binding.
@@ -156,6 +158,22 @@ def _menu_shortcuts(window):
     return rows
 
 
+def _global_shortcuts():
+    bindings = [
+        ("Capture screen region", capture_hotkey()),
+        ("Record audio", config.load_audio_settings()["recording_hotkey"]),
+        *((label, key) for _, key, label in recording_shortcuts()),
+        ("Show clipboard history", clipboard_manager_hotkey() if clipboard_manager_enabled() else ""),
+        ("Open Quick Capture", config.load_quick_capture_app_hotkey()),
+        ("Focus StillPoint", config.load_focus_stillpoint_hotkey()),
+    ]
+    return [
+        (label, QKeySequence.fromString(key, QKeySequence.PortableText).toString(QKeySequence.NativeText)
+         if key else "Disabled")
+        for label, key in bindings
+    ]
+
+
 class KeyboardShortcutsDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
@@ -187,7 +205,17 @@ class KeyboardShortcutsDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         content = QWidget()
-        columns = QHBoxLayout(content)
+        sections = QVBoxLayout(content)
+        description = QLabel(
+            "Global shortcuts work while StillPoint is running, even when another app has focus. "
+            "Recording pause and stop apply during a screen recording."
+        )
+        description.setWordWrap(True)
+        sections.addWidget(self._section(
+            "Global shortcuts", _global_shortcuts(), headings=("Action", "Configured shortcut"), description=description
+        ))
+        columns = QHBoxLayout()
+        sections.addLayout(columns)
         columns.setSpacing(18)
         banks = [QVBoxLayout() for _ in range(max(1, min(3, width // 510)))]
         for bank in banks:
@@ -197,17 +225,6 @@ class KeyboardShortcutsDialog(QDialog):
             name: [(action, _native_keys(standard), vi) for action, standard, vi in rows]
             for name, rows in _GROUPS.items()
         }
-        modifier = "Control" if sys.platform == "darwin" else "Ctrl"
-        groups["Screen recording · global"] = [
-            (label if name != "start" else "Start screen recording", f"{modifier}+Alt+Shift+{key}", "")
-            for name, key, label in (*START_BINDINGS, *BINDINGS)
-        ]
-        capture_key = config.load_quick_capture_app_hotkey()
-        if capture_key:
-            groups["Quick Capture · global"] = [("Open Quick Capture", _native_keys(capture_key), "")]
-        focus_key = config.load_focus_stillpoint_hotkey()
-        if focus_key:
-            groups["Focus StillPoint · global"] = [("Focus an open editor", _native_keys(focus_key), "")]
         menu_rows = _menu_shortcuts(parent)
         if menu_rows:
             groups["Menu actions · current bindings"] = menu_rows
@@ -224,7 +241,7 @@ class KeyboardShortcutsDialog(QDialog):
         layout.addWidget(scroll)
 
     @staticmethod
-    def _section(name, rows):
+    def _section(name, rows, *, headings=("Action", "Standard", "Vi"), description=None):
         section = QWidget()
         grid = QGridLayout(section)
         grid.setContentsMargins(2, 4, 2, 4)
@@ -232,20 +249,23 @@ class KeyboardShortcutsDialog(QDialog):
         grid.setVerticalSpacing(2)
         grid.setColumnStretch(0, 4)
         grid.setColumnStretch(1, 3)
-        grid.setColumnStretch(2, 2)
+        if len(headings) == 3:
+            grid.setColumnStretch(2, 2)
 
         heading = QLabel(name)
         font = heading.font()
         font.setBold(True)
         heading.setFont(font)
-        grid.addWidget(heading, 0, 0, 1, 3)
-        for row, values in enumerate((("Action", "Standard", "Vi"), *rows), 1):
+        grid.addWidget(heading, 0, 0, 1, len(headings))
+        if description is not None:
+            grid.addWidget(description, 1, 0, 1, len(headings))
+        for row, values in enumerate((headings, *rows), 2):
             for column, value in enumerate(values):
                 label = QLabel(value or "—")
                 label.setTextFormat(Qt.PlainText)
                 label.setWordWrap(True)
                 label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                if row == 1:
+                if row == 2:
                     label.setFont(font)
                 grid.addWidget(label, row, column, Qt.AlignTop)
         return section

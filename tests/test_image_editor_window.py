@@ -434,3 +434,38 @@ def test_image_save_chord_takes_priority_over_main_application_shortcut(qtbot, i
         assert main_saves == [True]
         assert saved == [True]
         window.close()
+
+
+def test_rotated_image_updates_canvas_and_saves_new_dimensions(qtbot, image_path, monkeypatch):
+    monkeypatch.setattr(module.QMessageBox, "question", lambda *args: module.QMessageBox.Discard)
+    from PySide6.QtWidgets import QPushButton
+
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    original = QImage(str(image_path)).size()
+    buttons = window.canvas.toolbar.findChildren(QPushButton)
+    assert sum(button.accessibleName().startswith("Save As") for button in buttons) == 1
+    next(button for button in buttons if button.accessibleName() == "Rotate 90° clockwise").click()
+    assert window.canvas.size() == original.transposed()
+    assert window.scroll.sceneRect().size().toSize() == original.transposed()
+    assert window.save_changes()
+    assert QImage(str(image_path)).size() == original.transposed()
+    assert window.close()
+
+
+def test_r_rotates_image_editor_and_still_types_in_text_annotation(qtbot, image_path, monkeypatch):
+    monkeypatch.setattr(module.QMessageBox, "question", lambda *args: module.QMessageBox.Discard)
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    window.show()
+    window.activateWindow()
+    window.canvas.setFocus()
+    QTest.qWait(10)
+    original = window.canvas.size()
+    QTest.keyClick(window.canvas, Qt.Key_R)
+    assert window.canvas.size() == original.transposed()
+    window.canvas._begin_text(QPointF(50, 80))
+    QTest.keyClicks(window.canvas.text_editor, "r")
+    assert window.canvas.text_editor.toPlainText() == "r"
+    assert window.canvas.size() == original.transposed()
+    window.close()

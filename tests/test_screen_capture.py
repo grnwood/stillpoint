@@ -346,7 +346,7 @@ def test_modal_dialog_blocks_global_and_direct_capture(qtbot, monkeypatch):
     from sp.app.ui.attachments_panel import AttachmentsPanel
     calls = []
     controller = CaptureShortcut(QApplication.instance())
-    target = SimpleNamespace(_capture_screen=lambda: calls.append("capture"))
+    target = SimpleNamespace(_capture_screen=lambda **kwargs: calls.append("capture"))
     monkeypatch.setattr(controller, "_live_windows", lambda: [target])
     controller._last_window = lambda: target
     modal = QDialog()
@@ -420,7 +420,7 @@ def test_global_capture_shortcut_refresh_routes_to_last_window(qapp, monkeypatch
     monkeypatch.setattr(RecordingHotkeys, "start", lambda self: None)
     controller = screen_capture_hotkeys.CaptureShortcut(qapp)
     called = []
-    window = SimpleNamespace(_capture_region_action=QAction(), _capture_screen=lambda: called.append(True))
+    window = SimpleNamespace(_capture_region_action=QAction(), _capture_screen=lambda **kwargs: called.append(kwargs["global_only"]))
     monkeypatch.setattr(controller, "_live_windows", lambda: [window])
     controller._last_window = lambda: window
     controller.refresh()
@@ -434,6 +434,21 @@ def test_global_capture_shortcut_refresh_routes_to_last_window(qapp, monkeypatch
     controller.refresh()
     assert controller.hotkeys._bindings == ()
     controller.hotkeys.close()
+
+
+def test_global_capture_preferences_preserve_existing_macos_physical_modifiers(qtbot, monkeypatch, isolated_settings):
+    from PySide6.QtGui import QKeySequence
+    from sp.app.ui import recording_hotkeys, screen_capture_hotkeys
+
+    monkeypatch.setattr(recording_hotkeys.sys, "platform", "darwin")
+    monkeypatch.setattr(screen_capture, "QSettings", lambda *args: isolated_settings)
+    isolated_settings.setValue(screen_capture_hotkeys.CAPTURE_HOTKEY_KEY, "Ctrl+Shift+K")
+    preferences = screen_capture.ScreenCapturePreferences()
+    qtbot.addWidget(preferences)
+    assert preferences.hotkey.keySequence() == QKeySequence.fromString("Meta+Shift+K", QKeySequence.PortableText)
+    preferences.hotkey.setKeySequence(QKeySequence.fromString("Ctrl+Shift+K", QKeySequence.PortableText))
+    assert preferences.save()
+    assert isolated_settings.value(screen_capture_hotkeys.CAPTURE_HOTKEY_KEY) == "Meta+Shift+K"
 
 
 @pytest.mark.parametrize("allowed", [True, False])
@@ -770,3 +785,90 @@ def test_main_capture_binds_active_page_before_lazy_attachment_sync(qtbot, monke
     assert QImage(str(files[0])).size() == widget.selection.size()
     assert not list(old.parent.glob("capture-*.png"))
     assert not widget.isVisible()
+
+
+def test_global_capture_save_shortcut_uses_file_picker_and_saves_selection(qtbot, monkeypatch, tmp_path):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton
+    desktop = QPixmap(400, 300)
+    desktop.fill(Qt.red)
+    overlay = screen_capture.ScreenCaptureOverlay(desktop, QRect(0, 0, 400, 300))
+    qtbot.addWidget(overlay)
+    overlay.selection = QRect(10, 20, 120, 100)
+    overlay._selected = True
+    destination = tmp_path / "capture.png"
+    monkeypatch.setattr(screen_capture, "choose_capture_file", lambda *args: destination)
+    overlay.show()
+    assert not any(button.accessibleName().startswith("Attach") for button in overlay.toolbar.findChildren(QPushButton))
+    QTest.keyClick(overlay, Qt.Key_S, Qt.ControlModifier)
+    saved = QPixmap(str(destination))
+    assert (saved.width(), saved.height()) == (120, 100)
+    assert saved.toImage().pixelColor(0, 0) == QColor(Qt.red)
+
+
+def test_global_capture_does_not_bind_page_left_open(qtbot, monkeypatch, tmp_path):
+    from sp.app.ui.attachments_panel import AttachmentsPanel
+    page = tmp_path / "Page.md"
+    page.write_text("Page")
+    panel = AttachmentsPanel()
+    qtbot.addWidget(panel)
+    panel.set_page(page)
+    launches = []
+    monkeypatch.setattr(screen_capture, "start_capture", lambda parent, save, opened: launches.append(save))
+    panel._capture_screen(global_only=True)
+    panel._capture_screen()
+    assert launches[0] is None
+    assert callable(launches[1])
+
+
+@pytest.mark.parametrize("contextual", [False, True])
+def test_capture_toolbar_has_one_save_as_and_rotates_output(qtbot, contextual):
+    from PySide6.QtGui import QPainter
+    from PySide6.QtWidgets import QPushButton
+
+    desktop = QPixmap(160, 120)
+    desktop.fill(Qt.red)
+    painter = QPainter(desktop)
+    painter.fillRect(40, 10, 30, 35, Qt.blue)
+    painter.end()
+    overlay = screen_capture.ScreenCaptureOverlay(
+        desktop, QRect(0, 0, 160, 120), (lambda image: "saved") if contextual else None
+    )
+    qtbot.addWidget(overlay)
+    overlay.selection = QRect(10, 10, 60, 35)
+    overlay._selected = True
+    buttons = overlay.toolbar.findChildren(QPushButton)
+    assert sum(button.accessibleName().startswith("Save As") for button in buttons) == 1
+    rotate = next(button for button in buttons if button.accessibleName() == "Rotate 90° clockwise")
+    assert not rotate.icon().isNull()
+    rotate.click()
+    image = overlay.rendered_image()
+    assert (image.width(), image.height()) == (35, 60)
+    assert image.pixelColor(0, 0) == QColor(Qt.red)
+    assert image.pixelColor(0, 59) == QColor(Qt.blue)
+    overlay.undo()
+    assert overlay.rendered_image().size().width() == 60
+    overlay.redo()
+    assert overlay.rendered_image().size().width() == 35
+    overlay.close()
+
+
+def test_r_rotates_region_and_still_types_in_text_annotation(qtbot):
+    from PySide6.QtTest import QTest
+
+    desktop = QPixmap(240, 200)
+    desktop.fill(Qt.red)
+    overlay = screen_capture.ScreenCaptureOverlay(desktop, QRect(0, 0, 240, 200))
+    qtbot.addWidget(overlay)
+    overlay.selection = QRect(10, 10, 100, 80)
+    overlay._selected = True
+    overlay.show()
+    overlay.activateWindow()
+    QTest.qWait(10)
+    QTest.keyClick(overlay, Qt.Key_R)
+    assert overlay.rendered_image().size().width() == 80
+    overlay._begin_text(QPointF(30, 50))
+    QTest.keyClicks(overlay.text_editor, "r")
+    assert overlay.text_editor.toPlainText() == "r"
+    assert overlay.selection.width() == 80
+    overlay.close()

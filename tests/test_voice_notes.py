@@ -260,6 +260,106 @@ def test_recording_destination_stays_bound_to_original_page(qtbot, tmp_path):
     assert not (second / filename).exists()
 
 
+@pytest.mark.parametrize("global_only", [True, False])
+def test_voice_save_as_writes_a_file_without_attaching(qtbot, monkeypatch, tmp_path, global_only):
+    page_folder = tmp_path / "vault"
+    page_folder.mkdir()
+    page = page_folder / "Page.md"
+    page.write_text("# Page")
+    panel = AttachmentsPanel()
+    qtbot.addWidget(panel)
+    panel.set_page(page)
+    changes = []
+    panel.attachmentsModified.connect(changes.append)
+    destination = tmp_path / "Export.wav"
+    monkeypatch.setattr("sp.app.ui.voice_note_dialog.choose_capture_file", lambda *_: destination)
+    dialog = panel._record_voice_note(global_only=global_only)
+    assert dialog.save_button.isHidden() is global_only
+    assert all(not button.icon().isNull() for button in (dialog.save_button, dialog.save_as_button))
+    directory = seed_draft(dialog)
+    saved = []
+    dialog.finished.connect(saved.append)
+    dialog.save_as_button.click()
+    wait_for(lambda: bool(saved))
+    with wave.open(str(destination)) as audio:
+        assert audio.getnframes() == 4800
+    assert list(page_folder.iterdir()) == [page]
+    assert not changes
+    assert not directory.exists()
+
+
+def test_global_voice_hotkey_autostarts_file_only_recording(main_window, qapp, monkeypatch):
+    from sp.app.ui import voice_recording_shortcut
+
+    config.save_audio_settings({"recording_hotkey": "F8"})
+    monkeypatch.setattr(qapp, "_stillpoint_windows", [main_window], raising=False)
+    recorded = []
+    monkeypatch.setattr(VoiceNoteDialog, "_record", lambda dialog: recorded.append(dialog))
+    shortcut = voice_recording_shortcut.VoiceRecordingShortcut(qapp)
+    shortcut._hotkeys = SimpleNamespace(activation_token="", activate_window=lambda dialog: None, close=lambda: None,
+                                       deleteLater=lambda: None)
+    try:
+        assert shortcut._load_sequence() == "F8"
+        shortcut._activate("voice_recording")
+        wait_for(lambda: bool(recorded))
+        dialog = recorded[0]
+        assert dialog.parentWidget() is None
+        assert dialog.save_button.isHidden()
+        assert not dialog.save_as_button.isHidden()
+        dialog.reject()
+    finally:
+        shortcut._timer.stop()
+        shortcut.deleteLater()
+
+
+def test_tray_refreshes_shortcut_hints_and_launches_global_audio(main_window, qapp, monkeypatch):
+    from sp.app.ui import clipboard_manager, main_window as main_window_module, recording_hotkeys, screen_capture_hotkeys
+
+    class Tray(QObject):
+        activated = Signal(object)
+
+        @staticmethod
+        def isSystemTrayAvailable():
+            return True
+
+        def __init__(self, _icon, parent):
+            super().__init__(parent)
+
+        def setContextMenu(self, menu):
+            self.menu = menu
+
+        def show(self):
+            pass
+
+    monkeypatch.setattr(main_window_module, "QSystemTrayIcon", Tray)
+    monkeypatch.setattr(qapp, "_stillpoint_tray_owner", None, raising=False)
+    monkeypatch.setattr(main_window, "_acquire_tray_lock", lambda: True)
+    monkeypatch.setattr(main_window, "_update_tray_vault_list", lambda _menu: None)
+    monkeypatch.setattr(config, "load_tray_icon_enabled", lambda: True)
+    monkeypatch.setattr(config, "load_minimize_to_tray_enabled", lambda: False)
+    monkeypatch.setattr(clipboard_manager, "clipboard_manager_enabled", lambda: True)
+    monkeypatch.setattr(clipboard_manager, "clipboard_manager_hotkey", lambda: "F6")
+    monkeypatch.setattr(recording_hotkeys, "recording_shortcuts", lambda: [("start", "F7", "Start screen recording")])
+    monkeypatch.setattr(screen_capture_hotkeys, "capture_hotkey", lambda: "F8")
+    config.save_audio_settings({"recording_hotkey": "F9"})
+    main_window._setup_tray_icon()
+    menu = main_window._tray_menu
+    labels = {action.text() for action in menu.actions()}
+    assert {
+        "Clipboard Manager… (F6)", "Record desktop (F7)", "Capture screen region… (F8)", "Record audio (F9)"
+    } <= labels
+
+    config.save_audio_settings({"recording_hotkey": "F10"})
+    menu.aboutToShow.emit()
+    audio_action = next(action for action in menu.actions() if action.text() == "Record audio (F10)")
+    assert audio_action.shortcut().isEmpty()
+    requested = []
+    monkeypatch.setattr(main_window, "_record_voice_note", lambda **kwargs: requested.append(kwargs))
+    audio_action.trigger()
+    wait_for(lambda: bool(requested))
+    assert requested == [{"global_only": True, "auto_start": True}]
+
+
 def test_upload_auth_retry_runs_prompt_and_reopens_draft(qtbot):
     attempts, prompts, saved = [], [], []
 

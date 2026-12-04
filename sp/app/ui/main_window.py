@@ -1006,6 +1006,7 @@ from .markdown_editor import (
 )
 from .keyboard_shortcuts import (
     shortcut_hint,
+    shortcut_menu_label,
     is_vi_navigation_chord,
     history_cycle_modifier_release_key,
     history_cycle_sequences,
@@ -2833,7 +2834,7 @@ class MainWindow(QMainWindow):
         self.editor.taskEditRequested.connect(self._edit_task_from_main_editor)
         self.editor.task_context_menu_provider = self._main_editor_task_context_menu
         self.editor.textChanged.connect(self._on_editor_text_changed)
-        self.editor.focusLost.connect(self._on_editor_focus_lost)
+        self._editor_focus_lost_connection = self.editor.focusLost.connect(self._on_editor_focus_lost)
         app = QApplication.instance()
         if app is not None:
             try:
@@ -3757,7 +3758,7 @@ class MainWindow(QMainWindow):
         documentation_action.triggered.connect(self._open_help_documentation)
         help_menu.addAction(documentation_action)
         shortcuts_action = QAction("Keyboard Shortcuts", self)
-        shortcuts_action.setToolTip("Show standard and vi keyboard shortcuts")
+        shortcuts_action.setToolTip("Show configured global, standard, and vi keyboard shortcuts")
         shortcuts_action.triggered.connect(self._open_help_keyboard_shortcuts)
         help_menu.addAction(shortcuts_action)
         # AboutRole is required for Qt to place this action reliably in the
@@ -4331,7 +4332,7 @@ class MainWindow(QMainWindow):
         self._toolbar_print_action = print_action
 
         self._record_voice_note_action = QAction("Record Voice Note", self)
-        self._record_voice_note_action.setToolTip("Record a voice note attached to the current page")
+        self._record_voice_note_action.setToolTip("Record a voice note and save it to a file or attach it to the current page")
         self._record_voice_note_action.triggered.connect(self._record_voice_note)
         microphone_icon = self._load_icon(self._find_asset("microphone.svg"), icon_color, size=18)
         if microphone_icon:
@@ -4339,7 +4340,7 @@ class MainWindow(QMainWindow):
         self.toolbar.addAction(self._record_voice_note_action)
 
         self._record_screen_action = QAction("Record Screen", self)
-        self._record_screen_action.setToolTip("Record the screen and attach it to the current page")
+        self._record_screen_action.setToolTip("Record the screen and save it to a file or attach it to the current page")
         self._record_screen_action.triggered.connect(self._record_screen)
         video_icon = self._load_icon(self._find_asset("video-record.svg"), icon_color, size=18)
         if video_icon:
@@ -7048,8 +7049,6 @@ class MainWindow(QMainWindow):
     def _apply_remote_mode_ui(self) -> None:
         """Toggle UI actions based on whether we're connected to a remote server."""
         self._sync_task_board_action()
-        if hasattr(self, "_record_screen_action"):
-            self._record_screen_action.setEnabled(not self._remote_mode)
         guarded = [
             (self._action_new_vault, "Create a new vault"),
             (self._action_view_vault_disk, "View vault on disk"),
@@ -18189,11 +18188,20 @@ class MainWindow(QMainWindow):
                 self.update_links_on_index = True
             capture_shortcut = getattr(QApplication.instance(), "_stillpoint_quick_capture_shortcut", None)
             if capture_shortcut is not None:
-                capture_shortcut.refresh()
+                capture_shortcut.refresh(defer_registration=True)
             focus_shortcut = getattr(QApplication.instance(), "_stillpoint_focus_shortcut", None)
             if focus_shortcut is not None:
-                focus_shortcut.refresh()
+                focus_shortcut.refresh(defer_registration=True)
+            voice_shortcut = getattr(QApplication.instance(), "_stillpoint_voice_recording_shortcut", None)
+            if voice_shortcut is not None:
+                voice_shortcut.refresh(defer_registration=True)
+            recording_shortcut = getattr(QApplication.instance(), "_stillpoint_recording_start_shortcut", None)
+            if recording_shortcut is not None:
+                recording_shortcut.refresh()
             self._setup_screen_capture_shortcut()
+            clipboard_manager = getattr(QApplication.instance(), "_stillpoint_clipboard_manager", None)
+            if clipboard_manager is not None:
+                clipboard_manager.refresh(defer_registration=True)
             self._update_periodic_search_sync_timer()
         try:
             self.editor.set_pygments_style(config.load_pygments_style("monokai"))
@@ -18263,6 +18271,42 @@ class MainWindow(QMainWindow):
             lambda target=folder_navigators: self._update_tray_folder_navigators(target)
         )
         menu.addSeparator()
+
+        capture_action = menu.addAction("Capture screen region…", lambda: self._capture_screen(global_only=True))
+
+        def record_desktop():
+            position = QCursor.pos()
+            QTimer.singleShot(0, self, lambda: self._record_screen(
+                global_only=True, auto_start=True, launch_position=position
+            ))
+        video_action = menu.addAction("Record desktop", record_desktop)
+
+        def record_audio():
+            QTimer.singleShot(0, self, lambda: self._record_voice_note(global_only=True, auto_start=True))
+
+        audio_action = menu.addAction("Record audio", record_audio)
+        from .clipboard_manager import clipboard_manager_enabled, clipboard_manager_hotkey
+        from .recording_hotkeys import recording_shortcuts
+        from .screen_capture_hotkeys import capture_hotkey
+
+        def show_clipboard_manager():
+            manager = getattr(app, "_stillpoint_clipboard_manager", None)
+            if manager is not None:
+                position = QCursor.pos()
+                QTimer.singleShot(0, self, lambda: manager.show_from_tray(position))
+
+        clipboard_action = menu.addAction("Clipboard Manager…", show_clipboard_manager)
+
+        def refresh_shortcut_hints():
+            video_key = next(key for action, key, _ in recording_shortcuts() if action == "start")
+            capture_action.setText(shortcut_menu_label("Capture screen region…", capture_hotkey()))
+            video_action.setText(shortcut_menu_label("Record desktop", video_key))
+            audio_action.setText(shortcut_menu_label("Record audio", config.load_audio_settings()["recording_hotkey"]))
+            clipboard_action.setText(shortcut_menu_label("Clipboard Manager…", clipboard_manager_hotkey()))
+            clipboard_action.setVisible(clipboard_manager_enabled())
+
+        refresh_shortcut_hints()
+        menu.aboutToShow.connect(refresh_shortcut_hints)
 
         # Static menu items at bottom
         action_quit = menu.addAction("Quit")
@@ -22654,45 +22698,50 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def _start_screen_recording_from_hotkey(self) -> None:
-        if (self._remote_mode or not self.current_path
-                or not self._ensure_writable("record the screen", interactive=False)):
-            self._show_from_tray()
-            self.statusBar().showMessage("Open a writable local page to start a screen recording", 5000)
-            return
-        self._focus_attachments_tab()
-        self.right_panel.attachments_panel._record_screen(auto_start=True)
+    def _start_screen_recording_from_hotkey(self, *, global_only=False) -> None:
+        self._record_screen(global_only=global_only, auto_start=True)
 
     def _setup_screen_capture_shortcut(self):
         from .screen_capture_hotkeys import register_capture_shortcut
         register_capture_shortcut(self)
 
-    def _capture_screen(self):
+    def _capture_screen(self, *, global_only=False):
         panel = self.right_panel.attachments_panel
-        # Hidden attachments are refreshed lazily and may still point at a
-        # previous page. Bind capture to the active editor before taking it.
+        if global_only:
+            panel._capture_screen(global_only=True)
+            return
+        # A hidden attachments panel may still point at the previous page.
         page = Path(self.vault_root) / self.current_path.lstrip("/") if self.vault_root and self.current_path else None
         if panel.current_page_path != page:
             panel.set_page(page)
         panel._capture_screen()
 
-    def _record_screen(self) -> None:
-        if self._remote_mode:
-            self.statusBar().showMessage("Screen recording requires a local vault", 3000)
-            return
-        if not self.current_path:
-            self.statusBar().showMessage("Open a page to record the screen", 3000)
-            return
-        self._focus_attachments_tab()
-        self.right_panel.attachments_panel._record_screen()
+    def _record_screen(self, *, global_only=False, auto_start=False, launch_position=None) -> None:
+        if launch_position is None:
+            launch_position = QCursor.pos()
+        panel = self.right_panel.attachments_panel
+        page = None
+        if (not global_only and self.vault_root and self.current_path
+                and self._ensure_writable("attach a screen recording", interactive=False)):
+            page = Path(self.vault_root) / self.current_path.lstrip("/")
+        if page is not None:
+            if panel.current_page_path != page:
+                panel.set_page(page)
+            self._focus_attachments_tab()
+            panel._record_screen(auto_start=auto_start, launch_position=launch_position)
+        else:
+            panel._record_screen(auto_start=auto_start, global_only=True, launch_position=launch_position)
 
-    def _record_voice_note(self) -> None:
-        """Reveal the destination attachments and open its voice recorder."""
+    def _record_voice_note(self, *, global_only=False, auto_start=False):
+        """Open a destination-bound voice recorder or a standalone audio recorder."""
+        panel = self.right_panel.attachments_panel
+        if global_only:
+            return panel._record_voice_note(global_only=True, auto_start=auto_start)
         if not self.current_path:
             self.statusBar().showMessage("Open a page to record a voice note", 3000)
             return
         self._focus_attachments_tab()
-        self.right_panel.attachments_panel._record_voice_note()
+        return panel._record_voice_note()
 
     def _focus_attachments_tab(self) -> None:
         """Switch to Attachments tab and focus."""
@@ -27736,11 +27785,10 @@ class MainWindow(QMainWindow):
         self.geometry_save_timer.stop()
         self._shutdown_homebase_sync()
 
-        # Disconnect signals to prevent callbacks after window deletion
-        try:
-            self.editor.focusLost.disconnect()
-        except:
-            pass
+        # Disconnect this window's handler without touching other subscribers.
+        if self._editor_focus_lost_connection is not None:
+            QObject.disconnect(self._editor_focus_lost_connection)
+            self._editor_focus_lost_connection = None
         try:
             app = QApplication.instance()
             if app:

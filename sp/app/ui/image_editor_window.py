@@ -3,12 +3,13 @@
 from pathlib import Path
 import mimetypes
 
-from PySide6.QtCore import QBuffer, QIODevice, QRect, QSaveFile, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QPoint, QRect, QRectF, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QImageReader, QImageWriter, QKeySequence, QPainter, QPixmap, QShortcut, QTransform
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QGraphicsScene, QGraphicsView,
     QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
 from .keyboard_shortcuts import shortcut_hint
+from .capture_files import write_image as _write_image
 from .screen_capture import ASSETS, ImageSaveKeyFilter, ScreenCaptureOverlay
 from .path_utils import path_to_colon
 
@@ -43,17 +44,6 @@ def get_image_editor_icon():
         painter.end()
         icon.addPixmap(pixmap)
     return icon
-
-
-def _write_image(image, path, image_format):
-    output = QSaveFile(str(path))
-    if not output.open(QIODevice.WriteOnly):
-        raise OSError(output.errorString())
-    if not image.save(output, image_format):
-        output.cancelWriting()
-        raise OSError(f"Could not encode {image_format} image.")
-    if not output.commit():
-        raise OSError(output.errorString())
 
 
 def remote_image_saver(client, remote_path, page_path, auth_prompt=None):
@@ -91,6 +81,22 @@ class ImageCanvas(ScreenCaptureOverlay):
         for shortcut in self.findChildren(QShortcut):
             if shortcut.key() in (QKeySequence("Ctrl+S"), QKeySequence("Ctrl+C")):
                 shortcut.setKey(QKeySequence())
+
+    def _save_actions(self):
+        return [("Attach (Ctrl+S)", self.save_attachment)]
+
+    def save_capture(self):
+        self.save_attachment()
+
+    def _rotated_selection(self, image):
+        return QRect(QPoint(), image.deviceIndependentSize().toSize())
+
+    def _rotation_geometry_changed(self):
+        self.setFixedSize(self.selection.size())
+        view = self.editor_window.scroll
+        view.proxy.resize(self.size())
+        view.setSceneRect(QRectF(self.rect()))
+        super()._rotation_geometry_changed()
 
     def _position_toolbar(self):
         if self.toolbar.parentWidget() is self:
@@ -171,6 +177,7 @@ class ImageEditorWindow(QMainWindow):
         self._can_overwrite = (suffix in writable_formats and suffix not in {"svg", "gif", "ico"}
                                and not reader.supportsAnimation())
         self._saved_annotations = []
+        self._saved_rotation = None
         self.zoom = 1.0
         self.canvas = ImageCanvas(QPixmap.fromImage(image), self)
         body = QWidget()
@@ -286,6 +293,7 @@ class ImageEditorWindow(QMainWindow):
             else:
                 _write_image(image, target, image_format)
             self._saved_annotations = list(self.canvas.annotations)
+            self._saved_rotation = self.canvas._rotated_image
             self.statusBar().showMessage(f"Saved {target.name}", 4000)
             self.saved.emit(str(target))
             refresh_open_image_resources(target)
@@ -323,7 +331,8 @@ class ImageEditorWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.canvas._finish_text()
-        if self.canvas.annotations != self._saved_annotations:
+        if (self.canvas.annotations != self._saved_annotations
+                or self.canvas._rotated_image is not self._saved_rotation):
             choice = QMessageBox.question(self, "Save image changes?", "Save changes to this image?",
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
             if choice == QMessageBox.Cancel or (choice == QMessageBox.Save and not self.save_changes()):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import itertools
+import mimetypes
 import io
 import os
 import shutil
@@ -15,7 +16,7 @@ from urllib.parse import urlparse
 import httpx
 
 from PySide6.QtCore import Qt, QUrl, QSize, QMimeData, Signal, QEvent, QSignalBlocker, QTimer, QSettings, QBuffer, QIODevice
-from PySide6.QtGui import QIcon, QDesktopServices, QDrag, QPainter, QPixmap, QPalette, QColor, QImage, QKeySequence
+from PySide6.QtGui import QCursor, QIcon, QDesktopServices, QDrag, QPainter, QPixmap, QPalette, QColor, QImage, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QStyle,
@@ -493,7 +494,7 @@ class AttachmentsPanel(QWidget):
     def set_remote_mode(self, remote_mode: bool, api_base: Optional[str]) -> None:
         """Toggle remote mode for attachments."""
         self._remote_mode = bool(remote_mode)
-        self.screen_record_button.setEnabled(not self._remote_mode and self.current_page_path is not None)
+        self.screen_record_button.setEnabled(self.current_page_path is not None and (not self._remote_mode or self._http_client is not None))
         self._api_base = api_base.rstrip("/") if api_base else None
         self._remote_cache_root = None
         self._remote_cache_key = None
@@ -624,7 +625,7 @@ class AttachmentsPanel(QWidget):
         self.add_button.setEnabled(True)
         self.record_button.setEnabled(True)
         self.screenshot_button.setEnabled(True)
-        self.screen_record_button.setEnabled(False)
+        self.screen_record_button.setEnabled(True)
         self._update_view_mode()
         try:
             resp = self._http_client.get("/files/", params={"page_path": page_key})
@@ -912,19 +913,20 @@ class AttachmentsPanel(QWidget):
                     names.add(Path(str(attachment_path)).name)
         return names
 
-    def _capture_screen(self):
+    def _capture_screen(self, *, global_only=False):
         if QApplication.activeModalWidget() is not None:
             return
         from .screen_capture import start_capture
-        existing = getattr(self, "_capture_overlay", None)
+        overlay_attribute = "_global_capture_overlay" if global_only else "_capture_overlay"
+        existing = getattr(self, overlay_attribute, None)
         if existing is not None:
             existing.raise_()
             existing.activateWindow()
             return
-        page = self.current_page_path
-        remote = self._remote_mode
-        client = self._http_client
-        page_key = self._current_page_key()
+        page = None if global_only else self.current_page_path
+        remote = self._remote_mode if page is not None else False
+        client = self._http_client if remote else None
+        page_key = self._current_page_key() if remote else None
 
         def save_image(image):
             from datetime import datetime
@@ -957,40 +959,63 @@ class AttachmentsPanel(QWidget):
             return filename
 
         # Bind the page and connection now; clipboard capture works without a page.
-        writable = page is not None and (not remote or (client is not None and page_key))
-        owner = self.window()
-        check = getattr(owner, "_ensure_writable", None)
-        if writable and check is not None:
-            writable = check("save a screen capture", interactive=False)
+        writable = page is not None and (bool(client is not None and page_key) if remote else page.is_file())
+        if writable:
+            check = getattr(self.window(), "_ensure_writable", None)
+            if check is not None:
+                writable = check("save a screen capture", interactive=False)
         def opened(overlay):
-            self._capture_overlay = overlay
-            overlay.destroyed.connect(lambda: setattr(self, "_capture_overlay", None))
+            setattr(self, overlay_attribute, overlay)
+            overlay.destroyed.connect(lambda: setattr(self, overlay_attribute, None))
         start_capture(self, save_image if writable else None, opened)
 
-    def _record_voice_note(self) -> None:
-        self._record_attachment("voice")
+    def _record_voice_note(self, *, auto_start=False, global_only=False):
+        if QApplication.activeModalWidget() is not None:
+            return None
+        if not global_only and self.current_page_path is not None:
+            check = getattr(self.window(), "_ensure_writable", None)
+            if check is not None:
+                global_only = not check("attach a voice note", interactive=False)
+        return self._record_attachment("voice", auto_start=auto_start, global_only=global_only)
 
-    def _record_screen(self, *, auto_start=False) -> None:
-        if not self._remote_mode:
-            self._record_attachment("screen", auto_start=auto_start)
+    def _record_screen(self, *, auto_start=False, global_only=False, launch_position=None) -> None:
+        if QApplication.activeModalWidget() is not None:
+            return
+        page = None if global_only else self.current_page_path
+        check = getattr(self.window(), "_ensure_writable", None)
+        attach = page is not None and (
+            bool(self._http_client is not None and self._current_page_key())
+            if self._remote_mode else page.is_file()
+        )
+        if attach and check is not None:
+            attach = check("attach a screen recording", interactive=False)
+        self._record_attachment("screen", auto_start=auto_start, global_only=not attach,
+                                launch_position=QCursor.pos() if launch_position is None else launch_position)
 
-    def _record_attachment(self, kind: str, *, auto_start=False) -> None:
-        if kind == "screen" and self._remote_mode:
+    def _record_attachment(self, kind: str, *, auto_start=False, global_only=False, launch_position=None):
+        page = None if global_only else self.current_page_path
+        if page is None and not global_only and kind == "voice":
             return
-        if not self.current_page_path:
-            return
-        dialog_attribute = "_screen_dialog" if kind == "screen" else "_voice_dialog"
-        existing = getattr(self, dialog_attribute)
+        # Desktop and page recordings can keep separate drafts.
+        dialog_attribute = f"_{'global_' if global_only else ''}{kind}_dialog"
+        dialog_owner = QApplication.instance() if kind == "voice" and global_only else self
+        existing = getattr(dialog_owner, dialog_attribute, None)
         if existing is not None:
-            if auto_start and existing._state == "idle" and getattr(existing, "_attachment_page", None) != self.current_page_path:
+            idle = existing._state == "idle" if kind == "screen" else existing.recorder.state == "idle"
+            if kind == "screen" and auto_start and idle and getattr(existing, "_attachment_page", None) != page:
                 existing.reject()
             else:
+                if kind == "screen" and idle:
+                    existing.select_launch_screen(launch_position)
                 existing.show()
+                if kind == "voice" and global_only:
+                    from .application_activation import activate_application
+                    activate_application()
                 existing.raise_()
                 existing.activateWindow()
-                if auto_start and existing._state == "idle":
+                if auto_start and idle:
                     existing._record()
-                return
+                return existing
         try:
             if kind == "screen":
                 from .screen_record_dialog import ScreenRecordDialog as RecordingDialog
@@ -999,21 +1024,27 @@ class AttachmentsPanel(QWidget):
         except (ImportError, RuntimeError) as exc:
             QMessageBox.warning(self, "Recording unavailable", f"Qt Multimedia could not be loaded: {exc}")
             return
-        # Bind the destination now; a later page/vault switch must never redirect
-        # a recording. The worker uses these snapshots, not mutable panel state.
-        page = self.current_page_path
-        page_key = self._current_page_key()
-        remote = self._remote_mode
-        client = self._http_client
+        if kind == "screen" and any(
+                isinstance(widget, RecordingDialog) and widget._state in widget.ACTIVE_STATES
+                for widget in QApplication.topLevelWidgets()):
+            return
+        # Bind the destination now so a later page or vault switch cannot redirect the save.
+        page_key = self._current_page_key() if page is not None else None
+        remote = page is not None and self._remote_mode
+        client = self._http_client if remote else None
         if remote and (client is None or not page_key):
             return
 
         def save_attachment(source: Path, filename: str) -> str:
             if remote:
+                if kind == "voice":
+                    content_type = "audio/mp4" if source.suffix == ".m4a" else "audio/wav"
+                else:
+                    content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
                 with source.open("rb") as stream:
                     response = client.post(
                         "/files/attach", data={"page_path": page_key},
-                        files={"files": (filename, stream, "audio/mp4" if source.suffix == ".m4a" else "audio/wav")},
+                        files={"files": (filename, stream, content_type)},
                     )
                 response.raise_for_status()
                 return filename
@@ -1037,14 +1068,17 @@ class AttachmentsPanel(QWidget):
 
         from .path_utils import path_to_colon
 
-        page_link = path_to_colon(page_key or page.name)
+        page_link = path_to_colon(page_key or page.name) if page is not None else ""
         if kind == "screen":
-            dialog = RecordingDialog(self, page_link, save_attachment)
+            dialog = RecordingDialog(self if page is not None else None, page_link,
+                                     save_attachment if page is not None else None,
+                                     launch_position=launch_position)
             dialog._attachment_page = page
         else:
-            dialog = RecordingDialog(self, page_link, save_attachment,
+            dialog = RecordingDialog(self if page is not None else None, page_link,
+                                     save_attachment if page is not None else None,
                                      auth_prompt=self._auth_prompt if remote else None)
-        setattr(self, dialog_attribute, dialog)
+        setattr(dialog_owner, dialog_attribute, dialog)
 
         def saved(filename):
             if self.current_page_path == page and self._remote_mode == remote:
@@ -1057,13 +1091,18 @@ class AttachmentsPanel(QWidget):
             if not remote:
                 self.attachmentsModified.emit("screen recording saved" if kind == "screen" else "voice note recorded")
 
-        dialog.attachmentSaved.connect(saved)
-        dialog.finished.connect(lambda _result: setattr(self, dialog_attribute, None))
+        if page is not None:
+            dialog.attachmentSaved.connect(saved)
+        dialog.finished.connect(lambda _result: setattr(dialog_owner, dialog_attribute, None))
         dialog.show()
+        if kind == "voice" and global_only:
+            from .application_activation import activate_application
+            activate_application()
         if auto_start:
             dialog.raise_()
             dialog.activateWindow()
-            QTimer.singleShot(0, dialog._record)
+            QTimer.singleShot(0, dialog, dialog._record)
+        return dialog
 
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.Paste):

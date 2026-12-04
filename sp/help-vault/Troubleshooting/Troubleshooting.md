@@ -154,6 +154,6 @@ Include:
 
 ## Recording and Global Shortcuts
 
-See [:Recording] for permissions and platform requirements. If a global recording shortcut is already reserved or the Wayland Global Shortcuts portal is unavailable, use the recording bar or system tray menu. A tray icon does not imply that global shortcuts were successfully registered; its recording menu reports shortcut status.
+Check **Help → Keyboard Shortcuts** for the configured key. Global keys require StillPoint to keep running. When a desktop reserves a key or denies shortcut registration, change the binding in [:Preferences] or use **Capture screen region…**, **Record desktop**, or **Clipboard Manager…** from the tray. During a recording, the tray submenu reports the granted pause and stop bindings or any registration problem. See [:Recording] for platform requirements.
 
-For screen capture on Wayland, check PipeWire and the desktop screen-sharing portal. For microphone access on macOS, grant permission to the StillPoint app bundle. If an encoder or attachment save fails, read the recorder message and retain the displayed draft path before closing or discarding.
+On Wayland, check PipeWire and the screen-sharing portal for recording problems, or the Screenshot portal for region capture. For microphone access on macOS, grant permission to the StillPoint app bundle. If an encoder or attachment save fails, read the recorder message and keep the displayed draft path before closing.

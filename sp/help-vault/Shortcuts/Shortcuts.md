@@ -3,6 +3,21 @@
 <!-- StillPoint shortcut platform: template -->
 <!-- StillPoint shortcut platform notice -->
 
+## Global Shortcuts
+
+These shortcuts work while StillPoint is running, even when another app has focus. Open **Help → Keyboard Shortcuts** for your configured keys. The defaults and settings below cover the desktop capture tools. See [:Recording|Recording and desktop capture] for the full workflow.
+
+| Action | Default | Change in Preferences |
+| --- | --- | --- |
+| Capture a screen region | `Alt+Shift+S` | **Screen Capture** |
+| Start a standalone audio recording | `Control+Alt+Shift+A` | **Audio** |
+| Start screen recording | `Control+Alt+Shift+R` | **Video / Capture** |
+| Pause or resume a screen recording | `Control+Alt+Shift+P` | **Video / Capture** |
+| Stop a screen recording and open review | `Control+Alt+Shift+S` | **Video / Capture** |
+| Show clipboard history | `Ctrl+Shift+Z` after enabling Clipboard Manager | **General → Clipboard Manager** |
+
+Recording defaults use the physical Control key on macOS. The tray shows configured keys beside its actions. Screen recording pause and stop apply during a screen recording. **Preferences → General → Capture** also has global keys for **Quick Capture** and **Focus StillPoint**. Clear a binding to disable its global hotkey.
+
 ## Essential Shortcuts
 These shortcuts will speed up your workflow:
 
@@ -14,14 +29,6 @@ These shortcuts will speed up your workflow:
 - `Ctrl+Alt+J`: Open bookmarked pages picker
 - `Ctrl+Alt+V`: Open the quick vault picker (`\` inside it collapses the whole popup tree back to the top)
 - `Ctrl+Shift+S`: Save all open pages
-
-### Screen Recording (Global)
-- `Control+Alt+Shift+R`: Start a screen recording for the current page in the most recently focused StillPoint window, using the last selected screen and microphone.
-- `Control+Alt+Shift+P`: Pause or resume screen recording, even when another application has focus.
-- `Control+Alt+Shift+S`: Stop screen recording and open review.
-- On macOS these use the physical **Control** key, not Command; R, P, and S refer to ANSI key positions.
-- Start stays registered while StillPoint is running; pause/stop are active for a recording. Wayland still requires the system screen picker and may prompt for approval or different bindings; the tray menu shows granted bindings. Conflicts or unsupported desktops are reported; use the tray or recording bar instead.
-- Start with **Record Screen** or **Record Voice Note** in the command palette. See [:Recording] for the full guide.
 
 ### Editing
 - `Enter` (cursor on an image block): Open that image in the image editor in StillPoint or Folder Navigator, including vi navigation mode

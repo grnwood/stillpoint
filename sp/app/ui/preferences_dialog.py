@@ -6,7 +6,7 @@ import sys
 import shutil
 import re
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractScrollArea,
@@ -171,6 +171,26 @@ class PreferencesDialog(QDialog):
         self.minimize_to_tray_checkbox = QCheckBox("Minimize to tray on close")
         self.minimize_to_tray_checkbox.setChecked(config.load_minimize_to_tray_enabled())
         general_layout.addWidget(self.minimize_to_tray_checkbox)
+        add_divider(general_layout)
+
+        from .clipboard_manager import clipboard_manager_enabled, clipboard_manager_hotkey
+
+        general_layout.addWidget(QLabel("<b>Clipboard Manager</b>"))
+        self.clipboard_manager_checkbox = QCheckBox("Enable Clipboard Manager")
+        self.clipboard_manager_checkbox.setChecked(clipboard_manager_enabled())
+        general_layout.addWidget(self.clipboard_manager_checkbox)
+        clipboard_hotkey_row = QHBoxLayout()
+        clipboard_hotkey_row.addWidget(QLabel("Show clipboard history (global):"))
+        self.clipboard_hotkey_edit = GlobalHotkeyEdit(
+            QKeySequence.fromString(clipboard_manager_hotkey(), QKeySequence.PortableText)
+        )
+        self.clipboard_hotkey_edit.setMaximumSequenceLength(1)
+        self.clipboard_hotkey_edit.setClearButtonEnabled(True)
+        self.clipboard_hotkey_edit.setToolTip("Clear to use the tray menu without a hotkey.")
+        self.clipboard_hotkey_edit.setEnabled(self.clipboard_manager_checkbox.isChecked())
+        self.clipboard_manager_checkbox.toggled.connect(self.clipboard_hotkey_edit.setEnabled)
+        clipboard_hotkey_row.addWidget(self.clipboard_hotkey_edit, 1)
+        general_layout.addLayout(clipboard_hotkey_row)
         add_divider(general_layout)
 
         general_layout.addWidget(QLabel("<b>Features</b>"))
@@ -1296,21 +1316,36 @@ class PreferencesDialog(QDialog):
     
     def accept(self):
         """Save preferences when OK is clicked."""
+        from .clipboard_manager import ENABLED_KEY, HOTKEY_KEY
         from .quick_capture_shortcut import global_hotkey_identity, quick_capture_hotkey_error
 
         hotkey = self.quick_capture_hotkey_edit.keySequence()
-        error = quick_capture_hotkey_error(hotkey)
-        if error:
-            QMessageBox.warning(self, "Quick Capture Hotkey", error)
-            return
         focus_hotkey = self.focus_stillpoint_hotkey_edit.keySequence()
-        error = quick_capture_hotkey_error(focus_hotkey)
-        if error:
-            QMessageBox.warning(self, "Focus StillPoint Hotkey", error)
-            return
-        if not focus_hotkey.isEmpty() and global_hotkey_identity(focus_hotkey) == global_hotkey_identity(hotkey):
-            QMessageBox.warning(self, "Focus StillPoint Hotkey", "Choose a different hotkey from Quick Capture.")
-            return
+        clipboard_hotkey = self.clipboard_hotkey_edit.keySequence()
+        shortcuts = [
+            ("Quick Capture", hotkey),
+            ("Focus StillPoint", focus_hotkey),
+            ("Capture screen region", self.screen_capture_preferences.hotkey.keySequence()),
+            ("Record audio", self.audio_preferences.recording_hotkey.keySequence()),
+            ("Start screen recording", self.video_preferences.hotkeys["start"].keySequence()),
+            ("Pause or resume screen recording", self.video_preferences.hotkeys["pause"].keySequence()),
+            ("Stop screen recording", self.video_preferences.hotkeys["stop"].keySequence()),
+        ]
+        if self.clipboard_manager_checkbox.isChecked():
+            shortcuts.append(("Clipboard Manager", clipboard_hotkey))
+        used = {}
+        for label, keys in shortcuts:
+            error = quick_capture_hotkey_error(keys)
+            if error:
+                QMessageBox.warning(self, label + " Hotkey", error)
+                return
+            identity = global_hotkey_identity(keys)
+            if identity is None:
+                continue
+            if identity in used:
+                QMessageBox.warning(self, label + " Hotkey", f"Choose a different hotkey from {used[identity]}.")
+                return
+            used[identity] = label
         board_stages = self.task_board_stages_edit.text().split()
         if self.task_boards_checkbox.isChecked() and (
             not board_stages
@@ -1323,6 +1358,10 @@ class PreferencesDialog(QDialog):
             return
         self.audio_preferences.save()
         self.video_preferences.save()
+        settings = QSettings("StillPoint", "StillPoint")
+        settings.setValue(ENABLED_KEY, self.clipboard_manager_checkbox.isChecked())
+        settings.setValue(HOTKEY_KEY, clipboard_hotkey.toString(QKeySequence.PortableText))
+        settings.sync()
         config.save_toc_widget_enabled(self.toc_widget_checkbox.isChecked())
         config.save_page_editor_toc_widget_enabled(self.page_editor_toc_widget_checkbox.isChecked())
         config.save_vi_mode_enabled(self.vi_enable_checkbox.isChecked())

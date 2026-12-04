@@ -440,6 +440,8 @@ def test_recording_tray_reuses_app_icon_and_controls_without_changing_vault_menu
     dialog = ScreenRecordDialog(None, "Demo", lambda *args: None)
     qtbot.addWidget(dialog)
     called = []
+    dialog._bar_settings.setValue("screenRecording/pauseHotkey", "F9")
+    dialog._bar_settings.setValue("screenRecording/stopHotkey", "F10")
     monkeypatch.setattr(dialog, "_pause_resume", lambda: called.append("pause"))
     monkeypatch.setattr(dialog, "_stop", lambda: called.append("stop"))
     dialog._state = "recording"
@@ -455,7 +457,8 @@ def test_recording_tray_reuses_app_icon_and_controls_without_changing_vault_menu
     dialog._state = "paused"
     dialog._duration_changed(12000)
     assert "Paused · 00:12" in tray.toolTip()
-    assert controller.pause_action.text() == "Resume recording"
+    assert controller.pause_action.text() == "Resume recording (F9)"
+    assert controller.stop_action.text() == "Stop and review (F10)"
     assert tray.icon().cacheKey() == controller._paused_icon.cacheKey()
     dialog._state = "stopped"
     dialog._compact(False)
@@ -582,17 +585,25 @@ def test_missing_saved_microphone_requires_explicit_choice(qtbot, monkeypatch):
     second.reject()
 
 
-def test_missing_saved_screen_does_not_record_a_different_display(qtbot):
-    first = ScreenRecordDialog(None, "Demo", lambda *args: None)
-    qtbot.addWidget(first)
-    first._bar_settings.setValue("screenRecording/screenName", "Disconnected-display")
-    first.reject()
-    dialog = ScreenRecordDialog(None, "Demo", lambda *args: None)
+@pytest.mark.parametrize("position", [QPoint(-180, 10), QPoint(180, 10), QPoint(10, -180), QPoint(10, 180)])
+def test_recorder_uses_display_at_launch_even_with_a_stale_preference(qtbot, monkeypatch, position):
+    from PySide6.QtGui import QGuiApplication
+
+    primary = SimpleNamespace(name=lambda: "primary")
+    target = SimpleNamespace(name=lambda: "launch display")
+    monkeypatch.setattr(QGuiApplication, "screens", lambda: [primary, target])
+    monkeypatch.setattr(QGuiApplication, "primaryScreen", lambda: primary)
+    monkeypatch.setattr(QGuiApplication, "screenAt", lambda point: target if point == position else primary)
+    from sp.app.ui import screen_record_dialog
+    screen_record_dialog.QSettings("StillPoint", "StillPoint").setValue("screenRecording/screenName", "disconnected")
+    dialog = ScreenRecordDialog(None, "", None, launch_position=position)
     qtbot.addWidget(dialog)
-    dialog._record()
-    assert dialog._state == "idle"
-    assert not dialog._pending_record
-    assert "saved screen is unavailable" in dialog.error_label.text()
+    assert dialog.screen.currentData() is target
+    picked = []
+    monkeypatch.setattr(dialog.capture, "setScreen", picked.append)
+    monkeypatch.setattr(dialog.capture, "start", lambda: None)
+    assert dialog._preview()
+    assert picked == [target]
     dialog.reject()
 
 
@@ -680,3 +691,30 @@ def test_tray_blinks_only_during_recording(qtbot, monkeypatch):
     tray.stop()
     dialog._state = "idle"
     dialog.reject()
+
+
+def test_global_recording_saves_to_file_without_attaching(qtbot, monkeypatch, tmp_path):
+    panel = AttachmentsPanel()
+    qtbot.addWidget(panel)
+    page = tmp_path / "Page.md"
+    page.write_text("Page")
+    panel.set_page(page)
+    panel._record_screen(global_only=True)
+    dialog = panel._global_screen_dialog
+    qtbot.addWidget(dialog)
+    assert dialog.parent() is None
+    assert dialog.save_button.isHidden()
+    assert not dialog.save_as_button.icon().isNull()
+    path = draft(dialog, tmp_path)
+    destination = tmp_path / "export.mp4"
+    attached = []
+    dialog.attachmentSaved.connect(attached.append)
+    monkeypatch.setattr("sp.app.ui.screen_record_dialog.choose_capture_file", lambda *args: None)
+    dialog.save_as_button.click()
+    assert path.exists()
+    monkeypatch.setattr("sp.app.ui.screen_record_dialog.choose_capture_file", lambda *args: destination)
+    dialog.save_as_button.click()
+    wait_for(lambda: panel._global_screen_dialog is None)
+    assert destination.read_bytes() == b"video draft"
+    assert not path.exists()
+    assert attached == []

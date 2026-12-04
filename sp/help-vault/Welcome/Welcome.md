@@ -54,12 +54,12 @@ You can enable or disable most panels in Preferences.
 - [:Tasks|Tasks] - Track and manage to-dos.
 - [:Calendar|Calendar] - Journal navigation and date browsing.
 - [:Attachments|Attachments] - Add files and media to pages.
-- [:Recording|Voice Notes and Screen Recording] - Capture audio and video, review attachments, and use global recording shortcuts.
+- [:Recording|Recording and Desktop Capture] - Record audio or video, capture a screen region, or recall clips with Clipboard Manager while another app has focus.
 - [:Modes|Modes] - VI, Focus, and Audience modes for different workflows.
 - [:Diagramming|Diagramming] - PlantUML and Mermaid diagramming.
 - [:AI|AI] - Optional AI features and workflows.
 - [:Web-Client|Web Client] - Access your vault in a browser.
 - [:Remote-Vaults|Sync & Sharing] - Choose Cloud Folder, Git, or Homebase and understand the tradeoffs.
-- [:Shortcuts|Shortcuts] - Speed up common actions.
+- [:Shortcuts|Shortcuts] - Find editing keys and global desktop shortcuts.
 - [:Preferences|Preferences] - Global and vault-specific settings.
 - [:Troubleshooting|Troubleshooting] - Fix common issues.

@@ -1,4 +1,6 @@
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QLabel, QMainWindow
 import pytest
 
 from sp.app.ui import keyboard_shortcuts
@@ -35,3 +37,54 @@ def test_vi_navigation_chord_uses_control_shift_on_windows_linux(monkeypatch) ->
     assert keyboard_shortcuts.vi_navigation_sequences() == ("Ctrl+Shift+J", "Ctrl+Shift+K")
     assert keyboard_shortcuts.is_vi_navigation_chord(Qt.ControlModifier | Qt.ShiftModifier)
     assert not keyboard_shortcuts.is_vi_navigation_chord(Qt.MetaModifier)
+
+
+def test_shortcut_window_reads_all_configured_global_keys_on_open(qtbot, monkeypatch, tmp_path):
+    from sp.app import config
+    from sp.app.ui import clipboard_manager, recording_hotkeys, screen_capture_hotkeys
+    from sp.app.ui.keyboard_shortcuts_dialog import KeyboardShortcutsDialog
+
+    settings = QSettings(str(tmp_path / "shortcuts.ini"), QSettings.IniFormat)
+    for module in (clipboard_manager, recording_hotkeys, screen_capture_hotkeys):
+        monkeypatch.setattr(module, "QSettings", lambda *args: settings)
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "global.json")
+    monkeypatch.setattr(recording_hotkeys.sys, "platform", "linux")
+    settings.setValue(screen_capture_hotkeys.CAPTURE_HOTKEY_KEY, "Ctrl+Alt+G")
+    settings.setValue("screenRecording/startHotkey", "F6")
+    settings.setValue("screenRecording/pauseHotkey", "")
+    settings.setValue("screenRecording/stopHotkey", "F8")
+    settings.setValue(clipboard_manager.ENABLED_KEY, True)
+    settings.setValue(clipboard_manager.HOTKEY_KEY, "F9")
+    config.save_quick_capture_app_hotkey("F10")
+    config.save_focus_stillpoint_hotkey("F11")
+    config.save_audio_settings({"recording_hotkey": "F5"})
+    window = QMainWindow()
+    qtbot.addWidget(window)
+
+    def global_rows():
+        dialog = KeyboardShortcutsDialog(window)
+        heading = next(label for label in dialog.findChildren(QLabel) if label.text() == "Global shortcuts")
+        grid = heading.parentWidget().layout()
+        assert "even when another app has focus" in grid.itemAtPosition(1, 0).widget().text()
+        rows = {
+            grid.itemAtPosition(row, 0).widget().text(): grid.itemAtPosition(row, 1).widget().text()
+            for row in range(3, grid.rowCount())
+        }
+        dialog.deleteLater()
+        return rows
+
+    capture = QKeySequence.fromString("Ctrl+Alt+G", QKeySequence.PortableText).toString(QKeySequence.NativeText)
+    assert global_rows() == {
+        "Capture screen region": capture,
+        "Record audio": "F5",
+        "Start screen recording": "F6",
+        "Pause/resume screen recording": "Disabled",
+        "Stop screen recording and review": "F8",
+        "Show clipboard history": "F9",
+        "Open Quick Capture": "F10",
+        "Focus StillPoint": "F11",
+    }
+    settings.setValue(clipboard_manager.ENABLED_KEY, False)
+    settings.setValue(screen_capture_hotkeys.CAPTURE_HOTKEY_KEY, "")
+    updated = global_rows()
+    assert updated["Show clipboard history"] == updated["Capture screen region"] == "Disabled"

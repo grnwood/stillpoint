@@ -60,6 +60,7 @@ jobs:
           path: StillPoint-linux-x86_64.zip
 
       - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: StillPoint-linux-x86_64.zip
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packaging/upload-release-asset.sh StillPoint-linux-x86_64.zip

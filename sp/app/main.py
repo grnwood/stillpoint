@@ -1027,14 +1027,15 @@ def main() -> None:
         "embedded_api", phase_started_at, startup_started_at
     )
     eventloop_diag.install_qtimer_probe()
+    # Set the Linux desktop ID before Qt's platform plugin contacts the portal.
+    if sys.platform.startswith("linux"):
+        from PySide6.QtGui import QGuiApplication
+        from sp.app.ui.recording_hotkeys import installed_portal_app_id
+
+        QGuiApplication.setDesktopFileName(installed_portal_app_id())
     qt_app = eventloop_diag.create_application(sys.argv)
-    # Give Qt a stable application identity before it builds the native menu
-    # bar.  In particular, macOS uses this name for its application menu and
-    # for the action carrying QAction.AboutRole.
     qt_app.setApplicationName("StillPoint")
     qt_app.setApplicationDisplayName("StillPoint")
-    if sys.platform.startswith("linux"):
-        qt_app.setDesktopFileName("app.stillpoint.StillPoint")
     eventloop_diag.install_ui_method_probe()
     eventloop_diag.log_fd_target("after QApplication creation")
     eventloop_diag.install_qt_event_sampler(qt_app)
@@ -1084,6 +1085,14 @@ def main() -> None:
 
             qt_app._stillpoint_focus_shortcut = FocusStillpointShortcut(qt_app)
             QTimer.singleShot(0, qt_app._stillpoint_focus_shortcut.refresh)
+            from sp.app.ui.voice_recording_shortcut import VoiceRecordingShortcut
+
+            qt_app._stillpoint_voice_recording_shortcut = VoiceRecordingShortcut(qt_app)
+            QTimer.singleShot(0, qt_app._stillpoint_voice_recording_shortcut.refresh)
+            from sp.app.ui.clipboard_manager import ClipboardManager
+
+            qt_app._stillpoint_clipboard_manager = ClipboardManager(qt_app)
+            QTimer.singleShot(0, qt_app._stillpoint_clipboard_manager.refresh)
             window.show()
             if args.open_page:
                 QTimer.singleShot(0, lambda path=args.open_page: window._open_file(path))

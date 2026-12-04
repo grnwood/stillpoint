@@ -8,13 +8,16 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSettings, QSize, QThread, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QGuiApplication, QIcon, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QShortcut
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QGuiApplication, QIcon, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QShortcut, QTransform
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QFormLayout,
     QGridLayout, QPlainTextEdit, QFrame, QLabel, QMessageBox, QPushButton, QWidget)
 
 from .keyboard_shortcuts import shortcut_hint, shortcut_modifiers_label
 from .global_hotkey_edit import GlobalHotkeyEdit
 from .capture_focus import capture_focus_restore
+from .capture_files import choose_capture_file, write_image
+from .recording_hotkeys import native_hotkey
+from .screen_capture_hotkeys import CAPTURE_HOTKEY_KEY, capture_hotkey
 from sp.app.screen_capture_companion import ScreenCaptureCompanion
 
 
@@ -23,13 +26,16 @@ ANNOTATION_MIME = "application/x-stillpoint-annotation+json"
 TOOLBAR_ICONS = {
     "Line": "line.svg", "Arrow": "arrow.svg", "Circle": "circle.svg",
     "Box": "rectangle.svg", "Highlight": "highlight.svg", "Pixelate": "pixelate.svg", "Text overlay": "text.svg", "Color": "colors.svg",
+    "Rotate 90° clockwise": "rotate.svg",
     "Undo": "undo.svg", "Copy (Ctrl+C)": "clipboard.svg",
     "Attach (Ctrl+S)": "attachment-paperclip.svg",
+    "Save As…": "save-as.svg",
+    "Save As… (Ctrl+S)": "save-as.svg",
     "Numbering": "numbering.svg", "Cancel": "cancel.svg", "Select": "select.svg", "Draw": "draw.svg",
 }
 
 TOOL_KEYS = {"Draw": "D", "Highlight": "H", "Pixelate": "P", "Numbering": "1", "Select": "V", "Line": "L", "Arrow": "A", "Box": "S", "Circle": "O", "Text overlay": "T"}
-ACTION_KEYS = {"Color": "C", "Undo": "U", "Cancel": "Esc"}
+ACTION_KEYS = {"Color": "C", "Undo": "U", "Rotate 90° clockwise": "R", "Cancel": "Esc"}
 
 
 @dataclass(frozen=True)
@@ -128,7 +134,7 @@ class CanvasTextEdit(QPlainTextEdit):
         elif modified and event.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.overlay._finish_text()
         elif modified and event.key() == Qt.Key_S:
-            self.overlay.save_attachment()
+            self.overlay.save_capture()
         else:
             super().keyPressEvent(event)
 
@@ -137,10 +143,12 @@ class ScreenCapturePreferences(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         form = QFormLayout(self)
-        self.hotkey = GlobalHotkeyEdit(QSettings("StillPoint", "StillPoint").value("screenCapture/hotkey", "Alt+Shift+S"))
+        sequence = capture_hotkey(QSettings("StillPoint", "StillPoint"))
+        self.hotkey = GlobalHotkeyEdit(QKeySequence.fromString(sequence, QKeySequence.PortableText))
         self.hotkey.setMaximumSequenceLength(1)
+        self.hotkey.setClearButtonEnabled(True)
         form.addRow("Capture region hotkey:", self.hotkey)
-        hint = QLabel(shortcut_hint("Capture a region, annotate it, then Ctrl+C to copy or Ctrl+S to attach to the current page."))
+        hint = QLabel(shortcut_hint("Capture a region, annotate it, then Ctrl+C to copy or Ctrl+S to save."))
         hint.setWordWrap(True)
         form.addRow(hint)
 
@@ -150,7 +158,7 @@ class ScreenCapturePreferences(QWidget):
                          or not any(mod in sequence for mod in ("Ctrl+", "Alt+", "Meta+"))):
             QMessageBox.warning(self, "Capture hotkey", f"Choose one letter or number with {shortcut_modifiers_label()} (and optionally Shift), or clear the shortcut to disable it.")
             return False
-        QSettings("StillPoint", "StillPoint").setValue("screenCapture/hotkey", sequence)
+        QSettings("StillPoint", "StillPoint").setValue(CAPTURE_HOTKEY_KEY, native_hotkey(sequence))
         return True
 
 
@@ -171,6 +179,7 @@ class ScreenCaptureOverlay(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setGeometry(geometry)
         self.desktop = desktop
+        self._rotated_image = None
         self.save_image = save_image
         self.selection = QRect()
         self._anchor = None
@@ -216,9 +225,11 @@ class ScreenCaptureOverlay(QWidget):
             self.tool_buttons[tool] = button
             row.addWidget(button, column // 8, column % 8)
             column += 1
-        for label, callback in (("Color", self.choose_color), ("Undo", self.undo),
-                                ("Copy (Ctrl+C)", self.copy_image), ("Attach (Ctrl+S)", self.save_attachment),
-                                ("Cancel", self.close)):
+        actions = [("Color", self.choose_color), ("Undo", self.undo),
+                   ("Rotate 90° clockwise", self.rotate_image), ("Copy (Ctrl+C)", self.copy_image)]
+        actions.extend(self._save_actions())
+        actions.append(("Cancel", self.close))
+        for label, callback in actions:
             button = self._toolbar_button(label)
             button.clicked.connect(callback)
             row.addWidget(button, column // 8, column % 8)
@@ -251,17 +262,24 @@ class ScreenCaptureOverlay(QWidget):
         self.hint.setStyleSheet("background: #252525; color: white; padding: 8px;")
         self.hint.adjustSize()
         self.hint.move(20, 20)
-        for key, callback in (("Ctrl+C", self.copy_selection_or_image), ("Ctrl+V", self.paste_annotation), ("Ctrl+S", self.save_attachment),
+        for key, callback in (("Ctrl+C", self.copy_selection_or_image), ("Ctrl+V", self.paste_annotation), ("Ctrl+S", self.save_capture),
                               ("Ctrl+Z", self.undo), ("Escape", self.close),
-                              ("C", self.choose_color), ("U", self.undo), ("Y", self.redo),
+                              ("C", self.choose_color), ("U", self.undo), ("Y", self.redo), ("R", self.rotate_image),
                               ("Ctrl+Shift+Z", self.redo), ("Ctrl+Y", self.redo)):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.activated.connect(callback)
+            if key == "R":
+                shortcut.setAutoRepeat(False)
 
         for tool, key in TOOL_KEYS.items():
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.activated.connect(lambda name=tool: self._set_tool(name))
-        self._save_keys = ImageSaveKeyFilter(self, lambda: self.save_attachment())
+        self._save_keys = ImageSaveKeyFilter(self, self.save_capture)
+
+    def _save_actions(self):
+        if self.save_image is not None:
+            return [("Attach (Ctrl+S)", self.save_attachment), ("Save As…", self.save_as)]
+        return [("Save As… (Ctrl+S)", self.save_as)]
 
     def _toolbar_button(self, label):
         button = QPushButton()
@@ -461,9 +479,20 @@ class ScreenCaptureOverlay(QWidget):
             self.settings.setValue(key, color.name(QColor.HexArgb))
             self.update()
 
-    def _record_history(self, snapshot):
-        self._history.append(snapshot)
+    def _snapshot(self, annotations):
+        return list(annotations), self._rotated_image, QRect(self.selection)
+
+    def _record_history(self, annotations):
+        self._history.append(self._snapshot(annotations))
         self._redo_history.clear()
+
+    def _restore_snapshot(self, snapshot):
+        annotations, image, selection = snapshot
+        geometry_changed = self._rotated_image is not image or self.selection != selection
+        self.annotations, self._rotated_image, self.selection = annotations, image, selection
+        if geometry_changed:
+            self._rotation_geometry_changed()
+        self.update()
 
     def undo(self):
         self._finish_text()
@@ -471,12 +500,12 @@ class ScreenCaptureOverlay(QWidget):
         self._anchor = None
         self._selected_annotation = None
         if self._history:
-            self._redo_history.append(list(self.annotations))
-            self.annotations = self._history.pop()
+            self._redo_history.append(self._snapshot(self.annotations))
+            self._restore_snapshot(self._history.pop())
         elif self.annotations:
-            self._redo_history.append(list(self.annotations))
+            self._redo_history.append(self._snapshot(self.annotations))
             self.annotations.pop()
-        self.update()
+            self.update()
 
     def redo(self):
         self._finish_text()
@@ -484,9 +513,35 @@ class ScreenCaptureOverlay(QWidget):
         self._anchor = None
         self._selected_annotation = None
         if self._redo_history:
-            self._history.append(list(self.annotations))
-            self.annotations = self._redo_history.pop()
+            self._history.append(self._snapshot(self.annotations))
+            self._restore_snapshot(self._redo_history.pop())
+
+    def rotate_image(self):
+        self._finish_move()
+        image = self.rendered_image()
+        if image is None or image.isNull():
+            return
+        self._record_history(self.annotations)
+        self._rotated_image = image.transformed(QTransform().rotate(90))
+        self.annotations = []
+        self._selected_annotation = None
+        self._anchor = None
+        self.selection = self._rotated_selection(self._rotated_image)
+        self._rotation_geometry_changed()
         self.update()
+
+    def _rotated_selection(self, image):
+        size = image.deviceIndependentSize().toSize()
+        if size.width() > self.width() or size.height() > self.height():
+            size.scale(self.size(), Qt.KeepAspectRatio)
+        area = QRect(self.selection.topLeft(), size)
+        area.moveLeft(min(area.left(), self.width() - area.width()))
+        area.moveTop(min(area.top(), self.height() - area.height()))
+        return area
+
+    def _rotation_geometry_changed(self):
+        self._brush_position = None
+        self._position_toolbar()
 
     @staticmethod
     def _annotation_path(annotation):
@@ -572,7 +627,7 @@ class ScreenCaptureOverlay(QWidget):
         self.annotations[self._selected_annotation] = (tool, start + delta, end + delta, color, text)
 
     @staticmethod
-    def draw_annotation(painter, annotation, desktop=None):
+    def draw_annotation(painter, annotation, desktop=None, source_rect=None):
         tool, start, end, color, text = annotation
         painter.setPen(QPen(color, 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         painter.setBrush(Qt.NoBrush)
@@ -601,13 +656,17 @@ class ScreenCaptureOverlay(QWidget):
             painter.drawPath(ScreenCaptureOverlay._annotation_path(annotation))
         elif tool == "Pixelate" and desktop is not None:
             path = ScreenCaptureOverlay._annotation_path(annotation)
-            bounds = path.boundingRect().toAlignedRect().intersected(
-                QRect(0, 0, round(desktop.width() / desktop.devicePixelRatio()),
-                      round(desktop.height() / desktop.devicePixelRatio())))
+            if source_rect is None:
+                source_rect = QRect(QPoint(), desktop.deviceIndependentSize().toSize())
+            bounds = path.boundingRect().toAlignedRect().intersected(source_rect)
             if not bounds.isEmpty():
-                scale = desktop.devicePixelRatio()
-                source = desktop.toImage().copy(QRect(round(bounds.x() * scale), round(bounds.y() * scale),
-                    round(bounds.width() * scale), round(bounds.height() * scale)))
+                scale_x = desktop.width() / source_rect.width()
+                scale_y = desktop.height() / source_rect.height()
+                source = desktop.copy(QRect(round((bounds.x() - source_rect.x()) * scale_x),
+                    round((bounds.y() - source_rect.y()) * scale_y),
+                    max(1, round(bounds.width() * scale_x)), max(1, round(bounds.height() * scale_y))))
+                if isinstance(source, QPixmap):
+                    source = source.toImage()
                 # Average away fine details, then enlarge with hard mosaic edges.
                 block = max(12, text.width // 2)
                 mosaic = source.scaled(max(1, math.ceil(bounds.width() / block)),
@@ -631,6 +690,12 @@ class ScreenCaptureOverlay(QWidget):
                 for number, line in enumerate(data.text.split("\n")):
                     painter.drawText(start + QPointF(0, number * metrics.lineSpacing()), line)
 
+    def _draw_annotation(self, painter, annotation):
+        if self._rotated_image is None:
+            self.draw_annotation(painter, annotation, self.desktop)
+        else:
+            self.draw_annotation(painter, annotation, self._rotated_image, self.selection)
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.drawPixmap(self.rect(), self.desktop)
@@ -638,11 +703,14 @@ class ScreenCaptureOverlay(QWidget):
         if not self.selection.isEmpty():
             painter.save()
             painter.setClipRect(self.selection)
-            painter.drawPixmap(self.rect(), self.desktop)
+            if self._rotated_image is None:
+                painter.drawPixmap(self.rect(), self.desktop)
+            else:
+                painter.drawImage(self.selection, self._rotated_image)
             painter.setRenderHint(QPainter.Antialiasing)
             for index, annotation in enumerate(self.annotations):
                 if self._text_start is None or index != self._text_index:
-                    self.draw_annotation(painter, annotation, self.desktop)
+                    self._draw_annotation(painter, annotation)
             if self.tool == "Select" and self._selected_annotation is not None:
                 bounds = self._annotation_path(self.annotations[self._selected_annotation]).boundingRect().adjusted(-5, -5, 5, 5)
                 painter.setBrush(Qt.NoBrush)
@@ -650,7 +718,7 @@ class ScreenCaptureOverlay(QWidget):
                 painter.drawRect(bounds)
             if self._selected and self._anchor is not None and self.tool != "Select":
                 payload = self._stroke_payload()
-                self.draw_annotation(painter, (self.tool, self._anchor, self._current, self._active_color(), payload), self.desktop)
+                self._draw_annotation(painter, (self.tool, self._anchor, self._current, self._active_color(), payload))
             painter.restore()
             painter.setPen(QPen(Qt.white, 1, Qt.DashLine))
             painter.drawRect(self.selection.adjusted(0, 0, -1, -1))
@@ -774,15 +842,21 @@ class ScreenCaptureOverlay(QWidget):
         if not self._selected:
             return None
         scale = self.desktop.devicePixelRatio()
-        image = self.desktop.toImage().copy(QRect(int(self.selection.x()*scale), int(self.selection.y()*scale),
-                                                int(self.selection.width()*scale), int(self.selection.height()*scale)))
+        if self._rotated_image is None:
+            image = self.desktop.toImage().copy(QRect(int(self.selection.x()*scale), int(self.selection.y()*scale),
+                                                    int(self.selection.width()*scale), int(self.selection.height()*scale)))
+        else:
+            image = self._rotated_image.copy()
         image.setDevicePixelRatio(scale)
         painter = QPainter(image)
         painter.setRenderHint(QPainter.Antialiasing)
+        if self._rotated_image is not None:
+            painter.scale(image.width() / (scale * self.selection.width()),
+                          image.height() / (scale * self.selection.height()))
         painter.translate(-self.selection.x(), -self.selection.y())
         painter.setClipRect(self.selection)
         for annotation in self.annotations:
-            self.draw_annotation(painter, annotation, self.desktop)
+            self._draw_annotation(painter, annotation)
         painter.end()
         return image
 
@@ -872,12 +946,35 @@ class ScreenCaptureOverlay(QWidget):
                 return
             self.close()
 
+    def save_capture(self):
+        if self.save_image is None:
+            self.save_as()
+        else:
+            self.save_attachment()
+
+    def save_as(self):
+        from datetime import datetime
+
+        image = self.rendered_image()
+        if image is None:
+            return
+        destination = choose_capture_file(self, "Save screen capture",
+                                          f"capture-{datetime.now():%Y-%m-%d_%H-%M-%S}.png",
+                                          "PNG image (*.png)")
+        if destination is None:
+            return
+        try:
+            write_image(image, destination, "PNG")
+        except OSError as exc:
+            QMessageBox.warning(self, "Could not save capture", str(exc))
+            return
+        self.close()
+
     def save_attachment(self):
         image = self.rendered_image()
         if image is None:
             return
         if self.save_image is None:
-            QMessageBox.information(self, "Capture screen", shortcut_hint("Open a writable page to save this capture as an attachment. You can still copy it with Ctrl+C."))
             return
         try:
             name = self.save_image(image)

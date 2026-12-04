@@ -163,15 +163,17 @@ Screen recording offers a display preview, optional microphone narration (off by
 
 During screen recording, the tray icon is steady red (recording) or amber (paused). Its menu provides elapsed time, Pause/Resume, Stop and review, and a remembered **Show recording bar** option. Hiding the bar reduces recording artifacts; the OS panel and tray menus can still be captured. Without a usable tray, the bar remains available.
 
-Global screen-recording shortcuts work with other applications focused. Start remains registered while StillPoint is running; pause and stop are registered for an active recording and released when it ends:
+Global screen-recording shortcuts work while StillPoint is running, even when another app has focus. Configure or clear these defaults in **Preferences → Video / Capture**. Pause and stop apply during a screen recording.
 
 | Action | Windows / Linux | macOS |
 | --- | --- | --- |
-| Start on the current page | Ctrl+Alt+Shift+R | Control+Option+Shift+R |
+| Start screen recording | Ctrl+Alt+Shift+R | Control+Option+Shift+R |
 | Pause/resume | Ctrl+Alt+Shift+P | Control+Option+Shift+P |
 | Stop and review | Ctrl+Alt+Shift+S | Control+Option+Shift+S |
 
-Start uses the most recently focused StillPoint window and its current writable local page, with the last selected screen and microphone. The countdown and OS permissions still apply. Missing saved inputs require an explicit replacement; an active recording or unsaved review is preserved. Wayland still requires its system screen picker.
+Start records an attachment when a writable local page is focused in StillPoint. When another app has focus, Start records the desktop for saving to a file. StillPoint reuses the last display and microphone choices and applies the configured countdown. Missing saved devices require a replacement. Wayland opens its system screen picker.
+
+The same desktop-wide access applies to **Capture Region** and **Clipboard Manager**. Configure them in **Preferences → Screen Capture** and **Preferences → General → Clipboard Manager**. Open **Help → Keyboard Shortcuts** to see the configured keys.
 
 macOS uses the physical Control key and ANSI R/P/S key positions. Wayland uses the desktop Global Shortcuts portal and may ask you to approve or choose bindings; the tray shows actual granted bindings or registration errors. Conflicts and unsupported desktops leave the bar and tray available.
 

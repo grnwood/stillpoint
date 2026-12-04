@@ -6912,3 +6912,26 @@ def test_tree_clipboard_copies_files_and_folders(tmp_path, monkeypatch, app, fol
     assert source.exists()
     QApplication.clipboard().clear()
     window.close()
+
+
+def test_folder_markdown_context_menu_pastes_clipboard_image(tmp_path, monkeypatch, app):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QImage
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = tmp_path / "Page.md"
+    path.write_text("# Page\n")
+    window = Window(tmp_path)
+    window.open_file(path, pinned=True)
+    tab = window.active_tab()
+    image = QImage(20, 10, QImage.Format_RGB32)
+    image.fill(Qt.red)
+    app.clipboard().setImage(image)
+    menu = window._create_editor_context_menu(tab, QPoint())
+    paste = next(action for action in menu.actions() if action.objectName() == "pasteImageAction")
+    paste.trigger()
+    assert len(list(tmp_path.rglob("*.png"))) == 1
+    assert ".png" in tab.editor.to_markdown()
+    tab.editor.document().setModified(False)
+    window.close()

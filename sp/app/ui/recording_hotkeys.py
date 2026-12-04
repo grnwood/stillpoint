@@ -9,15 +9,17 @@ import sys
 import time
 import uuid
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QObject, QSocketNotifier, QThread, Qt, Signal
+from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QObject, QSettings, QSocketNotifier, QStandardPaths, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 
-START_BINDINGS = (("start", "R", "Start screen recording for the current page"),)
+START_BINDINGS = (("start", "R", "Start screen recording"),)
 BINDINGS = (("pause", "P", "Pause/resume screen recording"),
             ("stop", "S", "Stop screen recording and review"))
 RECORDING_HOTKEY_FALLBACK = "Use the recording bar or tray."
 PORTAL_APP_ID = "app.stillpoint.StillPoint"
-DEFAULT_DESCRIPTION = "Ctrl+Alt+Shift+P: pause/resume · Ctrl+Alt+Shift+S: stop/review"
+HOTKEY_IDS = {action: index for index, action in enumerate(
+    ("pause", "stop", "start", "capture", "quick_capture", "focus_stillpoint", "clipboard_manager", "voice_recording"), 1
+)}
 # CarbonEvents.h: kEventHotKeyPressed / kEventHotKeyReleased.
 MAC_HOTKEY_PRESSED = 5
 MAC_HOTKEY_RELEASED = 6
@@ -51,6 +53,29 @@ def _binding_description(sequence):
     return f"Ctrl+Alt+Shift+{sequence}" if len(sequence) == 1 else sequence
 
 
+def native_hotkey(sequence):
+    """Convert Qt portable modifiers to the physical modifiers used by Carbon."""
+    if sys.platform != "darwin":
+        return sequence
+    return "+".join({"Ctrl": "Meta", "Meta": "Ctrl"}.get(part, part) for part in sequence.split("+"))
+
+
+def recording_shortcuts(settings=None):
+    if settings is None:
+        settings = QSettings("StillPoint", "StillPoint")
+    return tuple(
+        (action, settings.value(f"screenRecording/{action}Hotkey", native_hotkey(_binding_description(default))), label)
+        for action, default, label in (*START_BINDINGS, *BINDINGS)
+    )
+
+
+def recording_bindings(actions, settings=None):
+    return tuple(
+        (action, native_hotkey(sequence), label)
+        for action, sequence, label in recording_shortcuts(settings) if action in actions and sequence
+    )
+
+
 def _portal_trigger(sequence):
     parts = _binding_description(sequence).split("+")
     modifiers = ["LOGO" if part.upper() == "META" else part.upper() for part in parts[:-1]]
@@ -77,6 +102,9 @@ class RecordingHotkeys(QObject):
         self._open = False
 
     def start(self):
+        if not self._bindings:
+            self._registered("Global shortcuts disabled")
+            return
         if self._open:
             self.ready.emit()
             return
@@ -99,7 +127,7 @@ class RecordingHotkeys(QObject):
                 self._backend = _X11Hotkeys(self._dispatch, self, self._bindings)
             else:
                 raise RuntimeError("this desktop has no supported global-shortcut backend")
-            labels = {"start": "start recording", "pause": "pause/resume", "stop": "stop/review", "quick_capture": "Quick Capture", "focus_stillpoint": "Focus StillPoint"}
+            labels = {"start": "start recording", "pause": "pause/resume", "stop": "stop/review", "quick_capture": "Quick Capture", "focus_stillpoint": "Focus StillPoint", "clipboard_manager": "Clipboard Manager", "voice_recording": "Record audio"}
             description = " · ".join(f"{_binding_description(key)}: {labels.get(action, action)}" for action, key, _ in self._bindings)
             self._registered(description.replace("Ctrl+Alt", "Control+Option") if sys.platform == "darwin" else description)
         except Exception as exc:
@@ -133,6 +161,12 @@ class RecordingHotkeys(QObject):
             self._backend = None
         self._last_activation.clear()
 
+    def set_bindings(self, bindings):
+        if self._bindings != bindings:
+            self.close()
+            self._bindings = bindings
+            self.status = "Global shortcuts not registered"
+
     def activate_window(self, window):
         """Supply X11 with the global keypress time, which Qt never received."""
         if isinstance(self._backend, _X11Hotkeys):
@@ -158,7 +192,7 @@ class _X11Hotkeys:
                 if numlock_code and numlock_code in codes:
                     numlock_mask |= 1 << modifier
             ignored = {0, X.LockMask, numlock_mask, X.LockMask | numlock_mask}
-            modifiers = X.ControlMask | X.Mod1Mask | X.ShiftMask
+            self._modifier_mask = X.ControlMask | X.Mod1Mask | X.ShiftMask | X.Mod4Mask
             for action, key, _description in bindings:
                 mods, letter = _binding_key(key)
                 modifiers = sum(mask for name, mask in (("CTRL", X.ControlMask), ("ALT", X.Mod1Mask),
@@ -167,7 +201,7 @@ class _X11Hotkeys:
                 code = self._display.keysym_to_keycode(XK.string_to_keysym(keysym))
                 if not code:
                     raise RuntimeError(f"cannot find the {key} key on this keyboard")
-                self._keys[code] = action
+                self._keys[code, modifiers] = action
                 for lock_mask in ignored:
                     caught = error.CatchError(error.BadAccess)
                     mask = modifiers | lock_mask
@@ -195,12 +229,13 @@ class _X11Hotkeys:
                           and following.detail == event.detail and following.time == event.time)
                 if not repeat:
                     self._down.discard(event.detail)
-            elif event.type == self._X.KeyPress and event.detail in self._keys:
-                if event.detail not in self._down:
+            elif event.type == self._X.KeyPress:
+                action = self._keys.get((event.detail, event.state & self._modifier_mask))
+                if action is not None and event.detail not in self._down:
                     self._down.add(event.detail)
                     self._activation_time = event.time
                     try:
-                        self._callback(self._keys[event.detail])
+                        self._callback(action)
                     finally:
                         self._activation_time = 0
 
@@ -248,7 +283,7 @@ class _WindowsHotkeys(QAbstractNativeEventFilter):
         self._installed = False
         try:
             for action, key, _ in bindings:
-                identifier = {"pause": 0x5350, "stop": 0x5351, "start": 0x5352, "capture": 0x5353, "quick_capture": 0x5354, "focus_stillpoint": 0x5355}[action]
+                identifier = 0x534F + HOTKEY_IDS[action]
                 mods, letter = _binding_key(key)
                 modifiers = sum(mask for name, mask in (("CTRL", 2), ("ALT", 1), ("SHIFT", 4), ("META", 8)) if name in mods)
                 vk = {"SPACE": 0x20, "TAB": 0x09, "RETURN": 0x0D, "ENTER": 0x0D, "~": 0xC0, "`": 0xC0}.get(letter.upper(), 0)
@@ -300,7 +335,7 @@ class _MacHotkeys:
         status = ctypes.c_int32
         self._handler = pointer()
         self._refs = []
-        self._ids = set()
+        self._ids = {}
         self._callback = callback
         self._held = set()
         carbon.GetEventKind.argtypes = [pointer]
@@ -327,7 +362,7 @@ class _MacHotkeys:
                 raise RuntimeError(f"could not install macOS hotkey handler ({result})")
             # Carbon uses the physical Control key, not Qt's Command mapping.
             for action, key, _ in bindings:
-                identifier = {"pause": 1, "stop": 2, "start": 3, "capture": 4, "quick_capture": 5, "focus_stillpoint": 6}[action]
+                identifier = HOTKEY_IDS[action]
                 mods, letter = _binding_key(key)
                 keycode = MAC_KEY_CODES.get(letter.upper())
                 if keycode is None:
@@ -339,7 +374,7 @@ class _MacHotkeys:
                 if result:
                     raise RuntimeError(f"{_binding_description(key)} is unavailable ({result})")
                 self._refs.append(ref)
-                self._ids.add(identifier)
+                self._ids[identifier] = action
         except Exception:
             self.close()
             raise
@@ -355,7 +390,7 @@ class _MacHotkeys:
                 self._held.discard(identifier.id)
             elif kind == MAC_HOTKEY_PRESSED and identifier.id not in self._held:
                 self._held.add(identifier.id)
-                self._callback({1: "pause", 2: "stop", 3: "start", 4: "capture", 5: "quick_capture", 6: "focus_stillpoint"}.get(identifier.id, ""))
+                self._callback(self._ids[identifier.id])
             return 0
         return -9874  # eventNotHandledErr
 
@@ -366,6 +401,15 @@ class _MacHotkeys:
         if self._handler.value:
             self._carbon.RemoveEventHandler(self._handler)
             self._handler = ctypes.c_void_p()
+
+
+def installed_portal_app_id() -> str:
+    """Select the desktop entry available on this Linux installation."""
+    applications = QStandardPaths.ApplicationsLocation
+    if (not QStandardPaths.locate(applications, f"{PORTAL_APP_ID}.desktop")
+            and QStandardPaths.locate(applications, "stillpoint.desktop")):
+        return "stillpoint"
+    return PORTAL_APP_ID
 
 
 class _PortalHotkeys(QThread):
@@ -403,7 +447,7 @@ class _PortalHotkeys(QThread):
                 # unsandboxed clients. Older portals lack Registry entirely.
                 reply = await bus.call(Message(destination="org.freedesktop.portal.Desktop",
                     path="/org/freedesktop/portal/desktop", interface="org.freedesktop.host.portal.Registry",
-                    member="Register", signature="sa{sv}", body=[PORTAL_APP_ID, {}]))
+                    member="Register", signature="sa{sv}", body=[installed_portal_app_id(), {}]))
                 if (reply is not None and reply.message_type == MessageType.ERROR
                         and reply.error_name not in ("org.freedesktop.DBus.Error.UnknownMethod", "org.freedesktop.DBus.Error.UnknownInterface")):
                     raise RuntimeError("could not register StillPoint's desktop identity; install its Linux desktop entry")
@@ -512,7 +556,11 @@ class RecordingStartShortcut(QObject):
         super().__init__(app)
         self._windows = []
         self._last_window = None
-        self.hotkeys = RecordingHotkeys(self, bindings=START_BINDINGS)
+        self._settings = QSettings("StillPoint", "StillPoint")
+        self._configured_bindings = None
+        self._settings_timer = QTimer(self, interval=2000)
+        self._settings_timer.timeout.connect(self._check_settings)
+        self.hotkeys = RecordingHotkeys(self, bindings=())
         self.hotkeys.activated.connect(self._activate)
         self.hotkeys.statusChanged.connect(self._status_changed)
         app.aboutToQuit.connect(self.hotkeys.close)
@@ -520,12 +568,23 @@ class RecordingStartShortcut(QObject):
 
     def register_window(self, window):
         import weakref
-        from PySide6.QtCore import QTimer
         if not any(reference() is window for reference in self._windows):
             self._windows.append(weakref.ref(window))
         self._last_window = weakref.ref(window)
-        if not self.hotkeys._open:
-            QTimer.singleShot(0, self.hotkeys.start)
+        if not self._settings_timer.isActive():
+            self._settings_timer.start()
+        self.refresh()
+
+    def refresh(self):
+        self._check_settings(force=True)
+
+    def _check_settings(self, *, force=False):
+        self._settings.sync()
+        bindings = recording_bindings(("start",), self._settings)
+        if force or bindings != self._configured_bindings:
+            self._configured_bindings = bindings
+            self.hotkeys.set_bindings(bindings)
+            QTimer.singleShot(0, self.hotkeys, self.hotkeys.start)
 
     def _live_windows(self):
         import shiboken6
@@ -540,11 +599,22 @@ class RecordingStartShortcut(QObject):
                 return
             widget = widget.parentWidget()
 
+    def _capture_target(self, windows):
+        from PySide6.QtWidgets import QApplication
+
+        active = QApplication.activeWindow() if QApplication.applicationState() == Qt.ApplicationActive else None
+        while active is not None:
+            if active in windows and active.isVisible() and not active.isMinimized():
+                return active, False
+            active = active.parentWidget()
+        last = self._last_window() if self._last_window else None
+        return (last if last in windows else windows[-1] if windows else None), True
+
     def _status_changed(self, status):
         for window in self._live_windows():
             action = getattr(window, "_record_screen_action", None)
             if action is not None:
-                action.setToolTip("Record the screen and attach it to the current page\n" + status)
+                action.setToolTip("Record the screen and save it to a file or attach it to the current page\n" + status)
             if "unavailable" in status.lower() and window.isActiveWindow():
                 window.statusBar().showMessage(status, 8000)
 
@@ -552,18 +622,17 @@ class RecordingStartShortcut(QObject):
         if action != "start":
             return
         windows = self._live_windows()
-        # R is start, never a toggle or an instruction to overwrite a draft.
+        # Start cannot toggle or overwrite an active recording.
         for window in windows:
             panel = getattr(getattr(window, "right_panel", None), "attachments_panel", None)
-            recording = getattr(panel, "_screen_dialog", None)
-            if recording is not None and recording._state in (
-                    "waiting", "shortcuts", "countdown", "starting", "recording", "paused", "retrying", "stopping"):
-                return
-        target = self._last_window() if self._last_window is not None else None
-        if target not in windows:
-            target = windows[-1] if windows else None
+            for attribute in ("_screen_dialog", "_global_screen_dialog"):
+                recording = getattr(panel, attribute, None)
+                if recording is not None and recording._state in (
+                        "waiting", "shortcuts", "countdown", "starting", "recording", "paused", "retrying", "stopping"):
+                    return
+        target, global_only = self._capture_target(windows)
         if target is not None:
-            target._start_screen_recording_from_hotkey()
+            target._start_screen_recording_from_hotkey(global_only=global_only)
 
 
 def register_recording_start_shortcut(window):

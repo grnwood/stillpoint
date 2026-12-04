@@ -1,8 +1,11 @@
 """Device-local defaults shared by preferences and screen capture."""
 from PySide6.QtCore import QSettings
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QKeySequence
 from PySide6.QtMultimedia import QMediaDevices
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
+
+from .global_hotkey_edit import GlobalHotkeyEdit
+from .recording_hotkeys import recording_shortcuts
 
 
 # Maximum size and frame rate; preserve the display's aspect ratio.
@@ -58,6 +61,14 @@ class VideoPreferences(QWidget):
         self.show_recording_bar = QCheckBox("Show recording controls at the bottom of the screen")
         self.show_recording_bar.setChecked(self._settings.value("screenRecording/showBar", True, type=bool))
         form.addRow(self.show_recording_bar)
+        self.hotkeys = {}
+        for action, sequence, label in recording_shortcuts(self._settings):
+            edit = GlobalHotkeyEdit(QKeySequence.fromString(sequence, QKeySequence.PortableText))
+            edit.setMaximumSequenceLength(1)
+            edit.setClearButtonEnabled(True)
+            edit.setToolTip("Global hotkey. Clear to disable.")
+            form.addRow(label + " hotkey:", edit)
+            self.hotkeys[action] = edit
         layout.addLayout(form)
         note = QLabel("On Wayland, the desktop screen-sharing picker chooses the monitor. "
                       "Monitor and microphone changes in the recorder become the new defaults.")
@@ -84,3 +95,5 @@ class VideoPreferences(QWidget):
             "showBar": self.show_recording_bar.isChecked(),
         }.items():
             self._settings.setValue("screenRecording/" + key, value)
+        for action, edit in self.hotkeys.items():
+            self._settings.setValue(f"screenRecording/{action}Hotkey", edit.keySequence().toString(QKeySequence.PortableText))

@@ -136,16 +136,18 @@ def test_insert_external_link_over_selection_survives_reload(qapp, monkeypatch):
     win.close()
 
 
-def test_screen_recording_action_is_beside_voice_note_and_in_palette(qapp, monkeypatch):
+def test_screen_recording_action_is_beside_voice_note_and_in_palette(qapp, monkeypatch, tmp_path):
     win = _build_main_window(qapp, monkeypatch)
     actions = win.toolbar.actions()
     voice_index = actions.index(win._record_voice_note_action)
     assert actions[voice_index + 1] is win._record_screen_action
     assert not win._record_screen_action.icon().isNull()
     assert any(action is win._record_screen_action for _, action in win._collect_menu_actions())
+    win.vault_root = str(tmp_path)
+    monkeypatch.setattr(win, "_ensure_writable", lambda *a, **kw: True)
     calls = []
     monkeypatch.setattr(win, "_focus_attachments_tab", lambda: calls.append("attachments"))
-    monkeypatch.setattr(win.right_panel.attachments_panel, "_record_screen", lambda: calls.append("record"))
+    monkeypatch.setattr(win.right_panel.attachments_panel, "_record_screen", lambda **kwargs: calls.append("record"))
     win._record_screen_action.trigger()
     assert calls == ["attachments", "record"]
     win.close()
@@ -203,18 +205,67 @@ def test_task_board_action_tracks_availability_in_menu_and_palette(qapp, monkeyp
         win.close()
 
 
-def test_global_recording_start_uses_current_page_and_checks_writability(qapp, monkeypatch):
+def test_recording_start_routes_focused_global_and_read_only_launches(qapp, monkeypatch, tmp_path):
     win = _build_main_window(qapp, monkeypatch)
+    win.vault_root = str(tmp_path)
     calls = []
     monkeypatch.setattr(win, "_focus_attachments_tab", lambda: calls.append("attachments"))
     monkeypatch.setattr(win, "_ensure_writable", lambda *args, **kwargs: True)
     monkeypatch.setattr(win.right_panel.attachments_panel, "_record_screen",
-                        lambda *, auto_start=False: calls.append(auto_start))
+                        lambda **kwargs: calls.append({key: value for key, value in kwargs.items() if key != "launch_position"}))
     win._start_screen_recording_from_hotkey()
-    assert calls == ["attachments", True]
-    monkeypatch.setattr(win, "_show_from_tray", lambda: calls.append("show"))
+    assert calls == ["attachments", {"auto_start": True}]
+    win._start_screen_recording_from_hotkey(global_only=True)
+    assert calls[-1] == {"auto_start": True, "global_only": True}
     monkeypatch.setattr(win, "_ensure_writable", lambda *args, **kwargs: False)
     win._start_screen_recording_from_hotkey()
-    assert calls == ["attachments", True, "show"]
-    assert "writable local page" in win.statusBar().currentMessage()
+    assert calls[-1] == {"auto_start": True, "global_only": True}
+    assert calls.count("attachments") == 1
     win.close()
+
+
+def test_main_markdown_context_menu_pastes_image_payload(qapp, qtbot, tmp_path):
+    from PySide6.QtCore import QMimeData, Qt
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QMenu
+    from sp.app.ui.markdown_editor import MarkdownEditor
+
+    page = tmp_path / "Page.md"
+    page.write_text("Page")
+    editor = MarkdownEditor()
+    qtbot.addWidget(editor)
+    editor.set_context(str(tmp_path), "/Page.md")
+    image = QImage(20, 10, QImage.Format_RGB32)
+    image.fill(Qt.red)
+    mime = QMimeData()
+    mime.setImageData(image)
+    mime.setData("application/x-stillpoint-markdown", b"This is the text representation")
+    qapp.clipboard().setMimeData(mime)
+    menu = QMenu(editor)
+    editor._add_paste_action_header(menu)
+    next(action for action in menu.actions() if action.objectName() == "pasteImageAction").trigger()
+    assert ".png" in editor.to_markdown()
+    assert "text representation" not in editor.to_markdown()
+
+
+def test_tray_capture_actions_always_use_global_mode(qapp, monkeypatch):
+    from PySide6.QtWidgets import QSystemTrayIcon
+
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", lambda: False)
+    window = _build_main_window(qapp, monkeypatch)
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", lambda: True)
+    monkeypatch.setattr(QSystemTrayIcon, "show", lambda self: None)
+    monkeypatch.setattr(window, "_acquire_tray_lock", lambda: True)
+    monkeypatch.setattr("sp.app.ui.main_window.config.load_tray_icon_enabled", lambda: True)
+    launched = []
+    monkeypatch.setattr(window, "_capture_screen", lambda **options: launched.append(("capture", options)))
+    monkeypatch.setattr(window, "_record_screen", lambda **options: launched.append(("record", options)))
+    window._setup_tray_icon()
+    for action in window._tray_menu.actions():
+        if action.text().partition(" (")[0] in {"Capture screen region…", "Record desktop"}:
+            action.trigger()
+    qapp.processEvents()
+    assert launched[1][1].pop("launch_position") is not None
+    assert launched == [("capture", {"global_only": True}),
+                        ("record", {"global_only": True, "auto_start": True})]
+    window.close()

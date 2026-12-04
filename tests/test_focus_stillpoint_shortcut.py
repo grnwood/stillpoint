@@ -57,7 +57,7 @@ def fake_registrations(monkeypatch, tmp_path, qapp):
 @pytest.mark.parametrize("system,platform", [("Darwin", "darwin"), ("Linux", "linux")])
 def test_focus_registration_uses_physical_control_and_reconfigures(qapp, monkeypatch, fake_registrations, system, platform):
     monkeypatch.setattr(config.platform, "system", lambda: system)
-    monkeypatch.setattr(capture_module.sys, "platform", platform)
+    monkeypatch.setattr("sp.app.ui.recording_hotkeys.sys.platform", platform)
     controller = FocusStillpointShortcut(qapp)
     try:
         controller.refresh()

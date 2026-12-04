@@ -22,6 +22,10 @@ Preferences let you shape StillPoint to your workflow: what features are on, how
 - **Enable system tray icon**: Keeps quick access in your OS tray.
 - **Minimize to tray on close**: Closing the window hides it to tray instead of fully exiting.
 
+### Clipboard Manager
+
+Enable **Clipboard Manager** to keep a recent history of system clipboard copies and pin clips across restarts. Set or clear **Show clipboard history (global)** here. When enabled, the default is `Ctrl+Shift+Z` on Windows and Linux and `Cmd+Shift+Z` on macOS. The picker is also available from **Clipboard Manager…** in the tray. See [:Recording|Desktop capture and clipboard workflows].
+
 ### Features
 - **Enable Tasks**: Shows task parsing and task views in the app.
 - **Enable Calendar**: Shows calendar/journal navigation panels and related actions.
@@ -37,6 +41,7 @@ Note: Feature toggles may require reopening the vault or restarting the app.
 - **Custom Page**: Enter a page name or a path-like name.
 - **Quick Capture heading**: Sets the shared heading used for captures (`QuickCaptures` by default). Repeated captures reuse this section.
 - **Quick Capture Hotkey (global)**: Open Quick Capture from any application while StillPoint is running. Defaults to Ctrl+Alt+Space (macOS Control+Option+Space). Clear the binding to disable it.
+- **Focus StillPoint Hotkey (global)** brings the StillPoint editor forward.
 
 ## Appearance
 ### Fonts
@@ -169,4 +174,14 @@ Use **Use Global Defaults** to reset the accent color and three-state overrides 
 
 Choose the default microphone, recording format, and playback volume. For optional transcription, choose a transcription server, speech-to-text model, and endpoint. Transcription sends the selected audio recording to that server. See [:Recording|Voice Notes and Screen Recording] for recording and playback instructions.
 
-Screen-recording bar visibility and its dragged position are remembered from the recorder and tray controls. The last screen and microphone choices are also remembered. The global Start shortcut stays registered while StillPoint is running; pause/stop shortcuts are registered during recording. They are separate from the Quick Capture hotkey.
+Set or clear **Record audio hotkey (global)**. It starts a standalone microphone recording while StillPoint is running, even with another app in front. Use **Save As…** to save that recording to a file.
+
+## Screen Capture
+
+Set or clear **Capture region hotkey**. With StillPoint running, it works even while another app has focus. The tray also offers **Capture screen region…**.
+
+## Video / Capture
+
+Choose the default monitor, recording profile, microphone, countdown, and recording bar visibility. Configure or clear the global hotkeys for **Start screen recording**, **Pause/resume screen recording**, and **Stop screen recording and review**. Start works while StillPoint is running, and pause and stop apply during a screen recording.
+
+Open **Help → Keyboard Shortcuts** to see the keys currently configured for all global actions. See [:Shortcuts] for defaults and [:Recording] for the desktop recording workflow.

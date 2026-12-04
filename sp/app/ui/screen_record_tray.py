@@ -5,6 +5,9 @@ from PySide6.QtCore import QObject, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from .keyboard_shortcuts import shortcut_menu_label
+from .recording_hotkeys import recording_shortcuts
+
 
 class ScreenRecordingTray(QObject):
     def __init__(self, dialog):
@@ -48,9 +51,11 @@ class ScreenRecordingTray(QObject):
         self._dim_recording_icon = self._colored_icon("#75242a")
         self._paused_icon = self._colored_icon("#f5b544", paused=True)
         self.recording_menu = QMenu("Screen recording", self.menu)
+        keys = {action: key for action, key, _ in recording_shortcuts(self.dialog._bar_settings)}
+        self._pause_key = keys["pause"]
         self.pause_action = self.recording_menu.addAction("Pause recording")
         self.pause_action.triggered.connect(self.dialog._pause_resume)
-        self.stop_action = self.recording_menu.addAction("Stop and review")
+        self.stop_action = self.recording_menu.addAction(shortcut_menu_label("Stop and review", keys["stop"]))
         self.stop_action.triggered.connect(self.dialog._stop)
         self.recording_menu.addSeparator()
         self.shortcuts_action = self.recording_menu.addAction("Global shortcuts")
@@ -104,7 +109,7 @@ class ScreenRecordingTray(QObject):
                           self._dim_recording_icon if active and not self._blink_bright else self._recording_icon)
         self.tray.setToolTip(f"StillPoint · {label} · {elapsed}")
         self.recording_menu.setTitle(f"{label} · {elapsed}")
-        self.pause_action.setText("Resume recording" if paused else "Pause recording")
+        self.pause_action.setText(shortcut_menu_label("Resume recording" if paused else "Pause recording", self._pause_key))
         self.pause_action.setEnabled(active or paused)
         self.stop_action.setEnabled(self.dialog._state in ("starting", "recording", "paused"))
         self.bar_action.setChecked(self.dialog._show_recording_bar)
