@@ -1366,7 +1366,15 @@ async def lifespan(app: FastAPI):
     # Shutdown: nothing to clean up
 
 
-app = FastAPI(title="StillPoint Local API", version="0.1.0", lifespan=lifespan)
+# StillPoint does not export API telemetry. FastAPI otherwise adopts global
+# OpenTelemetry providers installed by dependencies, including in frozen builds.
+# Keep optional instrumentation out of the vault startup request path.
+app = FastAPI(
+    title="StillPoint Local API",
+    version="0.1.0",
+    lifespan=lifespan,
+    telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
