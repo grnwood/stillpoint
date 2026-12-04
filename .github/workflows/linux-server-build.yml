@@ -29,6 +29,9 @@ jobs:
           sudo apt-get install -y upx
           pip install -r sp/requirements-server.txt
 
+      - name: Smoke test server dependencies
+        run: python -m sp.server.api --help
+
       - name: PyInstaller server build
         run: |
           pyinstaller -y --clean packaging/sp-server.spec
