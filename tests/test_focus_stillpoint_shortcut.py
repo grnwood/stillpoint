@@ -38,6 +38,7 @@ def fake_registrations(monkeypatch, tmp_path, qapp):
             self.bindings = bindings
             self.activation_token = ""
             self.closed = False
+            self.activation_targets = []
             instances.append(self)
 
         def start(self):
@@ -45,6 +46,9 @@ def fake_registrations(monkeypatch, tmp_path, qapp):
 
         def close(self):
             self.closed = True
+
+        def activate_window(self, window):
+            self.activation_targets.append(window)
 
     monkeypatch.setattr(capture_module, "RecordingHotkeys", FakeHotkeys)
     return instances
@@ -118,6 +122,7 @@ def test_global_focus_restores_window_and_focuses_editor(qapp, qtbot, monkeypatc
         qapp.processEvents()
         assert window.isVisible()
         assert not window.isMinimized()
+        assert controller._hotkeys.activation_targets == [window]
         assert (reader if mode == "reading" else window.editor).hasFocus()
     finally:
         controller.close()
@@ -157,6 +162,7 @@ def test_focus_hotkey_preserves_an_open_modal_dialog(qapp, qtbot, monkeypatch, f
         qapp.processEvents()
         assert modal.isVisible()
         assert modal.isActiveWindow()
+        assert controller._hotkeys.activation_targets == [modal]
         assert field.hasFocus()
         assert not window.editor.hasFocus()
     finally:

@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 import asyncio
 import ctypes
+import sys
 
 import pytest
 from PySide6.QtCore import QCoreApplication
@@ -369,3 +370,48 @@ def test_windows_quick_capture_space_is_distinct_from_screenshot(qapp, monkeypat
         focus.close()
         quick_capture.close()
         screenshot.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="python-xlib is a Linux dependency")
+def test_x11_focus_request_uses_global_keypress_time(qapp):
+    from Xlib import X
+
+    events = []
+    sent = []
+    flushed = []
+    backend = hotkeys._X11Hotkeys.__new__(hotkeys._X11Hotkeys)
+    backend._X = X
+    backend._keys = {49: "focus_stillpoint"}
+    backend._down = set()
+    backend._activation_time = 0
+    backend._display = SimpleNamespace(
+        pending_events=lambda: len(events),
+        next_event=lambda: events.pop(0),
+        intern_atom=lambda name: 123 if name == "_NET_ACTIVE_WINDOW" else None,
+        flush=lambda: flushed.append(True),
+    )
+    backend._root = SimpleNamespace(send_event=lambda message, **kwargs: sent.append((message, kwargs)))
+    manager = hotkeys.RecordingHotkeys(bindings=(("focus_stillpoint", "Ctrl+Shift+~", "Focus StillPoint"),))
+    manager._backend = backend
+    manager._open = True
+    backend._callback = manager._dispatch
+    manager.activated.connect(lambda action: manager.activate_window(SimpleNamespace(winId=lambda: 456)))
+    try:
+        events.extend([
+            SimpleNamespace(type=X.KeyPress, detail=49, time=98765),
+            SimpleNamespace(type=X.KeyRelease, detail=49, time=98766),
+        ])
+        backend._events()
+        assert len(sent) == 1
+        message, options = sent[0]
+        assert message.window == 456
+        assert message.client_type == 123
+        assert list(message.data[1]) == [1, 98765, 0, 0, 0]
+        assert options == {"event_mask": X.SubstructureRedirectMask | X.SubstructureNotifyMask}
+        assert flushed == [True]
+        assert backend._activation_time == 0
+        manager.activate_window(SimpleNamespace(winId=lambda: 456))
+        assert len(sent) == 1  # Never reuse an old activation timestamp.
+    finally:
+        manager._backend = None
+        manager.close()

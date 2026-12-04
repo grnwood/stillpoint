@@ -133,6 +133,11 @@ class RecordingHotkeys(QObject):
             self._backend = None
         self._last_activation.clear()
 
+    def activate_window(self, window):
+        """Supply X11 with the global keypress time, which Qt never received."""
+        if isinstance(self._backend, _X11Hotkeys):
+            self._backend.activate_window(int(window.winId()))
+
 
 class _X11Hotkeys:
     def __init__(self, callback, parent, bindings=BINDINGS):
@@ -145,6 +150,7 @@ class _X11Hotkeys:
         self._notifier = None
         self._callback = callback
         self._down = set()
+        self._activation_time = 0
         try:
             numlock_code = self._display.keysym_to_keycode(XK.string_to_keysym("Num_Lock"))
             numlock_mask = 0
@@ -192,7 +198,27 @@ class _X11Hotkeys:
             elif event.type == self._X.KeyPress and event.detail in self._keys:
                 if event.detail not in self._down:
                     self._down.add(event.detail)
-                    self._callback(self._keys[event.detail])
+                    self._activation_time = event.time
+                    try:
+                        self._callback(self._keys[event.detail])
+                    finally:
+                        self._activation_time = 0
+
+    def activate_window(self, window_id):
+        from Xlib.protocol.event import ClientMessage
+
+        if not self._activation_time:
+            return
+        # Qt's X connection has an old user timestamp when another app has
+        # focus. Use the actual global keypress so focus prevention recognizes
+        # this as a user request (EWMH _NET_ACTIVE_WINDOW).
+        message = ClientMessage(
+            window=window_id,
+            client_type=self._display.intern_atom("_NET_ACTIVE_WINDOW"),
+            data=(32, [1, self._activation_time, 0, 0, 0]),
+        )
+        self._root.send_event(message, event_mask=self._X.SubstructureRedirectMask | self._X.SubstructureNotifyMask)
+        self._display.flush()
 
     def close(self):
         if self._notifier is not None:

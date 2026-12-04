@@ -28,6 +28,7 @@ class FocusStillpointShortcut(QuickCaptureShortcut):
         if handle is not None:
             handle.requestActivate()
         QApplication.setActiveWindow(target)
+        self._hotkeys.activate_window(target)
         if target is window:
             self._focus_editor(window)
             QTimer.singleShot(0, window, lambda: self._focus_editor(window))
