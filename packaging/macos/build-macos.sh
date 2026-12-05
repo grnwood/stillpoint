@@ -100,6 +100,7 @@ fi
 "$VENV_PYTHON" -m pip install --upgrade pip
 "$VENV_PYTHON" -m pip install pyinstaller
 "$VENV_PYTHON" -m pip install --no-binary charset_normalizer -r ../../sp/requirements.txt
+"$VENV_PYTHON" -m pip check
 
 "$VENV_PYTHON" ../../packaging/fetch_ripgrep.py
 "$VENV_DIR/bin/pyinstaller" -y --clean --distpath "$OUTPUT_DIR" ../../packaging/sp-macos.spec
@@ -132,6 +133,10 @@ if (( BUNDLE_SIZE_MB < 50 )); then
   echo "ERROR: Bundle is too small (${BUNDLE_SIZE_MB} MB); dependencies may be missing." >&2
   exit 1
 fi
+
+# Validate the same frozen app that will be shipped, before creating archives.
+# A valid DMG does not establish that the editor can actually open a vault.
+"$VENV_PYTHON" ../desktop_startup_smoke.py "$MAIN_APP/Contents/MacOS/StillPoint" --expected-qt 6.11.2
 
 if (( BUILD_ZIP )); then
   rm -rf "$BUNDLE_DIR"

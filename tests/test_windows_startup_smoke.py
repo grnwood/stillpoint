@@ -10,11 +10,12 @@ import pytest
 from sp.app import qt_runtime
 
 
-def test_affected_windows_binding_never_enters_root_frame(qtbot, monkeypatch):
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+def test_affected_binding_never_enters_root_frame(qtbot, monkeypatch, platform):
     from sp.app.ui.markdown_editor import MarkdownEditor
     editor = MarkdownEditor()
     qtbot.addWidget(editor)
-    monkeypatch.setattr(qt_runtime.sys, "platform", "win32")
+    monkeypatch.setattr(qt_runtime.sys, "platform", platform)
     monkeypatch.setattr(qt_runtime, "_qtgui_version", lambda: "6.12.1")
     monkeypatch.setattr(editor, "document", lambda: pytest.fail("would enter native rootFrame traversal"))
     editor._scroll_margin_retry_pending = True
@@ -24,12 +25,13 @@ def test_affected_windows_binding_never_enters_root_frame(qtbot, monkeypatch):
 
 @pytest.mark.parametrize("platform,version,required", [
     ("win32", (6, 12, 0), True), ("win32", (6, 12, 1), True),
-    ("win32", (6, 11, 2), False), ("darwin", (6, 12, 1), False),
+    ("win32", (6, 11, 2), False), ("darwin", (6, 12, 1), True),
+    ("darwin", (6, 11, 2), False), ("linux", (6, 12, 1), True),
 ])
 def test_workaround_uses_compiled_binding_version(monkeypatch, platform, version, required):
     monkeypatch.setattr(qt_runtime.sys, "platform", platform)
     monkeypatch.setattr(qt_runtime, "_qtgui_version", lambda: ".".join(map(str, version)))
-    assert qt_runtime.needs_windows_text_frame_workaround() is required
+    assert qt_runtime.needs_text_frame_workaround() is required
 
 
 def test_runtime_report_identifies_compiled_modules(tmp_path):
@@ -59,8 +61,8 @@ def test_unattended_api_error_records_response_instead_of_opening_dialog(tmp_pat
 
 
 def smoke_module():
-    path = Path(__file__).resolve().parents[1] / "packaging/windows_startup_smoke.py"
-    spec = importlib.util.spec_from_file_location("windows_startup_smoke", path)
+    path = Path(__file__).resolve().parents[1] / "packaging/desktop_startup_smoke.py"
+    spec = importlib.util.spec_from_file_location("desktop_startup_smoke", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

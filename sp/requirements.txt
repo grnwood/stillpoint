@@ -1,9 +1,8 @@
 # StillPoint Desktop and Server requirements (no PySide UI)
 
-# Keep Windows installers on the validated binding runtime. Newer Shiboken
+# Keep desktop installers on the validated binding runtime. Newer Shiboken
 # return-value parenting heuristics can hang while traversing text objects.
-PySide6==6.11.2; sys_platform == "win32"
-PySide6>=6.8; sys_platform != "win32"
+PySide6==6.11.2
 python-xlib>=0.33; sys_platform == "linux"
 dbus-next>=0.2.3; sys_platform == "linux"
 python-calamine>=0.8,<0.9

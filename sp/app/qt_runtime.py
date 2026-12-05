@@ -42,11 +42,12 @@ def _qtgui_version():
             or QtCore.qVersion())
 
 
-def needs_windows_text_frame_workaround():
+def needs_text_frame_workaround():
     # 6.12 return-value parenting can loop inside QTextDocument.rootFrame().
     # Use the native QtGui version, since package metadata alone cannot
     # identify a replaced/mixed native binding in an installed bundle.
-    return sys.platform == "win32" and _qtgui_version().startswith("6.12.")
+    # Confirmed on Windows and macOS; this binding code is shared by platforms.
+    return _qtgui_version().startswith("6.12.")
 
 
 def runtime_info():
@@ -57,7 +58,7 @@ def runtime_info():
                 bindings={module.__name__: dict(version=_native_file_version(module.__file__)
                                                 or QtCore.__version__, path=module.__file__)
                           for module in (QtCore, QtGui, QtWidgets)},
-                text_frame_workaround=needs_windows_text_frame_workaround())
+                text_frame_workaround=needs_text_frame_workaround())
     if sys.platform == "win32":
         import ctypes
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)

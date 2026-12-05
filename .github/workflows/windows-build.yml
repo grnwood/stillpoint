@@ -48,7 +48,7 @@ jobs:
 
       - name: Runtime smoke test (stillpoint startup)
         run: |
-          python packaging/windows_startup_smoke.py dist/stillpoint/stillpoint.exe --expected-qt 6.11.2
+          python packaging/desktop_startup_smoke.py dist/stillpoint/stillpoint.exe --expected-qt 6.11.2
 
       - name: Generate Inno version include
         run: |

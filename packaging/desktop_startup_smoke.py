@@ -1,4 +1,4 @@
-"""Require the frozen app to load a fresh vault and service its Qt timers."""
+"""Require frozen desktop apps to load a fresh vault and service Qt timers."""
 import argparse
 import json
 import os
