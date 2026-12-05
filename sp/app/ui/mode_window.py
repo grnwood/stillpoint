@@ -422,6 +422,7 @@ class ModeWindow(QMainWindow):
         self.editor.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         host_layout.addWidget(self.editor, 1)
         self.reading_view = MarkdownReadingView(preference_scope=self.mode)
+        self.reading_view.locate_in_tree_callback = self._locate_in_page_tree
         self.reading_view.set_header_visible(False)
         self.reading_view.browser.installEventFilter(self)
         self.reading_view.hide()
@@ -1170,6 +1171,13 @@ class ModeWindow(QMainWindow):
         cursor.setPosition(max(0, pos))
         self.editor.setTextCursor(cursor)
         self.editor.setFocus(Qt.ShortcutFocusReason)
+
+    def _locate_in_page_tree(self) -> None:
+        locate = getattr(self._owner, "_locate_page_in_tree", None)
+        if callable(locate):
+            path = self._page_path
+            if self.close():
+                QTimer.singleShot(0, lambda: locate(path))
 
     def _show_editor_context_menu(self, pos) -> None:
         """Show context menu with Edit operations matching main window."""

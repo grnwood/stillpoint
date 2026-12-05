@@ -20,16 +20,54 @@ def _default_theme_path() -> Path:
     return Path(__file__).resolve().parents[1] / "theme-config.json"
 
 
+def bundled_theme_files() -> dict[str, Path]:
+    """Locate theme data relative to its package, including in frozen apps."""
+    app_dir = _default_theme_path().parent
+    names = (
+        "light-theme.json", "midnight-blue.json", "deep-purple.json",
+        "pickles-green.json", "sunset-blaze.json", "charcoal-copper.json",
+        "arctic-night.json", "ember-rose.json", "aurora-borealis.json",
+        "neon-lagoon.json", "sakura-night.json", "citrus-pop.json",
+    )
+    return {"dark-theme.json": _default_theme_path(),
+            **{name: app_dir / name for name in names}}
+
+
+def list_theme_files(user_dir: Path | None = None) -> list[Path]:
+    """Include bundled choices even before user themes have been seeded."""
+    files = {path.name.casefold(): path for path in bundled_theme_files().values()
+             if path.name != "theme-config.json" and path.is_file()}
+    try:
+        for path in (user_dir if user_dir is not None else _theme_dir()).iterdir():
+            if path.is_file() and path.suffix.lower() == ".json" and path.name != "theme-config.json":
+                files[path.name.casefold()] = path
+    except OSError:
+        pass
+    return sorted(files.values(), key=lambda path: path.name.casefold())
+
+
+def find_theme_file(theme_name: str, user_dir: Path | None = None) -> Path | None:
+    candidate = Path(theme_name)
+    if candidate.suffix.lower() != ".json":
+        candidate = candidate.with_suffix(".json")
+    if candidate.is_absolute():
+        return candidate if candidate.is_file() else None
+    user_path = (user_dir if user_dir is not None else _theme_dir()) / candidate.name
+    if user_path.is_file():
+        return user_path
+    bundled = bundled_theme_files().get(candidate.name)
+    return bundled if bundled is not None and bundled.is_file() else None
+
+
 def _bundled_theme_path(theme_name: str | None) -> Path:
-    app_dir = Path(__file__).resolve().parents[1]
     name = (theme_name or "").strip()
     if not name or name == "default":
         return _default_theme_path()
     candidate = Path(name)
     if candidate.suffix.lower() != ".json":
         candidate = candidate.with_suffix(".json")
-    bundled = app_dir / candidate.name
-    if bundled.exists():
+    bundled = bundled_theme_files().get(candidate.name)
+    if bundled is not None and bundled.is_file():
         return bundled
     return _default_theme_path()
 
@@ -47,17 +85,7 @@ def _resolve_theme_path(theme_name: str | None = None) -> Path:
         theme_name = config.load_effective_theme_preference()
     if not theme_name or theme_name == "default":
         return _default_theme_path()
-    candidate = Path(theme_name)
-    if candidate.suffix.lower() != ".json":
-        candidate = candidate.with_suffix(".json")
-    if not candidate.is_absolute():
-        candidate = _theme_dir() / candidate.name
-    if candidate.exists():
-        return candidate
-    bundled = _bundled_theme_path(theme_name)
-    if bundled != _default_theme_path():
-        return bundled
-    return _default_theme_path()
+    return find_theme_file(theme_name) or _default_theme_path()
 
 
 def _load_json(path: Path) -> dict[str, Any]:

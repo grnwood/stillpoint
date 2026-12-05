@@ -9,7 +9,28 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
 
 from sp.app.screen_capture_companion import ScreenCaptureCompanion, ScreenCaptureHost
-from sp.app.quick_capture_companion import QuickCaptureCompanion, pack
+from sp.app.quick_capture_companion import QuickCaptureCompanion, pack, unpack
+
+
+@pytest.mark.parametrize("scale", [1, 1.5, 2])
+def test_capture_image_transfer_retains_display_scale(scale):
+    image = QImage(800, 600, QImage.Format_ARGB32)
+    image.fill(QColor("red"))
+    image.setDevicePixelRatio(scale)
+    restored = unpack(pack(image))
+    assert restored.devicePixelRatio() == scale
+    assert restored.size() == image.size()
+    assert restored.pixelColor(0, 0) == image.pixelColor(0, 0)
+
+
+def test_legacy_capture_image_transfer_defaults_to_normal_scale():
+    image = QImage(80, 60, QImage.Format_ARGB32)
+    image.fill(QColor("red"))
+    payload = pack(image)
+    payload.pop("__capture_dpr")
+    restored = unpack(payload)
+    assert restored.devicePixelRatio() == 1
+    assert restored.size() == image.size()
 
 
 def wait_for(predicate):

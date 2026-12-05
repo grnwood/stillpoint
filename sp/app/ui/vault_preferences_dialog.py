@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from sp.app import config
 from sp.app import git_support
+from . import theme as theme_module
 
 
 class VaultPreferencesDialog(QDialog):
@@ -315,20 +316,7 @@ class VaultPreferencesDialog(QDialog):
         return Path.home() / ".stillpoint" / "themes"
 
     def _list_theme_files(self) -> list[Path]:
-        theme_dir = self._theme_dir()
-        try:
-            return sorted(
-                [
-                    path
-                    for path in theme_dir.iterdir()
-                    if path.is_file()
-                    and path.suffix.lower() == ".json"
-                    and path.name != "theme-config.json"
-                ],
-                key=lambda p: p.name.lower(),
-            )
-        except Exception:
-            return []
+        return theme_module.list_theme_files(self._theme_dir())
 
     def _populate_theme_options(self) -> None:
         self.vault_theme_combo.clear()

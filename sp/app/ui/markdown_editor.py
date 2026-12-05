@@ -11048,14 +11048,19 @@ class MarkdownEditor(QTextEdit):
     def _clamped_image_insert_width(self, image: QImage) -> Optional[int]:
         if image.isNull():
             return None
+        # Retina/HiDPI captures retain all source pixels in the attachment but
+        # should occupy their original logical size in the document. PNG does
+        # not preserve DPR on reload, so persist the display width in Markdown.
+        natural_width = image.width()
+        display_width = min(natural_width, max(1, round(image.deviceIndependentSize().width())))
         max_width = self._markdown_image_max_width()
-        try:
-            natural_width = int(image.width())
-        except Exception:
-            natural_width = 0
-        if natural_width > max_width > 0:
-            return max_width
-        return None
+        if max_width > 0:
+            display_width = min(display_width, max_width)
+        if self.isVisible():
+            available = int(self.viewport().width() - 2 * self.document().documentMargin())
+            if available > 0:
+                display_width = min(display_width, available)
+        return display_width if display_width < natural_width else None
 
     def _create_image_format(self, raw_path: str, alt: str, width: Optional[str]) -> Optional[QTextImageFormat]:
         resolved = self._resolve_image_path(raw_path)

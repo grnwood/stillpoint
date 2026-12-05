@@ -1,4 +1,4 @@
-name: Build macOS Installer (DMG)
+name: Build macOS Apple Silicon Installer (DMG)
 
 on:
   push:
@@ -26,6 +26,7 @@ jobs:
           RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: |
           set -euo pipefail
+          test "$(uname -m)" = arm64
           version="${RELEASE_VERSION:-$(python -c 'from sp import VERSION; print(VERSION)')}"
           bash packaging/macos/build-macos.sh --dmg-only --version "$version"
 
@@ -34,18 +35,18 @@ jobs:
           set -euo pipefail
           test -d packaging/macos/dist/StillPoint.app
           test -d "packaging/macos/dist/StillPoint Folder Navigator.app"
-          test -s packaging/macos/dist/StillPoint-macOS.dmg
-          hdiutil verify packaging/macos/dist/StillPoint-macOS.dmg
+          test -s packaging/macos/dist/StillPoint-macOS-AppleSilicon.dmg
+          hdiutil verify packaging/macos/dist/StillPoint-macOS-AppleSilicon.dmg
 
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StillPoint-macOS
-          path: packaging/macos/dist/StillPoint-macOS.dmg
+          name: StillPoint-macOS-AppleSilicon
+          path: packaging/macos/dist/StillPoint-macOS-AppleSilicon.dmg
           if-no-files-found: error
 
       - name: Upload DMG to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash packaging/upload-release-asset.sh packaging/macos/dist/StillPoint-macOS.dmg
+        run: bash packaging/upload-release-asset.sh packaging/macos/dist/StillPoint-macOS-AppleSilicon.dmg

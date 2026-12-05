@@ -3,7 +3,7 @@
 from pathlib import Path
 import mimetypes
 
-from PySide6.QtCore import QBuffer, QIODevice, QPoint, QRect, QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QRect, QRectF, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QImageReader, QImageWriter, QKeySequence, QPainter, QPixmap, QShortcut, QTransform
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QGraphicsScene, QGraphicsView,
     QMessageBox, QPushButton, QVBoxLayout, QWidget)
@@ -156,6 +156,7 @@ class ImageEditorWindow(QMainWindow):
     def __init__(self, path, parent=None, *, read_only=False, save_callback=None,
                  vault_root=None, source_path=None):
         super().__init__(None, Qt.Window)
+        self._focus_image_on_first_show = True
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setAttribute(Qt.WA_NativeWindow)
         self.setAttribute(Qt.WA_QuitOnClose, False)
@@ -216,7 +217,8 @@ class ImageEditorWindow(QMainWindow):
                                       (self.zoom_in_button, "Zoom in", 1.2)):
             button.setFixedSize(40, 40)
             button.setAccessibleName(title)
-            button.setToolTip(shortcut_hint(title + " (Ctrl+scroll)"))
+            keys = "Ctrl+Shift+K" if factor > 1 else "Ctrl+Shift+J"
+            button.setToolTip(shortcut_hint(f"{title} ({keys}, Ctrl+scroll)"))
             button.clicked.connect(lambda checked=False, amount=factor: self.set_zoom(self.zoom * amount))
         self.zoom_label = QLabel("100%", self.canvas.toolbar)
         self.zoom_label.setAlignment(Qt.AlignCenter)
@@ -227,6 +229,8 @@ class ImageEditorWindow(QMainWindow):
         layout.addWidget(self.canvas.toolbar, 0, Qt.AlignLeft)
         self.canvas.toolbar.show()
         self.scroll = ImageView(self)
+        for target in (self.canvas, self.scroll, self.scroll.viewport()):
+            target.installEventFilter(self)
         layout.addWidget(self.scroll, 1)
         self.setCentralWidget(body)
         for title, sequence, callback in (("Save", QKeySequence.Save, self.save_changes),
@@ -254,7 +258,47 @@ class ImageEditorWindow(QMainWindow):
                                              close_callback=self.close)
         self.resize(1100, 760)
         self._update_title()
-        self.statusBar().showMessage(shortcut_hint("Annotate with the toolbar · Ctrl+S to save · Ctrl+C to copy"))
+        self.statusBar().showMessage(shortcut_hint(
+            "Ctrl+Shift+K/J zoom · Shift+HJKL or arrows pan · Ctrl+S save · Ctrl+C copy"
+        ))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._focus_image_on_first_show:
+            self._focus_image_on_first_show = False
+            # The proxy canvas also needs its host view to own QWidget focus;
+            # focusing only the canvas otherwise leaves keys on a toolbar button.
+            self.scroll.setFocus(Qt.OtherFocusReason)
+            self.canvas.setFocus(Qt.OtherFocusReason)
+
+    def eventFilter(self, watched, event):
+        if (event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
+                and self.canvas._text_start is None):
+            modifiers = event.modifiers() & ~Qt.KeypadModifier
+            key = event.key()
+            zoom_keys = {Qt.Key_K: 1.2, Qt.Key_J: 1 / 1.2}
+            directions = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0),
+                          Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
+            vi_directions = {Qt.Key_H: (-1, 0), Qt.Key_L: (1, 0),
+                             Qt.Key_K: (0, -1), Qt.Key_J: (0, 1)}
+            zoom = (modifiers in (Qt.ControlModifier | Qt.ShiftModifier,
+                                  Qt.MetaModifier | Qt.ShiftModifier) and key in zoom_keys)
+            pan_keys = vi_directions if modifiers == Qt.ShiftModifier else directions
+            pan = modifiers in (Qt.NoModifier, Qt.ShiftModifier) and key in pan_keys
+            if zoom or pan:
+                # Claim modified navigation before Qt's shortcuts; plain H/L
+                # remain Highlight/Line. Inline text keeps its editing keys.
+                event.accept()
+                if event.type() == QEvent.KeyPress:
+                    if zoom:
+                        self.set_zoom(self.zoom * zoom_keys[key])
+                    else:
+                        dx, dy = pan_keys[key]
+                        for bar, direction in ((self.scroll.horizontalScrollBar(), dx),
+                                               (self.scroll.verticalScrollBar(), dy)):
+                            bar.setValue(bar.value() + direction * max(20, bar.singleStep()))
+                return True
+        return super().eventFilter(watched, event)
 
     def set_zoom(self, zoom, viewport_position=None):
         zoom = max(.1, min(8.0, zoom))
@@ -396,5 +440,6 @@ def open_image_editor(path, parent=None, *, read_only=False, save_callback=None,
     if on_saved is not None:
         window.saved.connect(on_saved)
     window.show()
-    window.canvas.setFocus()
+    window.raise_()
+    window.activateWindow()
     return window

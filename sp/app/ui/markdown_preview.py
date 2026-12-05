@@ -7,6 +7,7 @@ import re
 import sys
 import weakref
 from pathlib import Path
+from shiboken6 import isValid
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -200,6 +201,17 @@ class _ReadingBrowser(QTextBrowser):
             action.setEnabled(self.textCursor().hasSelection())
         editor_ref = getattr(view, "_source_editor", None)
         editor = editor_ref() if editor_ref is not None else None
+        locate = getattr(view, "locate_in_tree_callback", None)
+        if callable(locate) or editor is not None:
+            menu.addSeparator()
+            action = menu.addAction("Locate in Page Tree")
+            if callable(locate):
+                action.triggered.connect(lambda checked=False: locate())
+            else:
+                action.setEnabled(bool(getattr(editor, "_current_path", None)))
+                action.triggered.connect(
+                    lambda checked=False: editor.locateInNavigatorRequested.emit(editor._current_path or "")
+                )
         if editor is not None:
             from .page_location_dialog import add_where_am_i_action
             add_where_am_i_action(menu, editor)
@@ -208,7 +220,8 @@ class _ReadingBrowser(QTextBrowser):
     def contextMenuEvent(self, event):  # type: ignore[override]
         menu = self.createStandardContextMenu(event.pos())
         menu.exec(event.globalPos())
-        menu.deleteLater()
+        if isValid(menu):
+            menu.deleteLater()
 
     def _finish_scroll_animation(self) -> None:
         self._preserve_cursor_during_animation = False

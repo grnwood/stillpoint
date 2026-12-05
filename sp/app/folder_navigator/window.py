@@ -7083,6 +7083,7 @@ class Window(QMainWindow):
         install_primary_wheel_zoom(tab.editor, self._zoom_active_view)
         if tab.reading_view is not None:
             tab.reading_view.navigation_context_menu_provider = self._build_reading_navigation_row
+            tab.reading_view.locate_in_tree_callback = lambda: self.reveal_tree(tab.path)
             tab.reading_view.toc_widget.set_base_path(path.as_uri())
             tab.reading_view.configure_focus_mode(lambda: [
                 self.folder_rail_container, self.bookmarks_container,

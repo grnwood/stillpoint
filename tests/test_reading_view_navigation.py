@@ -2,6 +2,8 @@ from pathlib import Path
 
 from PySide6.QtTest import QTest
 
+from sp.app.ui.main_window import OPEN_ROLE
+
 
 def _reading_navigation_buttons(reader):
     from PySide6.QtWidgets import QToolButton, QWidgetAction
@@ -27,6 +29,12 @@ def test_reading_context_arrows_use_stillpoint_navigation(main_window, monkeypat
             button.click()
         assert calls == ["_navigate_history_back", "_navigate_history_forward",
                          "_navigate_hierarchy_up", "_navigate_hierarchy_down"]
+        main_window._set_left_panel_collapsed(True)
+        locate = next(action for action in menu.actions() if action.text() == "Locate in Page Tree")
+        locate.trigger()
+        assert main_window._is_left_panel_expanded()
+        assert main_window.left_tab_widget.currentWidget() is main_window._vault_tab
+        assert main_window.tree_view.currentIndex().data(OPEN_ROLE) == "/PageA/PageA.md"
         assert main_window._reading_view_enabled
     finally:
         menu.deleteLater()
@@ -62,6 +70,10 @@ def test_folder_reading_context_arrows_navigate_files_and_history(tmp_path, monk
         window.active_tab().set_reading_view(True)
         window.reveal_tree(first)
         menu, buttons = _reading_navigation_buttons(window.active_tab().reading_view)
+        window._set_folder_rail_visible(False)
+        next(action for action in menu.actions() if action.text() == "Locate in Page Tree").trigger()
+        assert not window.rail.isHidden()
+        assert window.model.filePath(window.tree.currentIndex()) == str(first)
         assert not buttons[0].isEnabled()
         assert not buttons[1].isEnabled()
         buttons[3].click()

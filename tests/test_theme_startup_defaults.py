@@ -13,6 +13,9 @@ from sp.app.ui import theme
 
 def test_ensure_user_theme_files_seeds_missing_files_in_existing_dir(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(app_main.Path, "home", lambda: tmp_path)
+    # PyInstaller places the entry-point script at the bundle root, while
+    # packaged modules and theme data retain their sp/app paths.
+    monkeypatch.setattr(app_main, "__file__", str(tmp_path / "_internal" / "main.py"))
     theme_dir = tmp_path / ".stillpoint" / "themes"
     theme_dir.mkdir(parents=True, exist_ok=True)
 

@@ -3221,12 +3221,33 @@ def save_folder_bookmarks(paths: list[str]) -> None:
         )
 
 
+def load_journal_calendar_enabled() -> bool:
+    """Show the compact journal calendar in the vault navigator by default."""
+    conn = _get_conn()
+    if not conn:
+        return True
+    row = conn.execute("SELECT value FROM kv WHERE key = ?", ("journal_calendar_enabled",)).fetchone()
+    return row is None or str(row[0]).lower() == "true"
+
+
+def save_journal_calendar_enabled(enabled: bool) -> None:
+    conn = _get_conn()
+    if not conn:
+        return
+    conn.execute("REPLACE INTO kv(key, value) VALUES(?, ?)", ("journal_calendar_enabled", "true" if enabled else "false"))
+    conn.commit()
+
+
 def load_show_journal() -> bool:
-    """Load show_journal setting. Defaults to False (hidden)."""
+    """Show the original journal folders, alongside the compact journal dock.
+
+    The old show_journal preference expanded the entire date hierarchy. Start
+    the new navigator compact; browsing original folders is an explicit choice.
+    """
     conn = _get_conn()
     if not conn:
         return False
-    cur = conn.execute("SELECT value FROM kv WHERE key = ?", ("show_journal",))
+    cur = conn.execute("SELECT value FROM kv WHERE key = ?", ("journal_folders_in_nav",))
     row = cur.fetchone()
     if not row:
         return False
@@ -3234,11 +3255,11 @@ def load_show_journal() -> bool:
 
 
 def save_show_journal(show: bool) -> None:
-    """Save show_journal setting."""
+    """Persist the explicit choice to browse original journal folders."""
     conn = _get_conn()
     if not conn:
         return
-    conn.execute("REPLACE INTO kv(key, value) VALUES(?, ?)", ("show_journal", "true" if show else "false"))
+    conn.execute("REPLACE INTO kv(key, value) VALUES(?, ?)", ("journal_folders_in_nav", "true" if show else "false"))
     conn.commit()
 
 

@@ -28,10 +28,11 @@ def detached(qtbot, monkeypatch, tmp_path):
 
     monkeypatch.setattr(PageEditorWindow, "_load_content", load)
 
-    def create(*, read_only=False):
+    def create(*, read_only=False, locate_callback=None):
         window = PageEditorWindow(
             api_base="http://127.0.0.1:1", vault_root=str(tmp_path), page_path="/Page/Page.md",
             read_only=read_only, open_in_main_callback=lambda *args, **kwargs: None,
+            locate_in_tree_callback=locate_callback,
         )
         window.resize(850, 550)
         qtbot.addWidget(window)
@@ -41,6 +42,18 @@ def detached(qtbot, monkeypatch, tmp_path):
     yield create, state, content
     for window in windows:
         window._read_only = True
+
+
+def test_detached_reading_menu_locates_its_own_page(detached):
+    create, _, _ = detached
+    located = []
+    window = create(locate_callback=located.append)
+    window._set_reading_view(True)
+    menu = window.reading_view.browser.createStandardContextMenu()
+    next(action for action in menu.actions() if action.text() == "Locate in Page Tree").trigger()
+    assert located == ["/Page/Page.md"]
+    assert window._reading_view_enabled
+    menu.deleteLater()
 
 
 @pytest.mark.parametrize("modifier", [Qt.ControlModifier, Qt.MetaModifier])

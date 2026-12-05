@@ -240,6 +240,8 @@ def test_pasting_http_link_preserves_existing_inline_images(editor, tmp_path):
 
 
 def test_pasting_large_clipboard_image_applies_markdown_image_width_cap(editor, tmp_path, monkeypatch):
+    editor.resize(1200, 700)
+    QGuiApplication.processEvents()
     vault_root = tmp_path / "vault"
     page_dir = vault_root / "Playpage"
     page_dir.mkdir(parents=True, exist_ok=True)
@@ -256,6 +258,62 @@ def test_pasting_large_clipboard_image_applies_markdown_image_width_cap(editor, 
     markdown = editor.to_markdown()
     assert "{width=900}" in markdown
     assert "paste_image_001.png" in markdown
+
+
+@pytest.mark.parametrize("pixels,scale,display_width", [(800, 2, 400), (1200, 2, 600), (900, 1.5, 600)])
+def test_pasted_hidpi_image_uses_display_size_and_keeps_full_resolution(
+    editor, tmp_path, monkeypatch, pixels, scale, display_width
+):
+    editor.resize(1200, 700)
+    QGuiApplication.processEvents()
+    folder = tmp_path / "Page"
+    folder.mkdir()
+    editor.set_context(tmp_path, "/Page/Page.md")
+    editor.set_markdown("# Page\n\n")
+    cursor = editor.textCursor()
+    cursor.movePosition(QTextCursor.End)
+    editor.setTextCursor(cursor)
+    monkeypatch.setattr("sp.app.ui.markdown_editor.config.load_markdown_image_max_width", lambda: 900)
+    image = QImage(pixels, pixels // 2, QImage.Format_ARGB32)
+    image.fill(0xFF0088FF)
+    image.setDevicePixelRatio(scale)
+    mime = QMimeData()
+    mime.setImageData(image)
+    editor.insertFromMimeData(mime)
+    markdown = editor.to_markdown()
+    assert f"{{width={display_width}}}" in markdown
+    saved = QImage(str(folder / "paste_image_001.png"))
+    assert saved.size() == image.size()
+    editor.set_markdown(markdown)
+    # Page loading hydrates images after the guarded initial repaint.
+    for _ in range(100):
+        QTest.qWait(10)
+        result = editor._find_image_by_name(str(folder / "paste_image_001.png"))
+        if result is not None:
+            break
+    assert result is not None, editor.toPlainText()
+    assert result[1].width() == display_width
+
+
+def test_pasted_image_fits_narrow_editor(editor, tmp_path, monkeypatch):
+    editor.resize(500, 600)
+    QGuiApplication.processEvents()
+    folder = tmp_path / "Page"
+    folder.mkdir()
+    editor.set_context(tmp_path, "/Page/Page.md")
+    monkeypatch.setattr("sp.app.ui.markdown_editor.config.load_markdown_image_max_width", lambda: 900)
+    image = QImage(1600, 800, QImage.Format_ARGB32)
+    image.fill(0xFF0088FF)
+    mime = QMimeData()
+    mime.setImageData(image)
+    editor.insertFromMimeData(mime)
+    result = editor._find_image_by_name(str(folder / "paste_image_001.png"))
+    assert result is not None
+    fmt = result[1]
+    assert 0 < fmt.width() < editor.viewport().width()
+    assert fmt.height() == pytest.approx(fmt.width() / 2)
+    assert f"{{width={int(fmt.width())}}}" in editor.to_markdown()
+    assert QImage(str(folder / "paste_image_001.png")).size() == image.size()
 
 
 def test_pasting_png_mime_bytes_without_has_image_still_embeds_image(editor, tmp_path, monkeypatch):

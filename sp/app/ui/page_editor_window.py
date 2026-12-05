@@ -102,6 +102,7 @@ class PageEditorWindow(QMainWindow):
         http_auth: Optional[httpx.Auth] = None,
         verify_tls: bool = True,
         parent=None,
+        locate_in_tree_callback: Optional[Callable[[str], None]] = None,
     ) -> None:
         super().__init__(parent)
         
@@ -150,6 +151,8 @@ class PageEditorWindow(QMainWindow):
         self.editor.set_read_only_mode(self._read_only)
         self.editor.set_ai_shortcuts_enabled(False)
         self.reading_view = MarkdownReadingView(preference_scope="page_editor")
+        if locate_in_tree_callback is not None:
+            self.reading_view.locate_in_tree_callback = lambda: locate_in_tree_callback(self._source_path)
         self.reading_view.set_header_visible(False)
         self.reading_view.editRequested.connect(lambda: self._set_reading_view(False))
         self.reading_view.linkActivated.connect(self._open_in_main)

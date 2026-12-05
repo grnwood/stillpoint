@@ -251,7 +251,7 @@ def _detect_light_color_scheme(app: QApplication) -> tuple[bool, str]:
 
 
 def _ensure_user_theme_files() -> bool:
-    """Ensure ~/.stillpoint/themes contains bundled dark/light theme files.
+    """Ensure ~/.stillpoint/themes contains the bundled theme files.
 
     Returns True when one or more theme files were copied in this run.
     """
@@ -262,25 +262,11 @@ def _ensure_user_theme_files() -> bool:
     except Exception:
         return False
 
-    app_dir = Path(__file__).resolve().parent
-    theme_sources: dict[str, Path] = {
-        "dark-theme.json": app_dir / "theme-config.json",
-        "light-theme.json": app_dir / "light-theme.json",
-        "midnight-blue.json": app_dir / "midnight-blue.json",
-        "deep-purple.json": app_dir / "deep-purple.json",
-        "pickles-green.json": app_dir / "pickles-green.json",
-        "sunset-blaze.json": app_dir / "sunset-blaze.json",
-        "charcoal-copper.json": app_dir / "charcoal-copper.json",
-        "arctic-night.json": app_dir / "arctic-night.json",
-        "ember-rose.json": app_dir / "ember-rose.json",
-        "aurora-borealis.json": app_dir / "aurora-borealis.json",
-        "neon-lagoon.json": app_dir / "neon-lagoon.json",
-        "sakura-night.json": app_dir / "sakura-night.json",
-        "citrus-pop.json": app_dir / "citrus-pop.json",
-    }
+    from sp.app.ui.theme import bundled_theme_files
+    theme_sources = bundled_theme_files()
     if not theme_sources["light-theme.json"].exists():
         # Dev fallback: allow bootstrapping directly from the repository sample.
-        fallback = app_dir.parents[2] / "dev-assets" / "theme" / "test-light-theme.json"
+        fallback = theme_sources["dark-theme.json"].parents[2] / "dev-assets" / "theme" / "test-light-theme.json"
         if fallback.exists():
             theme_sources["light-theme.json"] = fallback
 

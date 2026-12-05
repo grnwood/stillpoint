@@ -2721,7 +2721,9 @@ class MainWindow(QMainWindow):
         self._tree_keyboard_nav = False
         self._suspend_cursor_history = False
         self._suppress_nav_sync_path: Optional[str] = None
-        self._show_journal_in_nav = config.load_show_journal()
+        self._journal_calendar_enabled = config.load_journal_calendar_enabled()
+        self._browse_journal_folders = config.load_show_journal()
+        self._show_journal_in_nav = not self._journal_calendar_enabled or self._browse_journal_folders
         
         # Compact utility heading shared with the other rail panels.
         self.tree_header_widget = UtilityPanelHeader("Vault")
@@ -2758,13 +2760,21 @@ class MainWindow(QMainWindow):
             journal_icon = self.style().standardIcon(QStyle.SP_FileDialogDetailedView)
         self.journal_tree_button.setIcon(journal_icon)
         self.journal_tree_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
-        self.journal_tree_button.setAutoRaise(True)
+        self.journal_tree_button.setAutoRaise(False)
         self.journal_tree_button.setCheckable(True)
-        self.journal_tree_button.setChecked(self._show_journal_in_nav)
+        self.journal_tree_button.setChecked(self._journal_calendar_enabled)
+        self.journal_tree_button.setStyleSheet("""
+            QToolButton:checked {
+                background-color: palette(mid);
+                border: 1px inset palette(dark);
+                border-radius: 3px;
+            }
+        """)
+        self.journal_tree_button.setAccessibleName("Show journal pages in Journal Navigator")
         self.journal_tree_button.setToolTip(
-            f"<div style='color:{tooltip_fg}; background:{tooltip_bg}; padding:2px 4px;'>Show journal in navigator</div>"
+            f"<div style='color:{tooltip_fg}; background:{tooltip_bg}; padding:2px 4px;'>Show journal pages in Journal Navigator</div>"
         )
-        self.journal_tree_button.toggled.connect(self._toggle_show_journal_in_nav)
+        self.journal_tree_button.toggled.connect(self._set_journal_calendar_enabled)
         self.journal_tree_button.setEnabled(False)
         tree_header_layout.addWidget(self.journal_tree_button)
 
@@ -2848,7 +2858,7 @@ class MainWindow(QMainWindow):
         self.editor.insertDateRequested.connect(self._insert_date)
         self.editor.editPageSourceRequested.connect(self._view_page_source)
         self.editor.openFileLocationRequested.connect(self._open_tree_file_location)
-        self.editor.locateInNavigatorRequested.connect(self._locate_current_page_in_tree)
+        self.editor.locateInNavigatorRequested.connect(self._locate_page_in_tree)
         self.editor.deletePageRequested.connect(self._delete_current_page_from_editor)
         self.editor.printPageRequested.connect(self._print_page_for_path)
         self.editor.attachmentDropped.connect(self._on_attachment_dropped)
@@ -3195,7 +3205,16 @@ class MainWindow(QMainWindow):
         vault_layout.setContentsMargins(0, 0, 0, 0)
         vault_layout.setSpacing(0)
         vault_layout.addWidget(self.tree_header_widget)
-        vault_layout.addWidget(self.tree_view)
+        vault_layout.addWidget(self.tree_view, 1)
+        from .journal_navigator import JournalNavigator
+        self.journal_navigator = JournalNavigator(vault_tab)
+        self.journal_navigator.set_navigation_font(self.tree_view.font())
+        self.journal_navigator.dateActivated.connect(self._open_journal_from_navigator)
+        self.journal_navigator.pageActivated.connect(self._open_journal_child_from_navigator)
+        self.journal_navigator.browseFoldersRequested.connect(self._set_show_journal_in_nav)
+        self.journal_navigator.setVisible(self._journal_calendar_enabled)
+        self.journal_navigator.folder_action.setChecked(self._browse_journal_folders)
+        vault_layout.addWidget(self.journal_navigator)
         vault_tab.setLayout(vault_layout)
         self.left_tab_widget.addTab(vault_tab, "Vault")
         
@@ -3366,12 +3385,12 @@ class MainWindow(QMainWindow):
         vault_prefs_action.setToolTip("Override global preferences for this vault")
         vault_prefs_action.triggered.connect(self._open_vault_preferences)
         vault_menu.addAction(vault_prefs_action)
-        self._action_toggle_journal = QAction("Toggle Journal", self)
-        self._action_toggle_journal.setToolTip("Show or hide Journal in the file navigator")
+        self._action_toggle_journal = QAction("Show Journal Calendar", self)
+        self._action_toggle_journal.setToolTip("Show calendar widget below for journal pages; turn off to always show journal folders")
         self._action_toggle_journal.setCheckable(True)
-        self._action_toggle_journal.setChecked(self._show_journal_in_nav)
+        self._action_toggle_journal.setChecked(self._journal_calendar_enabled)
         self._action_toggle_journal.setEnabled(False)
-        self._action_toggle_journal.triggered.connect(self._set_show_journal_in_nav)
+        self._action_toggle_journal.triggered.connect(self._set_journal_calendar_enabled)
         vault_menu.addAction(self._action_toggle_journal)
         self._action_reorganize_vault = QAction("Reorganize Vault…", self)
         self._action_reorganize_vault.setToolTip("Find, stage, and apply page moves across the vault")
@@ -11918,6 +11937,9 @@ class MainWindow(QMainWindow):
             self.right_panel.set_vault_accent_color(accent)
         except Exception:
             pass
+        journal_navigator = getattr(self, "journal_navigator", None)
+        if journal_navigator is not None:
+            journal_navigator.apply_theme(accent)
         for header in getattr(self, "_left_utility_headers", []):
             try:
                 header.set_accent_color(accent)
@@ -12441,12 +12463,17 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
                 try:
-                    self._show_journal_in_nav = config.load_show_journal()
+                    self._journal_calendar_enabled = config.load_journal_calendar_enabled()
+                    self._browse_journal_folders = config.load_show_journal()
+                    self._show_journal_in_nav = not self._journal_calendar_enabled or self._browse_journal_folders
+                    self.journal_navigator.set_context(self.vault_root, self.http, self._remote_mode)
+                    self.journal_navigator.setVisible(self._journal_calendar_enabled)
+                    self.journal_navigator.folder_action.setChecked(self._browse_journal_folders)
                     blocker = QSignalBlocker(self.journal_tree_button)
-                    self.journal_tree_button.setChecked(self._show_journal_in_nav)
+                    self.journal_tree_button.setChecked(self._journal_calendar_enabled)
                     del blocker
                     action_blocker = QSignalBlocker(self._action_toggle_journal)
-                    self._action_toggle_journal.setChecked(self._show_journal_in_nav)
+                    self._action_toggle_journal.setChecked(self._journal_calendar_enabled)
                     del action_blocker
                 except Exception:
                     pass
@@ -12553,8 +12580,20 @@ class MainWindow(QMainWindow):
         if self._is_homebase_mode_enabled():
             self._trigger_homebase_sync_now("tree refresh")
 
-    def _toggle_show_journal_in_nav(self, checked: bool) -> None:
-        self._set_show_journal_in_nav(checked)
+    def _set_journal_calendar_enabled(self, enabled: bool) -> None:
+        self._journal_calendar_enabled = bool(enabled)
+        config.save_journal_calendar_enabled(self._journal_calendar_enabled)
+        for control in (self.journal_tree_button, self._action_toggle_journal):
+            blocker = QSignalBlocker(control)
+            control.setChecked(self._journal_calendar_enabled)
+            del blocker
+        self.journal_navigator.setVisible(self._journal_calendar_enabled)
+        if self._journal_calendar_enabled:
+            self._sync_journal_navigator(self.current_path)
+        else:
+            self.journal_navigator.set_expanded(False)
+        # Preserve the explicit folder choice while the calendar is disabled.
+        self._set_show_journal_in_nav(self._browse_journal_folders)
 
     def _is_journal_path(self, path: Optional[str]) -> bool:
         if not path:
@@ -12570,21 +12609,11 @@ class MainWindow(QMainWindow):
         return self._is_journal_path(path)
 
     def _set_show_journal_in_nav(self, show: bool, select_path: Optional[str] = None) -> None:
-        self._show_journal_in_nav = bool(show)
+        self._browse_journal_folders = bool(show)
+        self._show_journal_in_nav = not self._journal_calendar_enabled or self._browse_journal_folders
+        self.journal_navigator.folder_action.setChecked(self._browse_journal_folders)
         try:
-            blocker = QSignalBlocker(self.journal_tree_button)
-            self.journal_tree_button.setChecked(self._show_journal_in_nav)
-            del blocker
-        except Exception:
-            pass
-        try:
-            blocker = QSignalBlocker(self._action_toggle_journal)
-            self._action_toggle_journal.setChecked(self._show_journal_in_nav)
-            del blocker
-        except Exception:
-            pass
-        try:
-            config.save_show_journal(self._show_journal_in_nav)
+            config.save_show_journal(self._browse_journal_folders)
         except Exception:
             pass
         if not self._show_journal_in_nav and self._is_journal_path(self._nav_filter_path):
@@ -14729,6 +14758,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self._deferred_select_tree_path(selection_path))
         self.right_panel.refresh_tasks()
         self.right_panel.refresh_calendar()
+        self.journal_navigator.refresh(force=True)
         if self.tags_tab:
             self.tags_tab.refresh_tags()
         self._apply_nav_filter_style()
@@ -15663,7 +15693,10 @@ class MainWindow(QMainWindow):
         if was_virtual:
             self.virtual_pages.discard(path)
             self.virtual_page_original_content.pop(path, None)
-            self._populate_vault_tree()
+            if self._is_journal_path(path) and not self._show_journal_in_nav:
+                self.journal_navigator.refresh(force=True)
+            else:
+                self._populate_vault_tree()
             self.right_panel.refresh_calendar()
 
         self.autosave_timer.stop()
@@ -20508,6 +20541,7 @@ class MainWindow(QMainWindow):
                 http_auth=self.http.auth,
                 verify_tls=self._verify_tls,
                 parent=None,
+                locate_in_tree_callback=self._locate_page_in_tree,
             )
             window.show()
             self._page_windows.append(window)
@@ -21522,6 +21556,34 @@ class MainWindow(QMainWindow):
                 pass
             return False
     
+    def _sync_journal_navigator(self, path: Optional[str]) -> None:
+        navigator = getattr(self, "journal_navigator", None)
+        if navigator is not None:
+            navigator.set_context(self.vault_root, self.http, self._remote_mode)
+            if self._journal_calendar_enabled:
+                navigator.set_current_page(path)
+
+    def _open_journal_child_from_navigator(self, path: str) -> None:
+        self._open_file(path)
+        if self.current_path == self._normalize_root_page_path(path):
+            self._exit_vi_insert_on_activate()
+            if self._reading_view_enabled:
+                self.reading_view.focus_reader()
+            else:
+                self.editor.setFocus(Qt.OtherFocusReason)
+            self._apply_focus_borders()
+
+    def _open_journal_from_navigator(self, year: int, month: int, day: int) -> None:
+        target = f"/Journal/{year}/{month:02d}/{day:02d}/{day:02d}{PAGE_SUFFIX}"
+        if target != self.current_path and not self._save_before_page_transition("open journal date"):
+            self._sync_journal_navigator(self.current_path)
+            return
+        self._open_journal_date(year, month, day)
+        # A canceled page transition keeps the dock on the actual open page.
+        self._sync_journal_navigator(self.current_path)
+        if self._extract_journal_date(self.current_path) == (year, month, day):
+            self._update_calendar_for_journal_page(self.current_path)
+
     def _open_journal_date(self, year: int, month: int, day: int) -> None:
         """Open or create journal entry for the selected date."""
         if not self.vault_root:
@@ -21549,6 +21611,23 @@ class MainWindow(QMainWindow):
         from pathlib import Path
         abs_path = Path(self.vault_root) / rel_path.lstrip("/")
         file_exists = abs_path.exists()
+        if getattr(self, "_remote_mode", False):
+            # Remote vault paths are server paths, not local filesystem paths.
+            try:
+                response = self.http.post("/api/file/read", json={"path": rel_path})
+                if response.status_code == 404:
+                    file_exists = False
+                else:
+                    response.raise_for_status()
+                    file_exists = True
+            except httpx.HTTPError as exc:
+                self._alert_api_error(exc, "Failed to open journal date")
+                return
+        elif not file_exists:
+            legacy_path = abs_path.with_suffix(LEGACY_SUFFIX)
+            if legacy_path.is_file():
+                rel_path = "/" + legacy_path.relative_to(Path(self.vault_root)).as_posix()
+                file_exists = True
         
         if file_exists:
             # File exists, open it normally
@@ -21556,7 +21635,8 @@ class MainWindow(QMainWindow):
             self._open_file(rel_path, sync_calendar=False)
         else:
             # File doesn't exist yet - open virtual page
-            self._open_virtual_journal_page(rel_path, year, month, day)
+            if rel_path != getattr(self, "current_path", None) or rel_path not in getattr(self, "virtual_pages", set()):
+                self._open_virtual_journal_page(rel_path, year, month, day)
         
         if activation_source == "keyboard_keep_panel":
             target_focus_widget = None
@@ -21691,8 +21771,9 @@ class MainWindow(QMainWindow):
         # Update calendar to show this date
         self._update_calendar_for_journal_page(rel_path)
         
-        # Refresh tree to show italicized entry
-        self._populate_vault_tree()
+        # Compact journals have no tree entry to rebuild or select.
+        if self._show_journal_in_nav:
+            self._populate_vault_tree()
         
         # Update attachments panel (virtual pages may still have folders)
         if rel_path:
@@ -21816,6 +21897,7 @@ class MainWindow(QMainWindow):
     
     def _update_calendar_for_journal_page(self, path: str) -> None:
         """Update calendar selection if opening a journal page."""
+        self._sync_journal_navigator(path)
         date_tuple = self._extract_journal_date(path)
         if date_tuple:
             # Preserve multi-day review context only when the calendar tab is
@@ -22229,6 +22311,9 @@ class MainWindow(QMainWindow):
         font = QFont(self.tree_view.font())
         font.setPointSize(max(6, int(self.vault_tree_font_size)))
         self.tree_view.setFont(font)
+        navigator = getattr(self, "journal_navigator", None)
+        if navigator is not None:
+            navigator.set_navigation_font(font)
 
     def _adjust_vault_tree_font_size(self, delta: int) -> None:
         new_size = max(6, min(24, self.vault_tree_font_size + int(delta)))
@@ -25430,6 +25515,11 @@ class MainWindow(QMainWindow):
         """Select tree path after deferring to next event loop iteration."""
         if not target_path:
             return
+        if self._is_journal_path(target_path) and not self._show_journal_in_nav:
+            self._sync_journal_navigator(target_path)
+            if self._pending_selection == target_path:
+                self._pending_selection = None
+            return
         if self._tree_refresh_in_progress:
             self._pending_selection = target_path
             return
@@ -25462,23 +25552,37 @@ class MainWindow(QMainWindow):
 
     def _locate_current_page_in_tree(self) -> None:
         """Manually locate the current page in the navigator."""
-        if not self.current_path:
+        self._locate_page_in_tree(self.current_path)
+
+    def _locate_page_in_tree(self, path: str) -> None:
+        """Reveal a page from any editor in the vault navigator."""
+        if not path:
             self.statusBar().showMessage("No page to locate", 3000)
             return
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        self._set_left_panel_collapsed(False)
+        self.left_tab_widget.setCurrentWidget(self._vault_tab)
+        self.tree_view.setFocus(Qt.OtherFocusReason)
         self._flush_deferred_nav_tree_refresh()
-        if self._ensure_journal_visible_for_path(self.current_path):
+        if self._ensure_journal_visible_for_path(path):
             return
-        self._ensure_tree_path_loaded(self.current_path)
-        if not self._select_tree_path(self.current_path):
-            self._pending_selection = self.current_path
+        self._ensure_tree_path_loaded(path)
+        if not self._select_tree_path(path):
+            self._pending_selection = path
             self._populate_vault_tree()
 
     def _ensure_journal_visible_for_path(self, path: str) -> bool:
         if not self._is_journal_path(path):
             return False
-        if not self._show_journal_in_nav:
-            self._set_show_journal_in_nav(True, select_path=path)
-            return True
+        self._set_left_panel_collapsed(False)
+        self.left_tab_widget.setCurrentWidget(self._vault_tab)
+        self.tree_view.setFocus(Qt.OtherFocusReason)
+        filter_cleared = False
         if self._nav_filter_path and not self._is_journal_path(self._nav_filter_path):
             self._nav_filter_path = None
             try:
@@ -25487,6 +25591,11 @@ class MainWindow(QMainWindow):
                 pass
             self._sync_nav_filter_to_panels(None)
             self._apply_nav_filter_style()
+            filter_cleared = True
+        if not self._show_journal_in_nav:
+            self._set_show_journal_in_nav(True, select_path=path)
+            return True
+        if filter_cleared:
             self._pending_selection = path
             self._populate_vault_tree()
             return True
@@ -25501,6 +25610,7 @@ class MainWindow(QMainWindow):
         """
         if not self.current_path:
             return
+        self._sync_journal_navigator(self.current_path)
         # Hidden journal pages intentionally have no visible tree target.
         # Scheduling a deferred selection here causes a later navigation event
         # to rebuild/scroll the tree even though the user chose to hide Journal.

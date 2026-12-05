@@ -19,7 +19,8 @@ def pack(value):
         buffer.open(QIODevice.WriteOnly)
         if not value.save(buffer, "PNG"):
             raise ValueError("Could not transfer capture image")
-        return {"__capture_png": base64.b64encode(bytes(buffer.data())).decode("ascii")}
+        return {"__capture_png": base64.b64encode(bytes(buffer.data())).decode("ascii"),
+                "__capture_dpr": value.devicePixelRatio()}
     if isinstance(value, Path):
         return {"__capture_path": str(value)}
     if isinstance(value, dict):
@@ -33,10 +34,11 @@ def unpack(value):
     if isinstance(value, dict):
         if set(value) == {"__capture_path"}:
             return Path(value["__capture_path"])
-        if set(value) == {"__capture_png"}:
+        if set(value) in ({"__capture_png"}, {"__capture_png", "__capture_dpr"}):
             image = QImage.fromData(base64.b64decode(value["__capture_png"]), "PNG")
             if image.isNull():
                 raise ValueError("Invalid capture image")
+            image.setDevicePixelRatio(float(value.get("__capture_dpr", 1)))
             return image
         return {key: unpack(item) for key, item in value.items()}
     if isinstance(value, list):

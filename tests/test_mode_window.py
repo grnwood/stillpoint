@@ -18,6 +18,31 @@ def _drain_events(wait_ms: int = 25, rounds: int = 4) -> None:
 
 
 @pytest.mark.parametrize("mode", ["focus", "audience"])
+def test_reading_menu_locates_page_in_owner_tree(qtbot, monkeypatch, mode):
+    from sp.app import config
+    monkeypatch.setattr(config, f"save_{mode}_mode_settings", lambda value: None)
+    owner = QMainWindow()
+    located = []
+    owner._locate_page_in_tree = located.append
+    base = MarkdownEditor(owner)
+    owner.setCentralWidget(base)
+    base.set_context(None, "/Page/Page.md")
+    base.set_markdown("# Page\n\nBody")
+    qtbot.addWidget(owner)
+    window = ModeWindow(mode, base, vault_root=None, page_path="/Page/Page.md",
+                        read_only=False, heading_provider=lambda: [],
+                        settings={"reading_view": True}, parent=owner)
+    qtbot.addWidget(window)
+    _drain_events()
+    menu = window.reading_view.browser.createStandardContextMenu()
+    next(action for action in menu.actions() if action.text() == "Locate in Page Tree").trigger()
+    _drain_events()
+    assert located == ["/Page/Page.md"]
+    if Shiboken.isValid(menu):
+        menu.deleteLater()
+
+
+@pytest.mark.parametrize("mode", ["focus", "audience"])
 def test_reading_startup_uses_scaled_font_before_editor_is_shown(qtbot, mode):
     from sp.app.ui.diagram_editor_icons import get_diagram_editor_icon
     base = MarkdownEditor()

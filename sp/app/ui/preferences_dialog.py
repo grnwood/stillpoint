@@ -1597,22 +1597,7 @@ class PreferencesDialog(QDialog):
         return Path.home() / ".stillpoint" / "themes"
 
     def _list_theme_files(self) -> list[Path]:
-        theme_dir = self._theme_dir()
-        if not theme_dir.exists():
-            return []
-        try:
-            return sorted(
-                [
-                    path
-                    for path in theme_dir.iterdir()
-                    if path.is_file()
-                    and path.suffix.lower() == ".json"
-                    and path.name != "theme-config.json"
-                ],
-                key=lambda p: p.name.lower(),
-            )
-        except Exception:
-            return []
+        return theme_module.list_theme_files(self._theme_dir())
 
     def _populate_theme_options(self) -> None:
         self.theme_combo.clear()
@@ -1636,16 +1621,12 @@ class PreferencesDialog(QDialog):
     def _validate_theme_selection(self, theme_name: str) -> bool:
         if not theme_name or theme_name == "default":
             return True
-        candidate = Path(theme_name)
-        if candidate.suffix.lower() != ".json":
-            candidate = candidate.with_suffix(".json")
-        if not candidate.is_absolute():
-            candidate = self._theme_dir() / candidate.name
-        if not candidate.exists():
+        candidate = theme_module.find_theme_file(theme_name, self._theme_dir())
+        if candidate is None:
             QMessageBox.warning(
                 self,
                 "Theme Not Found",
-                f"Theme file not found:\n{candidate}",
+                f"Theme file not found:\n{theme_name}",
             )
             return False
         try:

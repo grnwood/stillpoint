@@ -5,6 +5,9 @@
 This build is unsigned and not notarized.
 Gatekeeper may block launch until you clear quarantine.
 
+The GitHub macOS download is for Apple Silicon (M1 or newer):
+StillPoint-macOS-AppleSilicon.dmg
+
 PACKAGE CONTENTS
 ----------------
 
@@ -16,7 +19,7 @@ PACKAGE CONTENTS
 INSTALL
 -------
 
-1. Unzip the download.
+1. Open the DMG (or unzip the ZIP download).
 2. Move both .app bundles to /Applications (recommended). Keep StillPoint.app
    and StillPoint Folder Navigator.app beside each other so the companion launcher
    can start Folder Navigator with its distinct Dock and app-switcher icon.

@@ -156,6 +156,50 @@ def test_vault_preferences_dialog_loads_theme_override(qtbot, monkeypatch) -> No
     assert dialog.vault_theme_combo.currentData() == "charcoal-copper.json"
 
 
+def test_theme_choices_work_without_seeded_user_folder(qtbot, monkeypatch, tmp_path):
+    from sp.app import config
+    from sp.app.ui import theme
+    from sp.app.ui.preferences_dialog import PreferencesDialog
+    from sp.app.ui.vault_preferences_dialog import VaultPreferencesDialog
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    monkeypatch.setattr(config, "load_vault_theme_override", lambda: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: pytest.fail("Bundled theme rejected"))
+    global_dialog = PreferencesDialog()
+    vault_dialog = VaultPreferencesDialog()
+    qtbot.addWidget(global_dialog)
+    qtbot.addWidget(vault_dialog)
+    expected = {"light-theme.json", "midnight-blue.json", "citrus-pop.json"}
+    for combo in (global_dialog.theme_combo, vault_dialog.vault_theme_combo):
+        choices = {combo.itemData(i) for i in range(combo.count())}
+        assert expected <= choices
+    assert global_dialog._validate_theme_selection("midnight-blue.json")
+    assert theme._resolve_theme_path("midnight-blue.json").is_file()
+    assert not (tmp_path / ".stillpoint" / "themes").exists()
+
+
+def test_user_theme_overrides_bundled_choice(qtbot, monkeypatch, tmp_path):
+    from sp.app import config
+    from sp.app.ui import theme
+    from sp.app.ui.preferences_dialog import PreferencesDialog
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    folder = tmp_path / ".stillpoint" / "themes"
+    folder.mkdir(parents=True)
+    custom = folder / "midnight-blue.json"
+    custom.write_text('{"name": "My Midnight"}', encoding="utf-8")
+    (folder / "my-theme.json").write_text('{}', encoding="utf-8")
+    dialog = PreferencesDialog()
+    qtbot.addWidget(dialog)
+    choices = [dialog.theme_combo.itemData(i) for i in range(dialog.theme_combo.count())]
+    assert choices.count("midnight-blue.json") == 1
+    assert "my-theme.json" in choices
+    assert "citrus-pop.json" in choices
+    assert theme._resolve_theme_path("midnight-blue.json") == custom
+
+
 def test_vault_preferences_git_mode_is_exclusive_and_persists(qtbot, monkeypatch, tmp_path) -> None:
     from sp.app import config, git_support
     from sp.app.ui.vault_preferences_dialog import VaultPreferencesDialog

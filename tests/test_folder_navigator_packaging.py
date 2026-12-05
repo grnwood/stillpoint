@@ -91,8 +91,8 @@ def test_macos_bundle_includes_companion_launcher_and_icon() -> None:
     assert 'exec "$STILLPOINT_EXECUTABLE" --folder-navigator "$@"' in launcher_script
     assert "bash packaging/macos/build-macos.sh --dmg-only" in workflow
     assert 'cp -R "$FOLDER_NAV_APP" "$DMG_STAGE/"' in script
-    assert "path: packaging/macos/dist/StillPoint-macOS.dmg" in workflow
-    assert "upload-release-asset.sh packaging/macos/dist/StillPoint-macOS.dmg" in workflow
+    assert "path: packaging/macos/dist/StillPoint-macOS-AppleSilicon.dmg" in workflow
+    assert "upload-release-asset.sh packaging/macos/dist/StillPoint-macOS-AppleSilicon.dmg" in workflow
 
 
 def test_macos_companion_builder_creates_app_in_requested_output(tmp_path: Path) -> None:

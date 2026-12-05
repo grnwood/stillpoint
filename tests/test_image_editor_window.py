@@ -346,6 +346,97 @@ def test_zoomed_view_maps_drawing_to_original_pixels_and_ctrl_s_saves(qtbot, ima
     window.close()
 
 
+@pytest.mark.parametrize("target_name", ["canvas", "viewport"])
+@pytest.mark.parametrize("modifier", [Qt.ControlModifier, Qt.MetaModifier])
+def test_image_keyboard_zoom(qtbot, image_path, target_name, modifier):
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    window.show()
+    target = window.canvas if target_name == "canvas" else window.scroll.viewport()
+    target.setFocus()
+    QTest.keyClick(target, Qt.Key_K, modifier | Qt.ShiftModifier)
+    assert window.zoom == pytest.approx(1.2)
+    QTest.keyClick(target, Qt.Key_J, modifier | Qt.ShiftModifier)
+    assert window.zoom == pytest.approx(1)
+    assert window.canvas.annotations == []
+
+
+def test_open_image_editor_focuses_image_for_immediate_navigation(qtbot, qapp, image_path):
+    window = module.open_image_editor(image_path)
+    qtbot.addWidget(window)
+    qapp.setActiveWindow(window)
+    qapp.processEvents()
+    assert qapp.focusWidget() in (window.scroll, window.scroll.viewport(), window.canvas)
+    QTest.keyClick(qapp.focusWidget(), Qt.Key_K, Qt.ControlModifier | Qt.ShiftModifier)
+    assert window.zoom == pytest.approx(1.2)
+
+
+def test_image_focus_is_only_set_on_first_show(qtbot, qapp, image_path):
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    window.show()
+    qapp.setActiveWindow(window)
+    qapp.processEvents()
+    window.save_as_button.setFocus()
+    qapp.processEvents()
+    assert qapp.focusWidget() is window.save_as_button
+    window.hide()
+    window.show()
+    qapp.setActiveWindow(window)
+    qapp.processEvents()
+    assert qapp.focusWidget() is window.save_as_button
+    QTest.keyClick(window.save_as_button, Qt.Key_V)
+    assert window.canvas.tool == "Select"
+    assert qapp.focusWidget() is window.save_as_button
+
+
+@pytest.mark.parametrize("key,axis,direction", [
+    (Qt.Key_Left, "horizontal", -1), (Qt.Key_Right, "horizontal", 1),
+    (Qt.Key_Up, "vertical", -1), (Qt.Key_Down, "vertical", 1),
+    (Qt.Key_H, "horizontal", -1), (Qt.Key_L, "horizontal", 1),
+    (Qt.Key_K, "vertical", -1), (Qt.Key_J, "vertical", 1),
+])
+@pytest.mark.parametrize("target_name", ["canvas", "viewport"])
+def test_image_keyboard_pan_keeps_annotations_and_tool(qtbot, qapp, image_path,
+                                                       key, axis, direction, target_name):
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    window.show()
+    window.set_zoom(8)
+    qapp.processEvents()
+    view = window.scroll
+    target = window.canvas if target_name == "canvas" else view.viewport()
+    target.setFocus()
+    bar = view.horizontalScrollBar() if axis == "horizontal" else view.verticalScrollBar()
+    assert bar.maximum() > bar.minimum()
+    before = (bar.minimum() + bar.maximum()) // 2
+    bar.setValue(before)
+    modifier = Qt.ShiftModifier if key in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L) else Qt.NoModifier
+    QTest.keyClick(target, key, modifier)
+    assert (bar.value() - before) * direction > 0
+    assert window.zoom == 8
+    assert window.canvas.tool == "Select"
+    assert window.canvas.annotations == []
+
+
+def test_image_navigation_keys_remain_text_while_annotating(qtbot, image_path):
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    window.show()
+    window.canvas._set_tool("Text overlay")
+    window.canvas._begin_text(QPointF(50, 80))
+    text = window.canvas.text_editor
+    try:
+        QTest.keyClicks(text, "hjklJK")
+        QTest.keyClick(text, Qt.Key_Left)
+        assert text.toPlainText() == "hjklJK"
+        assert text.textCursor().position() == 5
+        assert window.zoom == 1
+    finally:
+        text.clear()
+        window.canvas._finish_text()
+
+
 @pytest.mark.parametrize("modifier", [Qt.ControlModifier, Qt.MetaModifier])
 def test_modified_wheel_zooms_view_and_edits_text_size_when_typing(qtbot, image_path, modifier):
     from PySide6.QtGui import QWheelEvent

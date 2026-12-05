@@ -76,8 +76,14 @@ export STILLPOINT_VERSION="$VERSION"
 
 VENV_DIR="venv"
 OUTPUT_DIR="dist"
-ZIP_PATH="$OUTPUT_DIR/StillPoint-macOS.zip"
-DMG_PATH="$OUTPUT_DIR/StillPoint-macOS.dmg"
+HOST_ARCH="$(uname -m)"
+ARCH_LABEL="$HOST_ARCH"
+case "$HOST_ARCH" in
+  arm64) ARCH_LABEL="AppleSilicon" ;;
+  x86_64) ARCH_LABEL="Intel" ;;
+esac
+ZIP_PATH="$OUTPUT_DIR/StillPoint-macOS-${ARCH_LABEL}.zip"
+DMG_PATH="$OUTPUT_DIR/StillPoint-macOS-${ARCH_LABEL}.dmg"
 MAIN_APP="$OUTPUT_DIR/StillPoint.app"
 FOLDER_NAV_APP="$OUTPUT_DIR/StillPoint Folder Navigator.app"
 BUNDLE_DIR="$OUTPUT_DIR/bundle"
@@ -90,7 +96,6 @@ if [[ ! -x "$VENV_DIR/bin/python" ]]; then
 fi
 
 VENV_PYTHON="$VENV_DIR/bin/python"
-HOST_ARCH="$(uname -m)"
 PYTHON_ARCH="$("$VENV_PYTHON" -c 'import platform; print(platform.machine())')"
 if [[ "$PYTHON_ARCH" != "$HOST_ARCH" ]]; then
   echo "ERROR: Build Python is ${PYTHON_ARCH}, but this Mac is ${HOST_ARCH}." >&2
