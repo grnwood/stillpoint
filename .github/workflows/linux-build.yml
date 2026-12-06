@@ -1,4 +1,4 @@
-name: Build Linux Bundle (zip)
+name: Build Linux Installer (DEB and ZIP)
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v4
@@ -23,21 +23,39 @@ jobs:
 
       - name: Install deps
         run: |
+          sudo apt-get update
+          read -r -a runtime_packages <<< "$(python packaging/linux-desktop/build-deb.py --print-runtime-packages)"
+          sudo apt-get install -y upx-ucl dpkg-dev desktop-file-utils xvfb xauth "${runtime_packages[@]}"
           python -m pip install --upgrade pip
           pip install pyinstaller
           chmod +x packaging/prune-qt.sh
           chmod +x packaging/linux-desktop/install-linux.sh
           chmod +x packaging/server/run-server.sh
           chmod +x packaging/server/_launch.sh
-          sudo apt-get install -y upx
           pip install --no-binary charset_normalizer -r sp/requirements.txt
+
+      - name: Set release version
+        run: |
+          python - <<'PY'
+          import os
+          from sp import VERSION
+          if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ["GITHUB_REF_NAME"] != VERSION:
+              raise SystemExit(f"Release tag must match {VERSION}")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write(f"STILLPOINT_VERSION={VERSION.removeprefix('v')}\n")
+          PY
+
+      - name: Validate Linux package staging
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q tests/test_linux_deb.py tests/test_folder_navigator_packaging.py
 
       - name: PyInstaller build
         run: |
           python packaging/fetch_ripgrep.py
           pyinstaller -y --clean packaging/sp.spec
 
-      - name: Strip uneeded Qt stuff
+      - name: Strip unneeded Qt stuff
         run: |
           packaging/prune-qt.sh
 
@@ -47,6 +65,24 @@ jobs:
           test -x dist/stillpoint/_internal/rg
           test -f dist/stillpoint/run-server.sh
           test -f dist/stillpoint/_launch.sh
+
+      - name: Runtime smoke test (fresh vault)
+        run: xvfb-run -a env QT_QPA_PLATFORM=xcb python packaging/desktop_startup_smoke.py dist/stillpoint/stillpoint
+
+      - name: Build Debian installer
+        id: deb
+        run: |
+          python packaging/linux-desktop/build-deb.py
+          package="dist/stillpoint_${STILLPOINT_VERSION}_amd64.deb"
+          dpkg-deb --info "$package"
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+
+      - name: Validate clean Debian installation and removal
+        env:
+          DEB_PACKAGE: ${{ steps.deb.outputs.package }}
+        run: |
+          docker run --rm --mount "type=bind,source=$PWD,target=/source,readonly" \
+            ubuntu:24.04 bash /source/packaging/linux-desktop/smoke-deb.sh "/source/$DEB_PACKAGE" /source
 
       - name: Zip bundle
         run: |
@@ -58,9 +94,20 @@ jobs:
         with:
           name: StillPoint-linux-x86_64
           path: StillPoint-linux-x86_64.zip
+          if-no-files-found: error
+
+      - name: Upload Debian installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StillPoint-linux-amd64-deb
+          path: ${{ steps.deb.outputs.package }}
+          if-no-files-found: error
 
       - name: Upload to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash packaging/upload-release-asset.sh StillPoint-linux-x86_64.zip
+          DEB_PACKAGE: ${{ steps.deb.outputs.package }}
+        run: |
+          bash packaging/upload-release-asset.sh StillPoint-linux-x86_64.zip
+          bash packaging/upload-release-asset.sh "$DEB_PACKAGE"

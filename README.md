@@ -481,20 +481,26 @@ Open powershell
 Zimx should be installed in menus, etc.
 
 ### Linux
-```bash
-~/code/stillpoint$ cd packaging/linux-desktop/
-~/code/stillpoint/packaging/linux-desktop$ sudo ./install-app.sh 
-📦 Installing StillPoint...
-➡️  Creating install dir: /opt/stillpoint
-➡️  Copying files...
-➡️  Creating symlink: /usr/local/bin/stillpoint
-➡️  Installing icon to /usr/share/icons/stillpoint.png
-➡️  Creating desktop entry at /usr/share/applications/stillpoint.desktop
 
-🎉 StillPoint installed successfully!
-You can now launch it from: Menu → Accessories → StillPoint
-Or run from terminal: stillpoint
+The GitHub desktop build produces a Debian installer and the existing ZIP bundle. The `.deb` targets x86-64 Ubuntu 24.04 and compatible newer Debian-based systems (glibc 2.39 or newer).
+
+Install the downloaded package using its actual filename:
+
+```bash
+sudo apt install ./stillpoint_1.8.0_amd64.deb
 ```
+
+The package installs StillPoint and Folder Navigator launchers, icons, the Wayland portal identity, and the `stillpoint` command. Install a newer `.deb` the same way to upgrade. There is no APT repository configured for automatic updates. Remove the application with `sudo apt remove stillpoint`; package removal leaves your vaults and personal settings alone.
+
+Other distributions can use the ZIP or run from source. The ZIP uses the same binary compatibility baseline as the `.deb`; build from source on older systems. After extracting the ZIP:
+
+```bash
+cd stillpoint
+./stillpoint                   # run without installing
+sudo ./install-linux.sh        # optional system-wide ZIP install
+```
+
+To package an existing Linux x86-64 PyInstaller build locally, run `python packaging/linux-desktop/build-deb.py`. It creates `dist/stillpoint_VERSION_amd64.deb` using `dpkg-deb`; Python and Qt are already included in the application bundle. See [Linux installation and packaging](packaging/linux-desktop/INSTALL.md).
 
 ## Quick Capture
 

@@ -7,7 +7,15 @@ Thank you for downloading StillPoint!
 INSTALLATION OPTIONS
 --------------------
 
-Option 1: System-wide Install (Recommended)
+Debian/Ubuntu: use the .deb download for package-managed installation:
+  sudo apt install ./stillpoint_VERSION_amd64.deb
+Replace VERSION with the version in the downloaded filename.
+Requires x86-64 Ubuntu 24.04 or a compatible newer system (glibc 2.39+).
+Upgrade by installing a newer .deb; uninstall with sudo apt remove stillpoint.
+
+For the ZIP download:
+
+Option 1: System-wide ZIP Install
   Installs to /opt/stillpoint with desktop launcher
 
   sudo ./install-linux.sh
@@ -17,6 +25,8 @@ Option 1: System-wide Install (Recommended)
   ✓ Create StillPoint and Folder Navigator launchers in your applications menu
   ✓ Add 'stillpoint' command to your PATH
   ✓ Install the desktop icon
+
+Do not run this ZIP installer over a package-managed .deb installation.
 
 Option 2: Run Without Installing
   You can run StillPoint directly from this folder:
@@ -62,7 +72,10 @@ Quick Capture with a specific vault/page:
 UNINSTALL
 ---------
 
-To uninstall:
+For a .deb installation:
+  sudo apt remove stillpoint
+
+Only for an installation made with the ZIP installer:
   sudo rm -rf /opt/stillpoint
   sudo rm /usr/local/bin/stillpoint
   sudo rm /usr/share/applications/stillpoint.desktop
