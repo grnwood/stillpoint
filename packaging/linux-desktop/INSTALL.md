@@ -4,10 +4,12 @@
 
 The GitHub desktop workflow publishes `stillpoint_VERSION_amd64.deb` alongside `StillPoint-linux-x86_64.zip`. The package targets x86-64 Ubuntu 24.04 and compatible newer Debian-based systems. The bundled binaries require glibc 2.39 or newer.
 
+Tagged GitHub Releases offer the `.deb` directly. Downloads from an Actions run's Artifacts section are wrapped in a ZIP by GitHub; extract that ZIP to get the `.deb` installer.
+
 Download the package and install it with its actual filename, for example:
 
 ```bash
-sudo apt install ./stillpoint_1.8.0_amd64.deb
+sudo apt install ./stillpoint_1.8.0b_amd64.deb
 ```
 
 APT installs the required system libraries. Python, Qt, and ripgrep are bundled. StillPoint and Folder Navigator appear in the application menu, and `stillpoint` is available in the terminal. Global Shortcuts and ScreenCast on Wayland still depend on the portal backend supplied by your desktop environment. Java/Graphviz for PlantUML and Tesseract for OCR are optional system tools.

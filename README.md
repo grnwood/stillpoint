@@ -487,7 +487,7 @@ The GitHub desktop build produces a Debian installer and the existing ZIP bundle
 Install the downloaded package using its actual filename:
 
 ```bash
-sudo apt install ./stillpoint_1.8.0_amd64.deb
+sudo apt install ./stillpoint_1.8.0b_amd64.deb
 ```
 
 The package installs StillPoint and Folder Navigator launchers, icons, the Wayland portal identity, and the `stillpoint` command. Install a newer `.deb` the same way to upgrade. There is no APT repository configured for automatic updates. Remove the application with `sudo apt remove stillpoint`; package removal leaves your vaults and personal settings alone.

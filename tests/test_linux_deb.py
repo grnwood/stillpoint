@@ -47,9 +47,9 @@ def bundle(tmp_path):
 
 def test_deb_payload_has_launchers_licenses_permissions_and_integrity(bundle, tmp_path):
     stage = tmp_path / "package"
-    deb.stage_package(bundle, stage, "v1.8.0")
+    deb.stage_package(bundle, stage, "v1.8.0b")
     control = (stage / "DEBIAN/control").read_text()
-    assert "Version: 1.8.0\n" in control
+    assert "Version: 1.8.0b\n" in control
     assert "Architecture: amd64\n" in control
     assert "libc6 (>= 2.39)" in control
     assert "libxcb-cursor0" in control
