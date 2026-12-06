@@ -69,7 +69,7 @@ def desktop_entry(name, icon, wm_class, *, arguments="", hidden=False):
     return (
         "[Desktop Entry]\nType=Application\n"
         f"Name={name}\nExec=/opt/stillpoint/stillpoint{arguments}\nIcon={icon}\n"
-        "Terminal=false\nCategories=Office;Utility;\nStartupNotify=true\n"
+        "Terminal=false\nCategories=Office;\nStartupNotify=true\n"
         f"StartupWMClass={wm_class}\n" + ("NoDisplay=true\n" if hidden else "")
     )
 

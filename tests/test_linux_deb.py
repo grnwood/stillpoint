@@ -64,6 +64,7 @@ def test_deb_payload_has_launchers_licenses_permissions_and_integrity(bundle, tm
         data = dict(line.split("=", 1) for line in entry.read_text().splitlines() if "=" in line)
         assert (stage / f"usr/share/icons/hicolor/512x512/apps/{data['Icon']}.png").is_file()
         assert entry.stat().st_mode & 0o777 == 0o644
+        assert data["Categories"] == "Office;"
     assert (stage / "usr/share/doc/stillpoint/copyright").read_bytes() == (ROOT / "LICENSE").read_bytes()
     for name in ("postinst", "postrm"):
         script = stage / "DEBIAN" / name
@@ -75,7 +76,8 @@ def test_deb_payload_has_launchers_licenses_permissions_and_integrity(bundle, tm
         assert hashlib.md5((stage / name).read_bytes()).hexdigest() == digest
     validator = shutil.which("desktop-file-validate")
     if validator:
-        subprocess.run([validator, *map(str, applications.glob("*.desktop"))], check=True)
+        result = subprocess.run([validator, *map(str, applications.glob("*.desktop"))], check=True, capture_output=True, text=True)
+        assert not result.stdout and not result.stderr
 
 
 @pytest.mark.parametrize("version", ["v1.8.0\nDepends: unsafe", "../1.8.0", "latest", "1.8"])
@@ -126,3 +128,19 @@ def test_linux_workflow_builds_and_publishes_deb_and_existing_zip():
     assert "packaging/desktop_startup_smoke.py" in workflow
     assert 'bash packaging/upload-release-asset.sh "$DEB_PACKAGE"' in workflow
     assert "upload-release-asset.sh StillPoint-linux-x86_64.zip" in workflow
+
+
+def test_integrity_check_prints_the_mismatch_instead_of_hiding_it(tmp_path):
+    script = (ROOT / "packaging/linux-desktop/smoke-deb.sh").read_text()
+    start = script.index("verify_package() {")
+    end = script.index("\n}", start) + 2
+    command = tmp_path / "dpkg"
+    command.write_text('#!/bin/sh\nprintf "missing /usr/share/doc/stillpoint/NOTICE\\n"\n')
+    command.chmod(0o755)
+    import os
+    result = subprocess.run(["bash", "-c", script[start:end] + "\nverify_package"],
+                            env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]},
+                            capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "Installed package verification failed" in result.stderr
+    assert "/usr/share/doc/stillpoint/NOTICE" in result.stderr
