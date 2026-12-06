@@ -1726,6 +1726,7 @@ class QuickVaultPicker(QWidget):
         self._build_ui()
 
     def _build_ui(self) -> None:
+        self.setObjectName("quickVaultPicker")
         selected_bg = theme_value(
             "main_window.picker_popup.list_selected_bg",
             "rgba(90,161,255,80)",
@@ -1734,7 +1735,7 @@ class QuickVaultPicker(QWidget):
         if accent:
             selected_bg = self._host._selection_bg_for_accent(accent)
         self.setStyleSheet(
-            "QWidget { background: "
+            "QWidget#quickVaultPicker { background: "
             f"{theme_value('main_window.picker_popup.bg', 'rgba(32,32,32,240)')}; "
             "border: 1px solid "
             f"{theme_value('main_window.picker_popup.border', '#666666')}; "
@@ -14505,13 +14506,19 @@ class MainWindow(QMainWindow):
         if picker is not None:
             try:
                 if picker.isVisible():
+                    if hasattr(picker, "toggle_view"):
+                        picker.toggle_view()
                     return
                 picker.close()
                 picker.deleteLater()
             except Exception:
                 pass
             self._quick_vault_picker = None
-        picker = QuickVaultPicker(self, self)
+        if self._journal_calendar_enabled and self._extract_journal_date(self.current_path):
+            from .journal_picker import JournalPagePicker
+            picker = JournalPagePicker(self, self)
+        else:
+            picker = QuickVaultPicker(self, self)
         picker.pageChosen.connect(self._activate_quick_vault_picker_target)
         self._quick_vault_picker = picker
         if global_pos is None:

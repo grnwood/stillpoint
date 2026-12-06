@@ -95,6 +95,23 @@ Key UI features:
 - Tag picker: type `/# ` in the editor to browse existing page tags and insert one.
 - Task tag picker: type `/@ ` on a task line to browse existing task tags and insert one.
 
+### Journal picker
+
+On a journal page with Journal Navigator enabled, `v` in vi mode opens a calendar picker. The shortcut for all modes is `Ctrl+Alt+V` (`Cmd+Option+V` on macOS). Browsing dates and subpages leaves the open page unchanged until you press Enter.
+
+| Action | Keys |
+| --- | --- |
+| Move between dates | Arrows, or HJKL in vi mode |
+| Select next/previous subpage | Ctrl+Shift+J/K; Cmd+Shift+J/K on macOS |
+| Switch between calendar and subpages | Tab / Shift+Tab; Up/Down navigates the focused subpage list |
+| Change month | `[` / `]` or Page Up / Down; Fn+↑ / Fn+↓ on Mac |
+| Open and return to the editor/reader | Enter |
+| Open while keeping the picker focused | Shift+Enter |
+| Switch Calendar / Folders | Repeat the picker shortcut, or click the view buttons |
+| Close without opening | Esc |
+
+The Folders view reveals the highlighted date or subpage in the original journal tree. With Journal Navigator disabled, the folder picker opens directly. Other pages keep the regular vault picker.
+
 ## Folder Navigator
 
 Folder Navigator is StillPoint's detached, keyboard-first companion for ordinary folders. It is useful when your notes, decisions, and tasks belong in a StillPoint vault, but the files you are working with—a source repository, client delivery folder, research collection, or configuration tree—need to remain in their existing layout.

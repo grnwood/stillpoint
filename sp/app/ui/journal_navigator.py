@@ -356,6 +356,7 @@ class JournalNavigator(QWidget):
     def refresh(self, force=False):
         if self._children_date != self.calendar.selectedDate():
             self.pages.clear()
+            self._applied_key = None
         if force:
             self._generation += 1
             self._applied_key = None

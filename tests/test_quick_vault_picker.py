@@ -352,6 +352,7 @@ def test_quick_vault_picker_uses_snapshot_model(main_window, qapp) -> None:
 
 
 def test_quick_vault_picker_scopes_to_journal_when_hidden(main_window, qapp, monkeypatch) -> None:
+    main_window._journal_calendar_enabled = False
     journal_tree = [
         {
             "path": "/",
