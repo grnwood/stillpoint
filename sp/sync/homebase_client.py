@@ -10,6 +10,9 @@ from sp.logging_flags import log_enabled
 _LOG_HOMEBASE = log_enabled("homebase_sync")
 _ANSI_BLUE = "\033[94m"
 _ANSI_RESET = "\033[0m"
+_LARGE_OBJECT_BYTES = 8 * 1024**2
+_UPLOAD_CHUNK_BYTES = 256 * 1024
+_LARGE_OBJECT_TIMEOUT = 120.0
 
 
 def _log_client(message: str) -> None:
@@ -112,12 +115,21 @@ class HomebaseClient:
 
     def put_object(self, object_id: str, data: bytes) -> None:
         url = f"{self.base_url}/v1/homebase/{self.vault_id}/objects/{object_id}"
-        _log_client(f"PUT {url} bytes={len(data)}")
-        resp = self.client.put(
-            url,
-            content=data,
-            headers={"Content-Type": "application/octet-stream"},
-        )
+        size = len(data)
+        _log_client(f"PUT {url} bytes={size}")
+        headers = {"Content-Type": "application/octet-stream"}
+        if size >= _LARGE_OBJECT_BYTES:
+            headers["Content-Length"] = str(size)
+            chunks = (data[offset:offset + _UPLOAD_CHUNK_BYTES]
+                      for offset in range(0, size, _UPLOAD_CHUNK_BYTES))
+            timeout = httpx.Timeout(self.client.timeout)
+            if timeout.write is not None:
+                timeout.write = max(timeout.write, _LARGE_OBJECT_TIMEOUT)
+            if timeout.read is not None:
+                timeout.read = max(timeout.read, _LARGE_OBJECT_TIMEOUT)
+            resp = self.client.put(url, content=chunks, headers=headers, timeout=timeout)
+        else:
+            resp = self.client.put(url, content=data, headers=headers)
         _log_client(f"PUT {url} -> {resp.status_code}")
         if resp.status_code >= 400:
             _log_client(f"PUT {url} error_body={resp.text[:300]}")

@@ -34,6 +34,7 @@ if sys.platform == "win32":
 
 from sp.app.ui.main_window import MainWindow
 from sp.app.ui.page_load_logger import emit_performance_span
+from sp.app.ui.theme import theme_snapshot
 from sp.app.ui.webengine_env import configure_linux_webengine_env
 
 
@@ -667,21 +668,39 @@ def _apply_application_font(app: QApplication) -> None:
     app.setFont(font)
 
 
-def _find_open_port(host: str, preferred: int) -> int:
-    """Try preferred port, otherwise fall back to an ephemeral port."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+def _bind_api_socket(host: str, preferred: int) -> socket.socket:
+    """Reserve the port that Uvicorn will serve on."""
+    # asyncio uses the socket's protocol to enable TCP_NODELAY on accepted connections.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+    try:
+        if sys.platform != "win32":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            s.bind((host, preferred))
-            return s.getsockname()[1]
+            listener.bind((host, preferred))
         except OSError:
-            pass
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind((host, 0))
-        return s.getsockname()[1]
+            if not preferred:
+                raise
+            listener.bind((host, 0))
+    except BaseException:
+        listener.close()
+        raise
+    return listener
 
 
-def _start_api_server(host: str, preferred_port: int | None) -> tuple[int, uvicorn.Server, str]:
+class _EmbeddedApiServer(uvicorn.Server):
+    def __init__(self, server_config: uvicorn.Config, startup_finished: threading.Event) -> None:
+        super().__init__(server_config)
+        self.startup_finished = startup_finished
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets=sockets)
+        if self.started:
+            self.startup_finished.set()
+
+
+def _start_api_server(
+    host: str, preferred_port: int | None, *, local_ui_token: str | None = None
+) -> tuple[int, uvicorn.Server, str]:
     """Start embedded API server with auto-generated server admin password."""
     # Generate secure password for embedded server
     server_admin_password = secrets.token_urlsafe(32)
@@ -689,75 +708,64 @@ def _start_api_server(host: str, preferred_port: int | None) -> tuple[int, uvico
     os.environ["STILLPOINT_EMBEDDED_SERVER"] = "1"
     
     # Import api module AFTER setting password, since FastAPI app is created at import time
+    import_started_at = time.perf_counter()
     from sp.server import api as api_module
-    
+
+    emit_performance_span("startup.embedded_api.import", import_started_at)
+    if local_ui_token is not None:
+        api_module.set_local_ui_token(local_ui_token)
+    listen_started_at = time.perf_counter()
     env_port = os.getenv("SP_PORT")
     preferred = preferred_port if preferred_port is not None else int(env_port or "8765")
-    # Allow 0 to force ephemeral port selection
-    preferred = 0 if preferred == 0 else preferred
-    port = _find_open_port(host, preferred)
-    # Disable uvicorn's logging config when bundled with PyInstaller
-    # to avoid "Unable to configure formatter 'default'" errors
-    log_config = None if getattr(sys, "frozen", False) else None
-    config = uvicorn.Config(
-        api_module.get_app(),
-        host=host,
-        port=port,
-        loop="asyncio",
-        http="h11",
-        ws="none",
-        log_level=os.getenv("UVICORN_LOG_LEVEL", "warning"),
-        log_config=log_config,
-    )
-    server = uvicorn.Server(config)
-    eventloop_diag.log(
-        "embedded API server configured "
-        f"host={host} port={port} loop={config.loop!r} http={config.http!r} ws={config.ws!r}"
-    )
-    
-    # Track startup status
-    startup_error = [None]
-    
-    def run_server():
+    listener = _bind_api_socket(host, preferred)
+    startup_finished = threading.Event()
+    startup_error = None
+
+    def run_server() -> None:
+        nonlocal startup_error
         try:
             eventloop_diag.log("embedded API server thread starting")
-            server.run()
+            server.run(sockets=[listener])
             eventloop_diag.log("embedded API server thread stopped")
-        except Exception as e:
-            startup_error[0] = e
-            eventloop_diag.log(f"embedded API server thread failed: {e!r}")
-    
-    thread = threading.Thread(target=run_server, daemon=True)
-    thread.start()
-    
-    # Wait for server to be ready by checking if it's listening on the port
-    max_wait = 5.0
-    start_time = time.time()
-    server_ready = False
-    
-    while time.time() - start_time < max_wait:
-        if startup_error[0] is not None:
-            # Server failed to start
-            print(f"\nERROR: API server startup failed: {startup_error[0]}", file=sys.stderr)
-            sys.exit(1)
-        
-        # Check if server is listening
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.settimeout(0.1)
-                s.connect((host, port))
-                server_ready = True
-                break
-        except (ConnectionRefusedError, OSError):
-            time.sleep(0.05)
-    
-    if not server_ready:
-        if startup_error[0] is not None:
-            print(f"\nERROR: API server startup failed: {startup_error[0]}", file=sys.stderr)
-        else:
-            print(f"\nERROR: API server failed to start within {max_wait} seconds", file=sys.stderr)
+        except (Exception, SystemExit) as exc:
+            startup_error = exc
+            eventloop_diag.log(f"embedded API server thread failed: {exc!r}")
+        finally:
+            listener.close()
+            startup_finished.set()
+
+    try:
+        port = listener.getsockname()[1]
+        server_config = uvicorn.Config(
+            api_module.get_app(),
+            host=host,
+            port=port,
+            loop="asyncio",
+            http="h11",
+            ws="none",
+            log_level=os.getenv("UVICORN_LOG_LEVEL", "warning"),
+            log_config=None,
+        )
+        server = _EmbeddedApiServer(server_config, startup_finished)
+        eventloop_diag.log(
+            f"embedded API server configured host={host} port={port} "
+            f"loop={server_config.loop!r} http={server_config.http!r} ws={server_config.ws!r}"
+        )
+        threading.Thread(target=run_server, daemon=True).start()
+    except BaseException:
+        listener.close()
+        raise
+
+    if not startup_finished.wait(timeout=5.0):
+        server.should_exit = True
+        print("\nERROR: API server failed to start within 5 seconds", file=sys.stderr)
         sys.exit(1)
-    
+    if not server.started:
+        detail = f": {startup_error}" if startup_error is not None else " before it could accept requests"
+        print(f"\nERROR: API server startup failed{detail}", file=sys.stderr)
+        sys.exit(1)
+
+    emit_performance_span("startup.embedded_api.listen", listen_started_at)
     return port, server, server_admin_password
 
 
@@ -1029,11 +1037,8 @@ def main() -> None:
         "bootstrap", phase_started_at, startup_started_at
     )
     # Start API server (this will set password and import api module)
-    port, server, server_admin_password = _start_api_server(args.host, args.port)
+    port, server, server_admin_password = _start_api_server(args.host, args.port, local_ui_token=local_ui_token)
     _write_local_api_base(args.host, port)
-    # Import api_module after server starts to set UI token
-    from sp.server import api as api_module
-    api_module.set_local_ui_token(local_ui_token)
     _sp(f"API server started on {args.host}:{port}.")
     phase_started_at = _record_startup_phase(
         "embedded_api", phase_started_at, startup_started_at
@@ -1066,11 +1071,13 @@ def main() -> None:
         setattr(server, "should_exit", True)
 
     qt_app.aboutToQuit.connect(_request_server_exit)
-    window = MainWindow(
-        api_base=f"http://{args.host}:{port}",
-        local_auth_token=local_ui_token,
-        embedded_server_admin_password=server_admin_password
-    )
+    with theme_snapshot():
+        window = MainWindow(
+            api_base=f"http://{args.host}:{port}",
+            local_auth_token=local_ui_token,
+            embedded_server_admin_password=server_admin_password,
+            defer_initial_theme=True,
+        )
     if args.startup_smoke_report:
         from sp.app.qt_runtime import install_startup_smoke_error_handlers
         install_startup_smoke_error_handlers(window, args.startup_smoke_report)
@@ -1088,6 +1095,7 @@ def main() -> None:
             "vault_setup", phase_started_at, startup_started_at
         )
         if started:
+            window._auto_load_initial_file(preferred_path=args.open_page)
             from sp.app.ui.task_board_navigation import BoardNavigationServer
 
             window._task_board_navigation = BoardNavigationServer(window)
@@ -1109,8 +1117,6 @@ def main() -> None:
             qt_app._stillpoint_clipboard_manager = ClipboardManager(qt_app)
             QTimer.singleShot(0, qt_app._stillpoint_clipboard_manager.refresh)
             window.show()
-            if args.open_page:
-                QTimer.singleShot(0, lambda path=args.open_page: window._open_file(path))
             phase_started_at = _record_startup_phase(
                 "window_show", phase_started_at, startup_started_at
             )

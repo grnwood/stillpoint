@@ -6,10 +6,6 @@ from pathlib import Path
 import shutil
 import sys
 
-from PIL import Image, UnidentifiedImageError
-import pytesseract
-
-
 SUPPORTED_OCR_IMAGE_SUFFIXES = frozenset(
     {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 )
@@ -96,6 +92,9 @@ def ocr_image_file(image_path: Path) -> OCRImageResult:
             error_code="tesseract_missing",
             message=tesseract_install_message(),
         )
+    from PIL import Image, UnidentifiedImageError
+    import pytesseract
+
     pytesseract.pytesseract.tesseract_cmd = command
     try:
         with Image.open(path) as img:

@@ -35,8 +35,6 @@ from fastapi import Depends, FastAPI, File as FastAPISingleFile, Form, Header, H
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jinja2 import Environment, FileSystemLoader, select_autoescape
-from jose import JWTError, jwt
 from markupsafe import Markup
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -375,10 +373,6 @@ _EXCALIDRAW_EXTERNAL_GRANTS: dict[str, dict] = {}
 _EXCALIDRAW_EXTERNAL_GRANT_LOCK = threading.Lock()
 _EXCALIDRAW_EXTERNAL_GRANT_TTL_SECONDS = 12 * 60 * 60
 
-_PRINT_TEMPLATES = Environment(
-    loader=FileSystemLoader(Path(__file__).parent / "templates"),
-    autoescape=select_autoescape(["html", "xml"]),
-)
 _IMAGE_SRC_RE = re.compile(r'(<img[^>]+src=["\'])([^"\']+)(["\'])', re.IGNORECASE)
 _IMAGE_MD_SIZE_RE = re.compile(
     r'!\[(?P<alt>[^\]]*)\]\((?P<path>[^)\s]+)(?:\s+"(?P<title>[^"]*)")?\)\{width=(?P<width>\d+)\}',
@@ -448,6 +442,8 @@ class AuthModels:
 
 
 def _create_token(data: dict, expires_delta: timedelta) -> str:
+    from jose import jwt
+
     to_encode = data.copy()
     expire = datetime.utcnow() + expires_delta
     to_encode.update({"exp": expire})
@@ -755,6 +751,8 @@ async def get_current_user(
 
     if not credentials:
         raise HTTPException(status_code=401, detail="Not authenticated")
+
+    from jose import JWTError, jwt
 
     try:
         payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
@@ -1554,7 +1552,9 @@ def auth_refresh(credentials: HTTPAuthorizationCredentials = Depends(security)) 
     """Refresh access token using refresh token."""
     if not credentials:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    
+
+    from jose import JWTError, jwt
+
     try:
         payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         if payload.get("type") != "refresh":
@@ -1824,6 +1824,8 @@ def auth_mcp_token_revoke(
     _user: AuthModels.UserInfo = Depends(get_current_user),
 ) -> dict:
     """Revoke an MCP session credential before its JWT expiry."""
+    from jose import JWTError, jwt
+
     try:
         claims = jwt.decode(payload.token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
     except JWTError:
@@ -2075,6 +2077,8 @@ def _require_mcp_claims(
 ) -> dict:
     if not credentials:
         raise HTTPException(status_code=401, detail="MCP bearer token required")
+    from jose import JWTError, jwt
+
     try:
         claims = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
     except JWTError as exc:
@@ -6338,21 +6342,15 @@ def _find_print_override(root: Path, filename: str) -> Optional[Path]:
 
 
 def _load_print_template(root: Path):
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
     override = _find_print_override(root, "print.html")
-    if not override:
-        builtin_dir = _builtin_print_templates_dir()
-        if builtin_dir:
-            env = Environment(
-                loader=FileSystemLoader(builtin_dir),
-                autoescape=select_autoescape(["html", "xml"]),
-            )
-            return env.get_template("print.html")
-        return _PRINT_TEMPLATES.get_template("print.html")
+    template_dir = override.parent if override else (_builtin_print_templates_dir() or Path(__file__).parent / "templates")
     env = Environment(
-        loader=FileSystemLoader(override.parent),
+        loader=FileSystemLoader(template_dir),
         autoescape=select_autoescape(["html", "xml"]),
     )
-    return env.get_template(override.name)
+    return env.get_template("print.html")
 
 
 def _load_print_css(root: Path) -> str:
@@ -6371,6 +6369,8 @@ def _print_css_url(token: Optional[str]) -> str:
 
 
 def _verify_print_token(token: str) -> AuthModels.UserInfo:
+    from jose import JWTError, jwt
+
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
     except JWTError as exc:

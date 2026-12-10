@@ -1913,6 +1913,7 @@ class MarkdownEditor(QTextEdit):
         self._load_generation = 0
         self._load_in_flight_token = 0
         self._post_load_repaint_token = 0
+        self._last_painted_load_token = 0
         self._post_load_logger_token = 0
         self.textChanged.connect(self._update_tag_suggest)
         self.cursorPositionChanged.connect(self._maybe_close_tag_suggest)
@@ -2519,6 +2520,7 @@ class MarkdownEditor(QTextEdit):
             return
 
         self._vi_paint_in_progress = True
+        load_token = self.current_load_token()
         try:
             super().paintEvent(event)
             outline = self._vi_line_outline_rect()
@@ -2530,6 +2532,9 @@ class MarkdownEditor(QTextEdit):
                 painter.end()
             if not self._vi_has_painted:
                 self._vi_has_painted = True
+            if self._last_painted_load_token != load_token:
+                self._last_painted_load_token = load_token
+                self._mark_page_load("first document paint", load_token)
         finally:
             self._vi_paint_in_progress = False
 

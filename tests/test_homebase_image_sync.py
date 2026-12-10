@@ -20,6 +20,7 @@ import pytest
 import sp.sync.engine as sync_engine
 from sp.sync.crypto import derive_key_from_passphrase, encrypt_bytes, object_id_from_ciphertext
 from sp.sync.engine import HomebaseSyncConfig, HomebaseSyncEngine, _write_json
+from sp.sync.homebase_client import HomebaseClient
 from sp.sync.local_fs import write_bytes_atomic
 
 
@@ -115,6 +116,89 @@ def _push_via_engine(engine: HomebaseSyncEngine, client: FakeClient) -> str:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
+def test_upload_limit_skips_large_files_until_raised(tmp_path, monkeypatch):
+    limit = 1024**2
+    (tmp_path / "at-limit.bin").write_bytes(b"a" * limit)
+    large = tmp_path / "recording.m4a"
+    large.write_bytes(b"b" * (limit + 1))
+    client = FakeClient()
+    monkeypatch.setattr(sync_engine, "HomebaseClient", lambda **kwargs: client)
+    engine = HomebaseSyncEngine(_make_cfg(tmp_path, max_upload_bytes=limit))
+
+    with monkeypatch.context() as scan_patch:
+        original_hash = sync_engine.sha256_file
+        original_read = sync_engine.read_bytes
+
+        def hash_file(path):
+            assert path != large
+            return original_hash(path)
+
+        def read_file(path):
+            assert path != large
+            return original_read(path)
+
+        scan_patch.setattr(sync_engine, "sha256_file", hash_file)
+        scan_patch.setattr(sync_engine, "read_bytes", read_file)
+        engine._sync_once()
+        assert engine.get_status().skipped_uploads == 1
+        assert set(json.loads(client.get_manifest(client.latest_checkpoint))["entries"]) == {"at-limit.bin"}
+        assert large.stat().st_size == limit + 1
+
+    engine = HomebaseSyncEngine(_make_cfg(tmp_path))
+    engine._sync_once()
+    assert engine.get_status().skipped_uploads == 0
+    assert "recording.m4a" in json.loads(client.get_manifest(client.latest_checkpoint))["entries"]
+
+
+def test_upload_limit_keeps_existing_remote_entry_in_new_manifest(tmp_path, monkeypatch):
+    recording = tmp_path / "recording.m4a"
+    recording.write_bytes(b"original remote recording")
+    client = FakeClient()
+    monkeypatch.setattr(sync_engine, "HomebaseClient", lambda **kwargs: client)
+    engine = HomebaseSyncEngine(_make_cfg(tmp_path))
+    engine._sync_once()
+    original_head = client.latest_checkpoint
+    original = json.loads(client.get_manifest(original_head))["entries"][recording.name]
+
+    recording.write_bytes(b"updated local recording")
+    (tmp_path / "note.md").write_text("short", encoding="utf-8")
+    engine = HomebaseSyncEngine(_make_cfg(tmp_path, max_upload_bytes=8))
+    engine._sync_once()
+    assert engine.get_status().skipped_uploads == 1
+    assert client.latest_checkpoint != original_head
+    entries = json.loads(client.get_manifest(client.latest_checkpoint))["entries"]
+    assert "note.md" in entries
+    assert entries[recording.name] == original
+    assert recording.read_bytes() == b"updated local recording"
+
+
+def test_large_object_upload_uses_bounded_writes_and_transfer_timeouts(monkeypatch):
+    class InspectUpload(httpx.BaseTransport):
+        def handle_request(self, request):
+            chunks = list(request.stream)
+            size = int(request.headers["Content-Length"])
+            assert "Transfer-Encoding" not in request.headers
+            if size > 1024**2:
+                assert len(chunks) > 1
+                assert max(map(len, chunks)) == 256 * 1024
+                assert b"".join(chunks) == large
+                assert request.extensions["timeout"] == {"connect": 30, "pool": 30, "read": 120, "write": 120}
+            else:
+                assert chunks == [b"small"]
+                assert request.extensions["timeout"]["write"] == 30
+            return httpx.Response(200)
+
+    large = b"large" * (2 * 1024**2)
+    http_client = httpx.Client(transport=InspectUpload(), timeout=30)
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: http_client)
+    client = HomebaseClient("https://example.invalid", "token", "vault")
+    try:
+        client.put_object("large", large)
+        client.put_object("small", b"small")
+    finally:
+        client.close()
+
 
 class TestImageSyncPull:
     """Device B pulling a manifest that contains image attachments."""

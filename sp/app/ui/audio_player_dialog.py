@@ -6,14 +6,20 @@ import shutil
 import tempfile
 import threading
 
-from PySide6.QtCore import QCoreApplication, QIODevice, QObject, QRunnable, QSaveFile, QThreadPool, QUrl, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QCoreApplication, QElapsedTimer, QLocale, QObject, QRunnable,
+    QSize, QThreadPool, QTimer, QUrl, Qt, Signal,
+)
 from PySide6.QtGui import QIcon
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout,
+)
 
 from .audio_window import AudioWindow
 from sp.app import config
 from .audio_transcription import TranscriptionWorker
+from .transcript_window import TranscriptWindow
 
 
 def audio_time(milliseconds: int) -> str:
@@ -67,6 +73,9 @@ class AudioPlayerDialog(AudioWindow):
         self._auth_retried = False
         self._audio_path = None
         self._transcription = None
+        self._transcript_text = ""
+        self._transcript_window = None
+        self._transcription_error_details = ""
         self.player = QMediaPlayer(self)
         self.output = QAudioOutput(self)
         volume = config.load_audio_settings()["playback_volume"]
@@ -135,6 +144,12 @@ class AudioPlayerDialog(AudioWindow):
         self.message.setWordWrap(True)
         self.message.hide()
         layout.addWidget(self.message)
+        self.transcription_progress = QProgressBar()
+        self.transcription_progress.hide()
+        layout.addWidget(self.transcription_progress)
+        self._transcription_clock = QElapsedTimer()
+        self._transcription_timer = QTimer(self, interval=1000)
+        self._transcription_timer.timeout.connect(self._update_transcription_wait)
         self.retry_button = QPushButton("Retry download")
         self.retry_button.setAutoDefault(False)
         self.retry_button.clicked.connect(self._download_remote)
@@ -152,28 +167,18 @@ class AudioPlayerDialog(AudioWindow):
         self.transcribe_button.setVisible(not video)
         self.transcribe_button.clicked.connect(self._transcribe)
         transcription_actions.addWidget(self.transcribe_button)
+        self.retry_transcription_button = QPushButton("Retry transcription")
+        self.retry_transcription_button.clicked.connect(self._transcribe)
+        self.error_details_button = QPushButton("Error details…")
+        self.error_details_button.clicked.connect(self._show_transcription_error_details)
+        self.open_transcript_button = QPushButton("Open transcript")
+        self.open_transcript_button.clicked.connect(self._open_transcript)
+        for button in (self.retry_transcription_button, self.error_details_button, self.open_transcript_button):
+            button.setAutoDefault(False)
+            button.hide()
+            transcription_actions.addWidget(button)
         transcription_actions.addStretch()
         layout.addLayout(transcription_actions)
-        self.transcript_panel = QWidget(self)
-        transcript_layout = QVBoxLayout(self.transcript_panel)
-        transcript_layout.setContentsMargins(0, 0, 0, 0)
-        self.transcript = QPlainTextEdit()
-        self.transcript.setAccessibleName("Audio transcript")
-        self.transcript.setMinimumHeight(120)
-        transcript_layout.addWidget(self.transcript)
-        transcript_actions = QHBoxLayout()
-        self.copy_transcript_button = QPushButton("Copy text")
-        self.copy_transcript_button.setAutoDefault(False)
-        self.copy_transcript_button.clicked.connect(lambda: QApplication.clipboard().setText(self.transcript.toPlainText()))
-        self.save_transcript_button = QPushButton("Save transcript…")
-        self.save_transcript_button.setAutoDefault(False)
-        self.save_transcript_button.clicked.connect(self._save_transcript)
-        transcript_actions.addWidget(self.copy_transcript_button)
-        transcript_actions.addWidget(self.save_transcript_button)
-        transcript_actions.addStretch()
-        transcript_layout.addLayout(transcript_actions)
-        layout.addWidget(self.transcript_panel)
-        self.transcript_panel.hide()
         self._set_ready(False)
         QCoreApplication.instance().aboutToQuit.connect(self._reset)
 
@@ -256,6 +261,7 @@ class AudioPlayerDialog(AudioWindow):
     def _transcribe(self):
         if self._audio_path is None or self._transcription is not None:
             return
+        self._clear_transcription_error()
         from .ai_chat_panel import ServerManager
         settings = config.load_audio_settings()
         server = ServerManager().get_server(settings["transcription_server"])
@@ -267,42 +273,94 @@ class AudioPlayerDialog(AudioWindow):
             return
         worker = TranscriptionWorker(self._audio_path, server, model, settings["transcription_path"], self._temporary_dir)
         self._transcription = worker
+        worker.signals.upload_progress.connect(self._upload_progress)
         worker.signals.finished.connect(self._transcription_finished)
         self.transcribe_button.setEnabled(False)
-        self.transcribe_button.setToolTip("Transcribing…")
-        self.transcribe_button.setAccessibleName("Transcribing…")
-        self.message.setText(f"Transcribing with {server['name']} · {model}…")
+        self.transcribe_button.setToolTip("Transcription in progress")
+        self.transcribe_button.setAccessibleName("Transcription in progress")
+        self.message.setText(f"Uploading to {server['name']}…")
         self.message.show()
+        self.transcription_progress.setAccessibleName("Audio upload progress")
+        self.transcription_progress.setRange(0, 100)
+        self.transcription_progress.setValue(0)
+        self.transcription_progress.show()
         worker.start()
+
+    def _upload_progress(self, worker, sent, total):
+        if worker is not self._transcription:
+            return
+        if sent < total:
+            locale = QLocale()
+            self.message.setText(f"Uploading audio · {locale.formattedDataSize(sent, 1)} / "
+                                 f"{locale.formattedDataSize(total, 1)}")
+            self.transcription_progress.setValue(sent * 100 // total)
+        else:
+            self.transcription_progress.setAccessibleName("Server transcription in progress")
+            self.transcription_progress.setRange(0, 0)
+            self._transcription_clock.start()
+            self._update_transcription_wait()
+            self._transcription_timer.start()
+
+    def _update_transcription_wait(self):
+        elapsed = audio_time(self._transcription_clock.elapsed())
+        self.message.setText(f"Transcribing with {self._transcription.server['name']} · {elapsed} elapsed")
 
     def _transcription_finished(self, worker, text, error):
         if worker is not self._transcription:
             return
         self._transcription = None
+        self._transcription_timer.stop()
+        self.transcription_progress.hide()
         self.transcribe_button.setToolTip("Transcribe")
         self.transcribe_button.setAccessibleName("Transcribe")
         self.transcribe_button.setEnabled(self._audio_path is not None)
         if error:
-            self.message.setText(f"Transcription failed: {error}")
+            self.message.setText(str(error))
             self.message.show()
+            self._transcription_error_details = error.details
+            self.transcribe_button.hide()
+            self.retry_transcription_button.show()
+            self.error_details_button.setVisible(bool(error.details))
         else:
             self.message.hide()
-            self.transcript.setPlainText(text)
-            self.transcript_panel.show()
-            self.resize(max(self.width(), 440), max(self.height(), 360))
+            self._transcript_text = text
+            self._transcript_window = None
+            self.open_transcript_button.show()
+            self._open_transcript()
         self.adjustSize()
 
-    def _save_transcript(self):
-        name = Path(self.title.text()).stem + ".txt"
-        folder = self._audio_path.parent if self._remote is None and self._audio_path else Path.home()
-        filename, _filter = QFileDialog.getSaveFileName(self, "Save transcript", str(folder / name), "Text files (*.txt)")
-        if not filename:
-            return
-        output = QSaveFile(filename)
-        data = self.transcript.toPlainText().encode("utf-8")
-        if not output.open(QIODevice.WriteOnly) or output.write(data) != len(data) or not output.commit():
-            self.message.setText(f"Could not save the transcript: {output.errorString()}")
-            self.message.show()
+    def _clear_transcription_error(self):
+        self._transcription_error_details = ""
+        self.retry_transcription_button.hide()
+        self.error_details_button.hide()
+        self.transcribe_button.setVisible(not self._video)
+
+    def _show_transcription_error_details(self):
+        dialog = QMessageBox(QMessageBox.Warning, "Transcription error", self.message.text(),
+                             QMessageBox.Ok, self)
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setDetailedText(self._transcription_error_details)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
+
+    def _open_transcript(self):
+        if self._transcript_window is None:
+            folder = self._audio_path.parent if self._remote is None and self._audio_path else Path.home()
+            self._transcript_window = TranscriptWindow(self.title.text(), folder, self._transcript_text)
+            self._transcript_window.finished.connect(self._transcript_closed)
+        window = self._transcript_window
+        if window.isMinimized():
+            window.showNormal()
+        else:
+            window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _transcript_closed(self):
+        window = self.sender()
+        if window is self._transcript_window:
+            self._transcript_text = window.editor.toPlainText()
+            self._transcript_window = None
 
     def _seekable_changed(self, seekable):
         self.seek.setEnabled(seekable)
@@ -346,11 +404,15 @@ class AudioPlayerDialog(AudioWindow):
         if self._transcription is not None:
             self._transcription.cancelled.set()
             self._transcription = None
+        self._transcription_timer.stop()
+        self.transcription_progress.hide()
         self._audio_path = None
         self.transcribe_button.setToolTip("Transcribe")
         self.transcribe_button.setAccessibleName("Transcribe")
-        self.transcript.clear()
-        self.transcript_panel.hide()
+        self._clear_transcription_error()
+        self._transcript_text = ""
+        self._transcript_window = None
+        self.open_transcript_button.hide()
         if self._download is not None:
             self._download.cancelled.set()
             self._download = None

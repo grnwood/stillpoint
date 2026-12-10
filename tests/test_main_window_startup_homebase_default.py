@@ -1,7 +1,39 @@
 from __future__ import annotations
 
+import httpx
+from PySide6.QtWidgets import QDialog
+
 from sp.app import config
 from sp.app.ui.main_window import MainWindow
+from sp.app.ui.open_vault_dialog import OpenVaultDialog
+
+
+def test_picker_applies_selected_homebase_profile_once(main_window, monkeypatch) -> None:
+    path = main_window.vault_root
+    selected = {
+        "kind": "homebase", "name": "Selected vault", "path": path,
+        "server_url": "https://selected.example", "vault_id": "selected",
+    }
+    retained = dict(selected, server_url="https://other.example", vault_id="other")
+    config.set_active_vault(path)
+    config.set_active_vault(None)
+    monkeypatch.setattr(config, "is_vault_index_empty", lambda: False)
+    monkeypatch.setattr(config, "load_homebase_vault_profiles", lambda: [retained, selected])
+    monkeypatch.setattr(OpenVaultDialog, "exec", lambda self: QDialog.Accepted)
+    monkeypatch.setattr(OpenVaultDialog, "selected_vault", lambda self: selected)
+    monkeypatch.setattr(main_window, "_switch_api_base", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main_window, "_ensure_vault_root_page", lambda: None)
+    monkeypatch.setattr(
+        main_window.http, "post",
+        lambda endpoint, json: httpx.Response(
+            200, json={"root": path}, request=httpx.Request("POST", f"http://localhost{endpoint}"),
+        ),
+    )
+    applied = []
+    monkeypatch.setattr(main_window, "_apply_homebase_profile", applied.append)
+
+    assert main_window._select_vault(startup=True)
+    assert applied == [selected]
 
 
 def test_startup_opens_saved_homebase_default(main_window, monkeypatch) -> None:

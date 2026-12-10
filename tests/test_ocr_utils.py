@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PIL import Image
+import pytesseract
 
 from sp.app import ocr_utils
 
@@ -28,7 +29,7 @@ def test_ocr_configures_discovered_tesseract_command(tmp_path, monkeypatch) -> N
     command = "/opt/homebrew/bin/tesseract"
     monkeypatch.setattr(ocr_utils, "find_tesseract_command", lambda: command)
     monkeypatch.setattr(
-        ocr_utils.pytesseract,
+        pytesseract,
         "image_to_string",
         lambda _image: " Recognized text ",
     )
@@ -37,7 +38,7 @@ def test_ocr_configures_discovered_tesseract_command(tmp_path, monkeypatch) -> N
 
     assert result.ok
     assert result.text == "Recognized text"
-    assert ocr_utils.pytesseract.pytesseract.tesseract_cmd == command
+    assert pytesseract.pytesseract.tesseract_cmd == command
 
 
 def test_missing_tesseract_result_includes_install_guidance(tmp_path, monkeypatch) -> None:

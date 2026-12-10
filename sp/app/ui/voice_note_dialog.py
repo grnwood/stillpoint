@@ -8,7 +8,10 @@ import sys
 import tempfile
 import uuid
 
-from PySide6.QtCore import QCoreApplication, QEvent, QMicrophonePermission, QSignalBlocker, QThread, QTimer, QUrl, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QCoreApplication, QEvent, QLocale, QMicrophonePermission, QRect,
+    QSignalBlocker, QSize, QThread, QTimer, QUrl, Qt, Signal,
+)
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
@@ -69,6 +72,7 @@ class VoiceNoteDialog(AudioWindow):
         self._worker = None
         self._encoder = None
         self._active_device_id = None
+        self._expanded_geometry = None
         QCoreApplication.instance().aboutToQuit.connect(self._shutdown)
         self.recorder = VoiceRecorder(self)
         self.recorder.updated.connect(self._update_controls)
@@ -82,8 +86,14 @@ class VoiceNoteDialog(AudioWindow):
         self.player.playbackStateChanged.connect(self._update_controls)
         self.player.errorOccurred.connect(lambda _code, text: self._show_error(f"Playback failed: {text}"))
 
-        layout = QVBoxLayout(self)
-        self.heading = QWidget(self)
+        window_layout = QVBoxLayout(self)
+        self.expanded_panel = QWidget()
+        layout = QVBoxLayout(self.expanded_panel)
+        layout.setContentsMargins(*window_layout.getContentsMargins())
+        window_layout.setContentsMargins(0, 0, 0, 0)
+        window_layout.setSpacing(0)
+        window_layout.addWidget(self.expanded_panel)
+        self.heading = QWidget()
         heading = QHBoxLayout(self.heading)
         heading.setContentsMargins(0, 0, 0, 0)
         icon = QLabel()
@@ -95,6 +105,8 @@ class VoiceNoteDialog(AudioWindow):
         font.setBold(True)
         title.setFont(font)
         heading.addWidget(title, 1)
+        self.minimize_button = self._bar_button("minimize", "Minimize recorder", lambda: self._compact(True))
+        heading.addWidget(self.minimize_button)
         layout.addWidget(self.heading)
         for handle in (self.heading, icon, title):
             self.add_drag_handle(handle)
@@ -118,8 +130,13 @@ class VoiceNoteDialog(AudioWindow):
         self.meter.setTextVisible(False)
         self.meter.setAccessibleName("Microphone level")
         layout.addWidget(self.meter)
+        status_row = QHBoxLayout()
         self.status = QLabel("Ready to record")
-        layout.addWidget(self.status)
+        status_row.addWidget(self.status, 1)
+        self.recording_size = QLabel()
+        self.recording_size.setToolTip("Size of the temporary WAV recording on disk")
+        status_row.addWidget(self.recording_size)
+        layout.addLayout(status_row)
         controls = QHBoxLayout()
         self.record_button = QPushButton()
         self.record_button.setIconSize(QSize(32, 32))
@@ -192,13 +209,72 @@ class VoiceNoteDialog(AudioWindow):
         actions.addWidget(self.save_button)
         actions.addWidget(self.save_as_button)
         layout.addLayout(actions)
+
+        self.compact_bar = QWidget()
+        bar_layout = QHBoxLayout(self.compact_bar)
+        bar_layout.setContentsMargins(8, 2, 8, 2)
+        self.compact_record_button = self._bar_button("record", "Record", self._record_or_stop)
+        bar_layout.addWidget(self.compact_record_button)
+        self.compact_timer = QLabel(self.timer_label.text(), alignment=Qt.AlignCenter)
+        self.add_drag_handle(self.compact_timer)
+        bar_layout.addWidget(self.compact_timer, 1)
+        self.restore_button = self._bar_button("maximize", "Restore recorder", lambda: self._compact(False))
+        bar_layout.addWidget(self.restore_button)
+        window_layout.addWidget(self.compact_bar)
+        self.compact_bar.hide()
+        self._bar_animation = self._create_recording_bar_animation()
+        self._bar_animation.finished.connect(self._finish_compacting)
+
         self._timer = QTimer(self)
         self._timer.setInterval(50)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+        self._size_timer = QTimer(self, interval=500)
+        self._size_timer.timeout.connect(self._update_recording_size)
         self.microphone.currentIndexChanged.connect(self._remember_microphone)
         self._devices_changed()
         self._update_controls()
+
+    def _bar_button(self, icon, label, callback):
+        button = QPushButton(QIcon(str(ASSETS / f"{icon}.svg")), "")
+        button.setFixedSize(32, 32)
+        button.setIconSize(QSize(24, 24))
+        button.setToolTip(label)
+        button.setAccessibleName(label)
+        button.setAutoDefault(False)
+        button.clicked.connect(callback)
+        return button
+
+    def _compact(self, compact):
+        if compact == (self._expanded_geometry is not None):
+            return
+        self._bar_animation.stop()
+        if compact:
+            self._expanded_geometry = self.geometry()
+            self._expanded_maximum_size = self.maximumSize()
+            available = self.screen().availableGeometry()
+            bottom_frame = self.frameGeometry().bottom() - self.geometry().bottom()
+            self.expanded_panel.hide()
+            self.compact_bar.show()
+            self.layout().activate()
+            size = QSize(164, 36).expandedTo(self.compact_bar.minimumSizeHint())
+            target = QRect(available.center().x() - size.width() // 2,
+                           available.bottom() - size.height() - bottom_frame - 11,
+                           size.width(), size.height())
+            self._bar_animation.setStartValue(self._expanded_geometry)
+            self._bar_animation.setEndValue(target)
+            self._bar_animation.start()
+        else:
+            geometry, self._expanded_geometry = self._expanded_geometry, None
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(self._expanded_maximum_size)
+            self.compact_bar.hide()
+            self.expanded_panel.show()
+            self.layout().activate()
+            self.setGeometry(geometry)
+
+    def _finish_compacting(self):
+        self.setFixedSize(self._bar_animation.endValue().size())
 
     def _devices_changed(self):
         devices = QMediaDevices.audioInputs()
@@ -301,6 +377,13 @@ class VoiceNoteDialog(AudioWindow):
 
     def _stop(self):
         self.recorder.stop()
+        self._compact(False)
+
+    def _record_or_stop(self):
+        if self.recorder.state in ("recording", "paused"):
+            self._stop()
+        else:
+            self._record()
 
     def _play(self):
         if self.player.playbackState() == QMediaPlayer.PlayingState:
@@ -312,7 +395,9 @@ class VoiceNoteDialog(AudioWindow):
     def _tick(self):
         seconds = self.recorder.duration_ms // 1000
         minutes, seconds = divmod(seconds, 60)
-        self.timer_label.setText(f"{minutes:02d}:{seconds:02d}")
+        elapsed = f"{minutes:02d}:{seconds:02d}"
+        self.timer_label.setText(elapsed)
+        self.compact_timer.setText(elapsed)
         peak = self.recorder.peak
         self.recorder.peak = 0.0
         self.meter.setValue(round(100 * peak ** 0.5))
@@ -322,8 +407,27 @@ class VoiceNoteDialog(AudioWindow):
                 "recording": "Recording…", "paused": "Paused", "stopped": "Ready to save",
             }[self.recorder.state])
 
+    def _update_recording_size(self):
+        path = self.recorder.path
+        if path is None or self.recorder.state == "idle":
+            self.recording_size.hide()
+            self.compact_timer.setToolTip("")
+            return
+        try:
+            size = QLocale().formattedDataSize(path.stat().st_size, 1)
+        except OSError:
+            size = "—"
+        self.recording_size.setText(f"WAV draft · {size}")
+        self.recording_size.show()
+        self.compact_timer.setToolTip(self.recording_size.text())
+
     def _update_controls(self, *_):
         state = self.recorder.state
+        self._update_recording_size()
+        if state == "recording":
+            self._size_timer.start()
+        else:
+            self._size_timer.stop()
         ready = state == "stopped" and self.recorder.frames > 0
         self.microphone.setEnabled(state == "idle" and not self._busy)
         self.record_button.setEnabled(state == "idle" and self.microphone.count() > 0
@@ -334,6 +438,13 @@ class VoiceNoteDialog(AudioWindow):
         self.pause_button.setIcon(QIcon(str(Path(__file__).resolve().parents[2] / "assets" /
                                           ("play.svg" if state == "paused" else "pause.svg"))))
         self.stop_button.setEnabled(state in ("recording", "paused") and not self._busy)
+        capturing = state in ("recording", "paused")
+        compact_action = self.stop_button if capturing else self.record_button
+        self.compact_record_button.setIcon(compact_action.icon())
+        self.compact_record_button.setToolTip(compact_action.toolTip())
+        self.compact_record_button.setAccessibleName(compact_action.accessibleName())
+        self.compact_record_button.setEnabled(compact_action.isEnabled())
+        self.minimize_button.setEnabled(not self._busy and not self._permission_pending)
         self.play_button.setEnabled(ready and not self._busy)
         self.play_button.setToolTip("Stop playback" if self.player.playbackState() == QMediaPlayer.PlayingState else "Play")
         self.play_button.setAccessibleName("Stop playback" if self.player.playbackState() == QMediaPlayer.PlayingState else "Play")
@@ -346,6 +457,7 @@ class VoiceNoteDialog(AudioWindow):
         self.discard_button.setText("Discard" if self.recorder.frames else "Cancel")
 
     def _show_error(self, message):
+        self._compact(False)
         self.error_label.setText(message)
         self.error_label.show()
         self.layout().activate()

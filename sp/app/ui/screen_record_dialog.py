@@ -9,7 +9,7 @@ import sys
 import tempfile
 import uuid
 
-from PySide6.QtCore import QCoreApplication, QEasingCurve, QElapsedTimer, QMicrophonePermission, QPropertyAnimation, QPoint, QRect, QSettings, QSize, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QElapsedTimer, QMicrophonePermission, QPropertyAnimation, QPoint, QRect, QSettings, QSize, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QIcon, QPainter, QPen
 from PySide6.QtMultimedia import (
     QAudioInput, QAudioOutput, QMediaCaptureSession, QMediaDevices,
@@ -270,9 +270,7 @@ class ScreenRecordDialog(AudioWindow):
         self._position_save_timer.setSingleShot(True)
         self._position_save_timer.setInterval(250)
         self._position_save_timer.timeout.connect(self._remember_bar_position)
-        self._bar_animation = QPropertyAnimation(self, b"geometry", self)
-        self._bar_animation.setDuration(380)
-        self._bar_animation.setEasingCurve(QEasingCurve.InOutCubic)
+        self._bar_animation = self._create_recording_bar_animation()
         self._bar_animation.finished.connect(self._bar_animation_finished)
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(500)

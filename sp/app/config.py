@@ -2833,6 +2833,15 @@ def save_homebase_max_parallel_transfers(value: int) -> None:
     _save_vault_int_setting("homebase_max_parallel_transfers", max(1, int(value)))
 
 
+def load_homebase_max_upload_mib() -> int:
+    """Get the vault's upload limit in MiB, with zero meaning unlimited."""
+    return _load_vault_int_setting("homebase_max_upload_mib", default=0, minimum=0)
+
+
+def save_homebase_max_upload_mib(value: int) -> None:
+    _save_vault_int_setting("homebase_max_upload_mib", max(0, int(value)))
+
+
 def load_homebase_recovery_enabled(default: bool = True) -> bool:
     conn = _get_conn()
     if not conn:

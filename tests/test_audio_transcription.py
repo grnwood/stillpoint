@@ -6,7 +6,7 @@ import wave
 import httpx
 import pytest
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPlainTextEdit
 
 from sp.app import config
 from sp.app.ui import audio_player_dialog, audio_transcription
@@ -56,15 +56,49 @@ def test_transcription_uploads_audio_and_selected_model_with_existing_auth(audio
     assert b'name="file"' in requests[0].content
     assert b"RIFF" in requests[0].content
     assert b"speech-model" in requests[0].content
+    assert b"chunking_strategy" not in requests[0].content
     assert audio.exists()
 
 
 def test_provider_error_explains_model_and_preserves_audio(audio):
     transport = httpx.MockTransport(lambda request: httpx.Response(400, json={"error": {"message": "Model does not support audio"}}))
-    with pytest.raises(ValueError, match="Model does not support audio"):
+    with pytest.raises(audio_transcription.TranscriptionError) as failure:
         audio_transcription.transcribe_audio(audio, {"base_url": "https://speech.example"}, "chat-model",
                                              "/v1/audio/transcriptions", transport=transport)
+    assert "Model does not support audio" in failure.value.details
     assert audio.exists()
+
+
+def test_openai_uses_automatic_chunking_and_keeps_500_request_details(audio):
+    def response(request):
+        assert b'name="chunking_strategy"\r\n\r\nauto' in request.content
+        return httpx.Response(500, text="Internal Server Error", headers={"x-request-id": "req_test"})
+
+    with pytest.raises(audio_transcription.TranscriptionError, match="OpenAI had an error") as failure:
+        audio_transcription.transcribe_audio(
+            audio, {"base_url": "https://api.openai.com/v1"}, "gpt-transcribe", "/v1/audio/transcriptions",
+            transport=httpx.MockTransport(response),
+        )
+    assert "HTTP 500" in failure.value.details
+    assert "Request ID: req_test" in failure.value.details
+    assert f"{audio.stat().st_size:,} bytes" in failure.value.details
+
+
+def test_upload_progress_tracks_the_streamed_request_body(audio):
+    progress = []
+
+    def response(request):
+        total = int(request.headers["Content-Length"])
+        assert [(sent, length) for sent, length in progress if 0 < sent < length]
+        assert progress[0] == (0, total)
+        assert progress[-1] == (len(request.content), total)
+        assert progress == sorted(progress)
+        return httpx.Response(200, json={"text": "Done"})
+
+    assert audio_transcription.transcribe_audio(
+        audio, {"base_url": "https://speech.example"}, "speech-model", "/v1/audio/transcriptions",
+        transport=httpx.MockTransport(response), upload_progress=lambda sent, total: progress.append((sent, total)),
+    ) == "Done"
 
 
 @pytest.mark.parametrize("payload", [{}, {"text": ""}, {"text": ["not text"]}])
@@ -98,28 +132,78 @@ def player(qtbot, audio):
 def test_transcribe_is_explicit_and_text_can_be_reviewed_copied_and_saved(qtbot, audio, monkeypatch, tmp_path):
     configure_transcription()
     calls = []
+    long_transcript = "Recognized words from a long recording.\n" * 1000
 
-    def transcribe(source, server, model, path):
+    def transcribe(source, server, model, path, **_kwargs):
         calls.append((source, server["name"], model, path))
-        return "Recognized words."
+        return long_transcript
 
     monkeypatch.setattr(audio_transcription, "transcribe_audio", transcribe)
     popup = player(qtbot, audio)
     QTest.qWait(20)
     assert calls == []
     popup.transcribe_button.click()
-    wait_for(lambda: popup.transcript.toPlainText() == "Recognized words.")
+    wait_for(lambda: popup._transcript_window is not None)
     assert calls == [(audio, "Speech", "speech-model", "/v1/audio/transcriptions")]
-    assert popup.transcript_panel.isVisible()
-    popup.transcript.setPlainText("Corrected words.")
-    popup.copy_transcript_button.click()
+    window = popup._transcript_window
+    assert window.isVisible() and window.isWindow()
+    assert popup.findChild(QPlainTextEdit) is None
+    assert window.editor.toPlainText() == long_transcript
+    window.editor.setPlainText("Corrected words.")
+    window.close()
+    assert popup._transcript_window is None
+    popup.open_transcript_button.click()
+    window = popup._transcript_window
+    popup.close()
+    assert window.isVisible()
+    window.copy_button.click()
     assert QApplication.clipboard().text() == "Corrected words."
     destination = tmp_path / "transcript.txt"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(destination), "Text files (*.txt)"))
-    popup.save_transcript_button.click()
+    window.save_button.click()
     assert destination.read_text() == "Corrected words."
     assert audio.exists()
     assert config.load_default_ai_model() == "chat-model"
+    window.close()
+
+
+def test_player_switches_from_upload_percent_to_elapsed_transcription(qtbot, audio, monkeypatch):
+    configure_transcription()
+    finish_upload, finish_transcription = Event(), Event()
+
+    def transcribe(*args, upload_progress):
+        upload_progress(50, 100)
+        assert finish_upload.wait(5)
+        upload_progress(100, 100)
+        assert finish_transcription.wait(5)
+        return "Done."
+
+    monkeypatch.setattr(audio_transcription, "transcribe_audio", transcribe)
+    popup = audio_player_dialog.AudioPlayerDialog()
+    qtbot.addWidget(popup)
+    popup._audio_path = audio
+    popup._set_ready(True)
+    popup.transcribe_button.click()
+    bar = popup.transcription_progress
+    try:
+        wait_for(lambda: bar.value() == 50)
+        assert bar.isVisible() and bar.maximum() == 100
+        assert "Uploading audio" in popup.message.text()
+
+        finish_upload.set()
+        wait_for(lambda: bar.minimum() == bar.maximum() == 0)
+        assert bar.isVisible()
+        assert "Transcribing with Speech" in popup.message.text()
+        wait_for(lambda: "00:01 elapsed" in popup.message.text())
+
+        finish_transcription.set()
+        wait_for(lambda: popup._transcript_window is not None)
+        assert popup._transcript_window.editor.toPlainText() == "Done."
+        assert bar.isHidden()
+        assert not popup._transcription_timer.isActive()
+    finally:
+        finish_upload.set()
+        finish_transcription.set()
     popup.close()
 
 
@@ -138,10 +222,10 @@ def test_failed_transcription_can_retry_without_losing_audio(qtbot, audio, monke
     configure_transcription()
     attempts = []
 
-    def transcribe(*args):
+    def transcribe(*args, **_kwargs):
         attempts.append(args)
         if len(attempts) == 1:
-            raise ValueError("Speech service unavailable")
+            raise audio_transcription.TranscriptionError("Speech service unavailable", "HTTP 500\nRequest ID: req_test")
         return "Retry succeeded."
 
     monkeypatch.setattr(audio_transcription, "transcribe_audio", transcribe)
@@ -149,9 +233,15 @@ def test_failed_transcription_can_retry_without_losing_audio(qtbot, audio, monke
     popup.transcribe_button.click()
     wait_for(lambda: popup._transcription is None)
     assert "Speech service unavailable" in popup.message.text()
+    assert "req_test" not in popup.message.text()
+    popup.error_details_button.click()
+    details = popup.findChild(QMessageBox)
+    assert "Request ID: req_test" in details.detailedText()
+    details.accept()
     assert audio.exists()
-    popup.transcribe_button.click()
-    wait_for(lambda: popup.transcript.toPlainText() == "Retry succeeded.")
+    popup.retry_transcription_button.click()
+    wait_for(lambda: popup._transcript_window is not None)
+    assert popup._transcript_window.editor.toPlainText() == "Retry succeeded."
     popup.close()
 
 
@@ -159,7 +249,7 @@ def test_closing_player_ignores_pending_transcription(qtbot, audio, monkeypatch)
     configure_transcription()
     entered, release, finished = Event(), Event(), Event()
 
-    def transcribe(*args):
+    def transcribe(*args, **_kwargs):
         entered.set()
         release.wait(3)
         finished.set()

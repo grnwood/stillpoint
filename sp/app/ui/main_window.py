@@ -2427,6 +2427,8 @@ class MainWindow(QMainWindow):
         api_base: str,
         local_auth_token: Optional[str] = None,
         embedded_server_admin_password: Optional[str] = None,
+        *,
+        defer_initial_theme: bool = False,
     ) -> None:
         super().__init__()
         self.setWindowTitle("StillPoint Desktop")
@@ -4067,7 +4069,9 @@ class MainWindow(QMainWindow):
             pass
         self._update_dirty_indicator()
         self._update_filter_indicator()
-        self._apply_vault_accent_visuals()
+        self._initial_theme_pending = defer_initial_theme
+        if not defer_initial_theme:
+            self._apply_vault_accent_visuals()
 
         # Startup vault selection is orchestrated by main.py via .startup()
         self.editor.set_ai_actions_enabled(config.load_enable_ai_chats())
@@ -5094,7 +5098,6 @@ class MainWindow(QMainWindow):
                 verify_ssl = self._remote_verify_ssl(server_url)
                 self._switch_api_base(server_url, is_remote=True, verify_tls=verify_ssl)
                 if self._set_vault(path):
-                    QTimer.singleShot(100, self._auto_load_initial_file)
                     return True
                 return self._select_vault(startup=True)
             if kind == "homebase":
@@ -5114,13 +5117,11 @@ class MainWindow(QMainWindow):
                     if local_path and self._set_vault(local_path, vault_name=profile.get("name")):
                         self._update_user_management_ui()
                         self._restore_recent_history()
-                        QTimer.singleShot(100, self._auto_load_initial_file)
                         QTimer.singleShot(500, self._maybe_prompt_crash_report)
                         return True
                 return self._select_vault(startup=True)
         if default_vault:
             if self._set_vault(default_vault):
-                QTimer.singleShot(100, self._auto_load_initial_file)
                 QTimer.singleShot(500, self._maybe_prompt_crash_report)
                 return True
             # Fall through to prompt for another vault if lock/bind failed
@@ -5829,6 +5830,7 @@ class MainWindow(QMainWindow):
         return vaults
 
     def _select_vault(self, checked: bool | None = None, startup: bool = False, spawn_new_process: bool = False) -> bool:  # noqa: ARG002
+        prepare_started_at = performance_start()
         seed_vault = self.vault_root or config.load_last_vault()
         if self._remote_mode and self._server_url and (self._remote_vault_ref_path or self.vault_root):
             seed_vault = self._encode_remote_ref(self._server_url, self._remote_vault_ref_path or self.vault_root)
@@ -5842,8 +5844,10 @@ class MainWindow(QMainWindow):
             vaults=vaults,
             select_id=select_id,
         )
+        emit_performance_span("vault.picker.prepare", prepare_started_at, fields={"startup": startup})
         if dialog.exec() != QDialog.Accepted:
             return False
+        accepted_at = performance_start()
         selection = dialog.selected_vault()
         if not selection:
             return False
@@ -5876,16 +5880,16 @@ class MainWindow(QMainWindow):
                 self._switch_api_base(server_url, is_remote=True, verify_tls=verify_ssl)
         else:
             self._switch_api_base(self._local_api_base, is_remote=False, verify_tls=True)
-        if self._set_vault(selection["path"], vault_name=selection.get("name")):
-            if selection.get("kind") == "homebase":
-                try:
-                    config.delete_known_vault(selection["path"])
-                except Exception:
-                    pass
-                self._apply_homebase_profile(selection)
+        if self._set_vault(
+            selection["path"],
+            vault_name=selection.get("name"),
+            selected_homebase_profile=selection if selection.get("kind") == "homebase" else None,
+        ):
             self._update_user_management_ui()
             self._restore_recent_history()
-            QTimer.singleShot(100, self._auto_load_initial_file)
+            emit_performance_span("vault.picker.open_selected", accepted_at, fields={"startup": startup})
+            if not startup:
+                QTimer.singleShot(0, self, self._auto_load_initial_file)
             return True
         return False
 
@@ -8033,6 +8037,7 @@ class MainWindow(QMainWindow):
                 interval_seconds=config.load_homebase_interval_seconds(),
                 push_debounce_seconds=config.load_homebase_push_debounce_seconds(),
                 max_parallel_transfers=config.load_homebase_max_parallel_transfers(),
+                max_upload_bytes=config.load_homebase_max_upload_mib() * 1024**2,
                 token_update_callback=self._store_homebase_tokens,
                 recovery_enabled=config.load_homebase_recovery_enabled(),
                 recovery_quota_bytes=config.load_homebase_recovery_quota_mib() * 1024**2,
@@ -9450,6 +9455,7 @@ class MainWindow(QMainWindow):
         interval_seconds: int,
         push_debounce_seconds: int,
         max_parallel_transfers: int,
+        max_upload_mib: int,
     ) -> None:
         """Persist sync settings in the active vault and its reopen profile."""
         self._ensure_config_active_vault_context()
@@ -9458,6 +9464,7 @@ class MainWindow(QMainWindow):
         config.save_homebase_interval_seconds(int(interval_seconds))
         config.save_homebase_push_debounce_seconds(int(push_debounce_seconds))
         config.save_homebase_max_parallel_transfers(int(max_parallel_transfers))
+        config.save_homebase_max_upload_mib(max_upload_mib)
         self._persist_homebase_sync_settings_to_profile(
             auto_sync=auto_sync,
             sync_at_startup=sync_at_startup,
@@ -10125,12 +10132,14 @@ class MainWindow(QMainWindow):
             interval_seconds = int(config.load_homebase_interval_seconds())
             push_debounce_seconds = int(config.load_homebase_push_debounce_seconds())
             max_parallel_transfers = int(config.load_homebase_max_parallel_transfers())
+            max_upload_mib = config.load_homebase_max_upload_mib()
         except Exception:
             auto_sync = True
             sync_at_startup = True
             interval_seconds = 60
             push_debounce_seconds = 3
             max_parallel_transfers = 3
+            max_upload_mib = 0
 
         vault_id = ""
         try:
@@ -10204,6 +10213,11 @@ class MainWindow(QMainWindow):
         uploads_value = QLabel(str(int(getattr(status, "pending_uploads", 0) or 0)))
         uploads_value.setTextInteractionFlags(Qt.TextSelectableByMouse)
         info_layout.addWidget(uploads_value, row, 1)
+        row += 1
+        info_layout.addWidget(QLabel("Files over upload limit"), row, 0, Qt.AlignTop)
+        skipped_uploads_value = QLabel()
+        skipped_uploads_value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        info_layout.addWidget(skipped_uploads_value, row, 1)
         row += 1
         info_layout.addWidget(QLabel("Downloads Remaining:"), row, 0, Qt.AlignTop)
         downloads_value = QLabel(str(int(getattr(status, "pending_downloads", 0) or 0)))
@@ -10285,6 +10299,15 @@ class MainWindow(QMainWindow):
         max_parallel_spin.setRange(1, 64)
         max_parallel_spin.setValue(max(1, max_parallel_transfers))
         settings_layout.addRow("Max Parallel Transfers:", max_parallel_spin)
+
+        max_upload_spin = QSpinBox()
+        max_upload_spin.setObjectName("homebaseMaxUploadMiB")
+        max_upload_spin.setRange(0, 1024 * 1024)
+        max_upload_spin.setSpecialValueText("Unlimited")
+        max_upload_spin.setSuffix(" MiB")
+        max_upload_spin.setValue(max_upload_mib)
+        max_upload_spin.setToolTip("Skip uploading larger files during regular sync. Existing Homebase copies are preserved.")
+        settings_layout.addRow("Maximum upload size", max_upload_spin)
 
         recovery_enabled_cb = QCheckBox("Protect files before Homebase pulls")
         recovery_enabled_cb.setChecked(config.load_homebase_recovery_enabled())
@@ -10407,6 +10430,7 @@ class MainWindow(QMainWindow):
                     interval_seconds=new_interval,
                     push_debounce_seconds=new_debounce,
                     max_parallel_transfers=new_parallel,
+                    max_upload_mib=max_upload_spin.value(),
                 )
                 self.statusBar().showMessage("Homebase sync settings updated.", 4000)
             except Exception as exc:
@@ -10450,6 +10474,7 @@ class MainWindow(QMainWindow):
             conflicts_value.setText(str(int(getattr(current, "conflicts", 0) or 0)))
             pending_value.setText("Yes" if bool(getattr(current, "pending", False)) else "No")
             uploads_value.setText(str(int(getattr(current, "pending_uploads", 0) or 0)))
+            skipped_uploads_value.setText(str(int(getattr(current, "skipped_uploads", 0) or 0)))
             downloads_value.setText(str(int(getattr(current, "pending_downloads", 0) or 0)))
             last_sync_label.setText(
                 self._format_homebase_sync_local(current.last_sync_at) if current.last_sync_at else "Not yet"
@@ -11919,53 +11944,51 @@ class MainWindow(QMainWindow):
             return None
 
     def _apply_vault_accent_visuals(self) -> None:
-        try:
-            theme_module.reload_theme()
-        except Exception:
-            pass
-        self._apply_effective_theme_visuals()
         accent = self._current_vault_accent_color()
-        self._vault_accent_color = accent
-        minibar_style = self._minibar_tab_style()
-        for bar in (getattr(self, "_left_minibar_bar", None), getattr(self, "_right_minibar_bar", None)):
-            if bar is not None:
-                bar.setStyleSheet(minibar_style)
-        try:
-            self.editor.set_vault_accent_color(accent)
-        except Exception:
-            pass
-        try:
-            self.right_panel.set_vault_accent_color(accent)
-        except Exception:
-            pass
-        journal_navigator = getattr(self, "journal_navigator", None)
-        if journal_navigator is not None:
-            journal_navigator.apply_theme(accent)
-        for header in getattr(self, "_left_utility_headers", []):
+        with theme_module.theme_snapshot(refresh=True):
+            self._apply_effective_theme_visuals()
+            self._vault_accent_color = accent
+            minibar_style = self._minibar_tab_style()
+            for bar in (getattr(self, "_left_minibar_bar", None), getattr(self, "_right_minibar_bar", None)):
+                if bar is not None:
+                    bar.setStyleSheet(minibar_style)
             try:
-                header.set_accent_color(accent)
+                self.editor.set_vault_accent_color(accent)
             except Exception:
                 pass
-        try:
-            self.main_toolbar_identity.set_accent_color(accent)
-        except Exception:
-            pass
-        try:
-            if getattr(self, "toc_widget", None):
-                self.toc_widget.set_vault_accent_color(accent)
-        except Exception:
-            pass
-        try:
-            if self.tags_tab:
-                self.tags_tab.set_vault_accent_color(accent)
-        except Exception:
-            pass
-        self._update_active_page_chicklets(force_all=True)
-        self._apply_focus_borders()
-        try:
-            self._refresh_editor_visual_state_after_activation()
-        except Exception:
-            pass
+            try:
+                self.right_panel.set_vault_accent_color(accent)
+            except Exception:
+                pass
+            journal_navigator = getattr(self, "journal_navigator", None)
+            if journal_navigator is not None:
+                journal_navigator.apply_theme(accent)
+            for header in getattr(self, "_left_utility_headers", []):
+                try:
+                    header.set_accent_color(accent)
+                except Exception:
+                    pass
+            try:
+                self.main_toolbar_identity.set_accent_color(accent)
+            except Exception:
+                pass
+            try:
+                if getattr(self, "toc_widget", None):
+                    self.toc_widget.set_vault_accent_color(accent)
+            except Exception:
+                pass
+            try:
+                if self.tags_tab:
+                    self.tags_tab.set_vault_accent_color(accent)
+            except Exception:
+                pass
+            self._update_active_page_chicklets(force_all=True)
+            self._apply_focus_borders()
+            try:
+                self._refresh_editor_visual_state_after_activation()
+            except Exception:
+                pass
+        self._initial_theme_pending = False
 
     def _apply_effective_theme_visuals(self) -> None:
         app = QApplication.instance()
@@ -12263,7 +12286,13 @@ class MainWindow(QMainWindow):
             if action is not None:
                 action.setVisible(visible)
 
-    def _set_vault(self, directory: str, vault_name: Optional[str] = None) -> bool:
+    def _set_vault(
+        self,
+        directory: str,
+        vault_name: Optional[str] = None,
+        *,
+        selected_homebase_profile: Optional[dict] = None,
+    ) -> bool:
         self.editor._push_paint_block()
         self._vault_switch_in_progress = True
         setup_phase_started_at = performance_start()
@@ -12411,13 +12440,14 @@ class MainWindow(QMainWindow):
             if self.vault_root:
                 homebase_profile = None
                 if not self._remote_mode:
-                    homebase_profile = self._homebase_profile_for_path(self.vault_root)
-                    if not homebase_profile:
-                        homebase_profile = self._homebase_profile_for_path(directory)
-                    # A retained Homebase profile is connection metadata, not
-                    # permission to override an explicitly selected Git mode.
-                    if self._vault_path_uses_non_homebase_mode(self.vault_root or directory):
-                        homebase_profile = None
+                    homebase_profile = selected_homebase_profile
+                    if homebase_profile is None:
+                        homebase_profile = self._homebase_profile_for_path(self.vault_root)
+                        if not homebase_profile:
+                            homebase_profile = self._homebase_profile_for_path(directory)
+                        # A retained profile must not switch a vault away from Git or Cloud.
+                        if self._vault_path_uses_non_homebase_mode(self.vault_root or directory):
+                            homebase_profile = None
                 # Set active vault for both local and remote modes
                 # For remote vaults, we cache the index locally so we still need the DB connection
                 if self._remote_mode:
@@ -12540,10 +12570,12 @@ class MainWindow(QMainWindow):
                 return True
         finally:
             self._vault_switch_in_progress = False
+            paint_release_started_at = performance_start()
             try:
                 self.editor._pop_paint_block()
             except Exception:
                 pass
+            emit_performance_span("vault.setup.paint_release", paint_release_started_at)
 
     def _add_bookmark(self) -> None:
         """Toggle the current page bookmark state."""
@@ -13243,6 +13275,7 @@ class MainWindow(QMainWindow):
             btn.setStyleSheet(style)
 
     @measure_performance("top_nav.active_chicklets")
+    @theme_module.theme_snapshot()
     def _update_active_page_chicklets(self, *, force_all: bool = False) -> None:
         """Restyle only chicklets whose active state can have changed."""
         current_path = self.current_path
@@ -13539,6 +13572,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Reordered bookmark: {page_name}", 2000)
 
     @measure_performance("top_nav.history_rebuild")
+    @theme_module.theme_snapshot()
     def _refresh_history_buttons(self) -> None:
         """Reconcile the recent-history strip without recreating unchanged buttons."""
         # Get last 25 items from history (most recent last)
@@ -13622,10 +13656,15 @@ class MainWindow(QMainWindow):
         global_pos = button.mapToGlobal(pos)
         menu.exec(global_pos)
 
-    def _auto_load_initial_file(self) -> None:
-        """Auto-load the last opened file or vault home page on startup."""
-        if not self.vault_root or not self.vault_root_name:
+    @measure_performance("vault.initial_file")
+    def _auto_load_initial_file(self, preferred_path: Optional[str] = None) -> None:
+        """Open the requested, last-opened, or home page for a new vault view."""
+        if not self.vault_root or not self.vault_root_name or self.current_path:
             return
+        if preferred_path:
+            self._open_file(preferred_path)
+            if self.current_path:
+                return
         
         # Try to load the last opened file
         last_file = config.load_last_file()
@@ -15334,7 +15373,10 @@ class MainWindow(QMainWindow):
         self._suspend_cursor_history = True
         self._suspend_dirty_tracking = True
         try:
-            self.editor.set_markdown(content)
+            if self.isVisible():
+                self.editor.set_markdown(content)
+            else:
+                self.editor.set_markdown(content, fast_initial_load=True)
         finally:
             self._suspend_dirty_tracking = False
             self._suspend_autosave = False
@@ -15385,12 +15427,21 @@ class MainWindow(QMainWindow):
         def _restore_scroll_position(value: int | None) -> None:
             if value is None:
                 return
-            try:
-                scroll_bar = self.editor.verticalScrollBar()
-                if scroll_bar:
-                    scroll_bar.setValue(max(0, min(int(value), scroll_bar.maximum())))
-            except Exception:
-                pass
+            load_token = self.editor.current_load_token()
+
+            def apply_scroll_position() -> None:
+                if self.current_path != path or self.editor.current_load_token() != load_token:
+                    return
+                try:
+                    scroll_bar = self.editor.verticalScrollBar()
+                    scroll_bar.setValue(max(0, min(value, scroll_bar.maximum())))
+                except (RuntimeError, AttributeError):
+                    pass
+
+            apply_scroll_position()
+            if not self.isVisible():
+                # The visible layout can have a different scroll range.
+                QTimer.singleShot(0, self, apply_scroll_position)
 
         if not remember_cursor_positions and self._template_cursor_position >= 0:
             self._template_cursor_position = -1
@@ -15519,10 +15570,13 @@ class MainWindow(QMainWindow):
                 tracer.end("secondary hydration cancelled (stale page)")
             return
 
-        # Wait until the guarded first repaint has actually been released.  This
-        # avoids racing document layout/paint on Windows, the source of previous
-        # native crashes, without retaining any QTextDocument/QCursor objects.
-        if getattr(self.editor, "_post_load_repaint_token", 0) != load_token:
+        # A queued update can sit behind timers. Give a visible editor a chance
+        # to paint before the index and panels take the GUI thread again. A
+        # hidden editor still needs hydration for views such as Reading Mode.
+        editor_visible = self.editor.isVisible() and not self.isMinimized()
+        repaint_ready = self.editor._post_load_repaint_token == load_token
+        awaiting_paint = editor_visible and self.editor._last_painted_load_token != load_token
+        if not repaint_ready or (awaiting_paint and attempts < 125):
             if attempts >= 125:  # roughly two seconds; never spin forever while hidden
                 if tracer:
                     tracer.end("secondary hydration cancelled (first paint unavailable)")
@@ -27833,6 +27887,11 @@ class MainWindow(QMainWindow):
                 pass
 
     # (Removed move/resize overlays; not used)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        if self._initial_theme_pending:
+            self._apply_vault_accent_visuals()
+        super().showEvent(event)
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         """Handle window resize: reposition TOC and save geometry."""

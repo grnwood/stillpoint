@@ -2,7 +2,7 @@
 import ctypes
 import sys
 
-from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QDialog
 
@@ -22,6 +22,12 @@ class AudioWindow(QDialog):
             self.setParent(None, Qt.Window | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
                            | Qt.WindowStaysOnTopHint)
             self.setAttribute(Qt.WA_MacAlwaysShowToolWindow, True)
+
+    def _create_recording_bar_animation(self):
+        animation = QPropertyAnimation(self, b"geometry", self)
+        animation.setDuration(380)
+        animation.setEasingCurve(QEasingCurve.InOutCubic)
+        return animation
 
     def showEvent(self, event):
         super().showEvent(event)

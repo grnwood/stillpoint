@@ -18,12 +18,6 @@ from .path_utils import colon_to_path, ensure_root_colon_link, normalize_link_ta
 from sp.app import config
 from sp.ai.agent_modes import conversation_history, mode_prompt, tool_allowed
 
-try:
-    from bs4 import BeautifulSoup
-except Exception:
-    BeautifulSoup = None
-
-
 AGENT_MESSAGE_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "AgentMessage",
@@ -1191,7 +1185,11 @@ def _strip_html(text: str) -> str:
 
 
 def _parse_search_results_with_bs4(html: str, engine: str) -> list[dict]:
-    if not BeautifulSoup or not html:
+    if not html:
+        return []
+    try:
+        from bs4 import BeautifulSoup
+    except Exception:
         return []
     soup = BeautifulSoup(html, "html.parser")
     results: list[dict] = []

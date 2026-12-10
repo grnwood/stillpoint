@@ -1,11 +1,84 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
 
-from sp.app import config
+import httpx
+from PySide6.QtCore import QTimer
+
+from sp.app import config, indexer
 from sp.app.ui import theme
+
+
+def test_initial_page_can_load_hidden_with_explicit_path(main_window, monkeypatch) -> None:
+    main_window.hide()
+    monkeypatch.setattr(config, "load_last_file", lambda: "/PageA/PageA.md")
+
+    main_window._auto_load_initial_file(preferred_path="/PageB/PageB.md")
+
+    assert not main_window.isVisible()
+    assert main_window.current_path == "/PageB/PageB.md"
+    assert "Content for PageB" in main_window.editor.toPlainText()
+    assert main_window.editor._post_load_paint_guard_until == 0
+    assert main_window.editor._post_load_paint_guard_active()
+
+    main_window._auto_load_initial_file()
+    assert main_window.current_path == "/PageB/PageB.md"
+
+
+def test_visible_page_hydration_waits_for_actual_paint(main_window, monkeypatch) -> None:
+    path = "/PageA/PageA.md"
+    main_window._open_file(path)
+    editor = main_window.editor
+    token = editor.current_load_token()
+    generation = main_window._page_hydration_generation
+    editor._post_load_repaint_token = token
+    editor._last_painted_load_token = 0
+    pending = []
+    indexed = []
+    monkeypatch.setattr(QTimer, "singleShot", lambda *args: pending.append(args[-1]))
+    monkeypatch.setattr(indexer, "index_page", lambda loaded_path, _text: indexed.append(loaded_path) or False)
+
+    main_window._hydrate_open_page(
+        path, "# PageA", sync_calendar=False, tracer=None, generation=generation, load_token=token, attempts=0,
+    )
+
+    assert indexed == []
+    assert len(pending) == 1
+    editor._last_painted_load_token = token
+    pending.pop()()
+    assert indexed == [path]
+
+
+def test_embedded_api_accepts_requests_before_startup_returns(tmp_path, monkeypatch) -> None:
+    from sp.app import main
+    from sp.server import api
+
+    monkeypatch.setenv("SERVER_ADMIN_PASSWORD", "startup-test")
+    monkeypatch.setenv("STILLPOINT_EMBEDDED_SERVER", "1")
+    monkeypatch.setattr(api, "SERVER_ADMIN_PASSWORD", "startup-test")
+    monkeypatch.setattr(api, "AUTH_ENABLED", True)
+    monkeypatch.setattr(api, "_LOCAL_UI_TOKEN", None)
+    monkeypatch.setattr(api, "_ensure_vaults_root", lambda: tmp_path)
+
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        preferred_port = occupied.getsockname()[1]
+        port, server, _password = main._start_api_server("127.0.0.1", preferred_port, local_ui_token="test-desktop")
+        try:
+            assert port != preferred_port
+            assert server.servers[0].sockets[0].proto == socket.IPPROTO_TCP
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=2) as client:
+                assert client.get("/api/health").json() == {"ok": True}
+                assert client.get("/auth/me").status_code == 401
+                user = client.get("/auth/me", headers={"x-local-ui-token": "test-desktop"})
+                assert user.status_code == 200
+                assert user.json()["is_admin"]
+        finally:
+            server.should_exit = True
 
 
 def test_global_config_read_is_cached_until_file_changes(monkeypatch, tmp_path) -> None:
@@ -56,6 +129,27 @@ def test_theme_load_resolves_effective_preference_once(monkeypatch) -> None:
     theme._load_theme()
 
     assert calls == 1
+
+
+def test_theme_snapshot_reuses_preference_until_visual_refresh_finishes(monkeypatch) -> None:
+    calls = 0
+    preferred = "default"
+
+    def load_preference() -> str:
+        nonlocal calls
+        calls += 1
+        return preferred
+
+    monkeypatch.delenv("SP_FOLDER_NAVIGATOR_THEME_OVERRIDE", raising=False)
+    monkeypatch.setattr(theme.config, "load_effective_theme_preference", load_preference)
+    with theme.theme_snapshot(refresh=True):
+        original = theme.theme_value("markdown_editor.base.bg")
+        preferred = "light-theme.json"
+        assert theme.theme_value("markdown_editor.base.bg") == original
+        assert calls == 1
+
+    assert theme.theme_value("markdown_editor.base.bg") != original
+    assert calls == 2
 
 
 def test_regular_app_ignores_legacy_folder_navigator_theme_override(monkeypatch) -> None:

@@ -173,6 +173,7 @@ class HomebaseSyncStatus:
     pending_uploads: int = 0
     pending_downloads: int = 0
     transfer_workers: list[str] = field(default_factory=list)
+    skipped_uploads: int = 0
 
 
 @dataclass
@@ -197,6 +198,7 @@ class HomebaseSyncConfig:
     recovery_versions_per_file: int = 3
     recovery_daily_days: int = 7
     reset_review_confirmed: bool = False
+    max_upload_bytes: int = 0
 
 
 class HomebaseSyncEngine:
@@ -1757,6 +1759,8 @@ class HomebaseSyncEngine:
                 for rel, meta in manifest.get("entries", {}).items()
                 if isinstance(meta, dict)
             ]
+            max_upload_bytes = self.cfg.max_upload_bytes
+            skipped_uploads: set[str] = set()
             current_scan: dict[str, dict[str, Any]] = {}
             scan_total = len(manifest_entries)
             hashed_files = 0
@@ -1766,33 +1770,37 @@ class HomebaseSyncEngine:
                 file_stat = scan_file_stats[rel]
                 mtime_ns = int(getattr(file_stat, "st_mtime_ns", 0) or 0)
                 ctime_ns = int(getattr(file_stat, "st_ctime_ns", 0) or 0)
-                previous_entry = previous_scan.get(rel)
-                reusable_hash = ""
-                if not force_full_hash and isinstance(previous_entry, dict):
-                    previous_hash = str(previous_entry.get("content_sha256") or "").strip().lower()
-                    try:
-                        metadata_matches = bool(
-                            int(previous_entry.get("size", -1)) == int(file_stat.st_size)
-                            and int(previous_entry.get("mtime_ns", -1)) == mtime_ns
-                            and int(previous_entry.get("ctime_ns", -1)) == ctime_ns
-                        )
-                    except (TypeError, ValueError):
-                        metadata_matches = False
-                    if self._is_valid_object_id(previous_hash) and metadata_matches:
-                        reusable_hash = previous_hash
-                if reusable_hash:
-                    content_hash = reusable_hash
-                    reused_hashes += 1
-                else:
-                    content_hash = sha256_file(full_path)
-                    hashed_files += 1
-                current_scan[rel] = {
+                scan_entry = {
                     "size": int(file_stat.st_size),
                     "mtime": int(meta.get("mtime", 0)),
                     "mtime_ns": mtime_ns,
                     "ctime_ns": ctime_ns,
-                    "content_sha256": content_hash,
                 }
+                current_scan[rel] = scan_entry
+                if 0 < max_upload_bytes < file_stat.st_size:
+                    skipped_uploads.add(rel)
+                    del manifest["entries"][rel]
+                else:
+                    previous_entry = previous_scan.get(rel)
+                    reusable_hash = ""
+                    if not force_full_hash and isinstance(previous_entry, dict):
+                        previous_hash = str(previous_entry.get("content_sha256") or "").strip().lower()
+                        try:
+                            metadata_matches = bool(
+                                int(previous_entry.get("size", -1)) == int(file_stat.st_size)
+                                and int(previous_entry.get("mtime_ns", -1)) == mtime_ns
+                                and int(previous_entry.get("ctime_ns", -1)) == ctime_ns
+                            )
+                        except (TypeError, ValueError):
+                            metadata_matches = False
+                        if self._is_valid_object_id(previous_hash) and metadata_matches:
+                            reusable_hash = previous_hash
+                    if reusable_hash:
+                        scan_entry["content_sha256"] = reusable_hash
+                        reused_hashes += 1
+                    else:
+                        scan_entry["content_sha256"] = sha256_file(full_path)
+                        hashed_files += 1
                 if scan_index == scan_total or scan_index % 25 == 0:
                     self._set_status_locked(
                         summary=(
@@ -1844,6 +1852,7 @@ class HomebaseSyncEngine:
                 self._set_status_locked(
                     state=state_name,
                     summary=summary,
+                    skipped_uploads=len(skipped_uploads),
                     last_sync_at=last_sync_at,
                     conflicts=conflicts,
                     transfer_workers=[],
@@ -1924,7 +1933,7 @@ class HomebaseSyncEngine:
                     rel_key: str,
                     rel_path: str,
                     cached_object_id: str,
-                ) -> tuple[str, Optional[bytes], bool, bool]:
+                ) -> tuple[Optional[str], Optional[bytes], bool, bool]:
                     slot_index = available_slots.get()
                     known_missing = False
                     try:
@@ -1940,7 +1949,12 @@ class HomebaseSyncEngine:
 
                         self._update_transfer_worker(slot_index, f"PREP {rel_key}")
                         full = self._local_path_for_rel(rel_path)
-                        envelope = encrypt_bytes(key, read_bytes(full))
+                        if 0 < max_upload_bytes < full.stat().st_size:
+                            return None, None, False, False
+                        plaintext = read_bytes(full)
+                        if 0 < max_upload_bytes < len(plaintext):
+                            return None, None, False, False
+                        envelope = encrypt_bytes(key, plaintext)
                         object_id = object_id_from_ciphertext(envelope)
                         known_remote_object_id = str(object_cache.get(rel_key) or "").strip().lower()
                         if object_id == known_remote_object_id and not known_missing:
@@ -1980,11 +1994,16 @@ class HomebaseSyncEngine:
                     for future in as_completed(future_map):
                         rel_key, meta = future_map[future]
                         object_id, envelope, reused, missing = future.result()
-                        meta["object_id"] = object_id
-                        if reused:
-                            reused_cached_count += 1
-                        elif envelope is not None:
-                            upload_jobs.append((rel_key, object_id, envelope))
+                        if object_id is None:
+                            skipped_uploads.add(rel_key)
+                            del manifest["entries"][rel_key]
+                            current_scan[rel_key].pop("content_sha256", None)
+                        else:
+                            meta["object_id"] = object_id
+                            if reused:
+                                reused_cached_count += 1
+                            elif envelope is not None:
+                                upload_jobs.append((rel_key, object_id, envelope))
                         if missing:
                             verified_missing += 1
                         completed_preparations += 1
@@ -2002,6 +2021,17 @@ class HomebaseSyncEngine:
                     f"object preparation phase complete workers={worker_count} "
                     f"queued={len(preparation_jobs)} uploads={len(upload_jobs)}"
                 )
+
+            self._set_status_locked(skipped_uploads=len(skipped_uploads))
+            if skipped_uploads and remote_head:
+                # The manifest is a full snapshot. Keep the server's entry for
+                # skipped paths so the upload limit cannot publish a deletion.
+                remote_manifest = json.loads(client.get_manifest(remote_head).decode("utf-8"))
+                remote_entries = self._canonicalize_manifest_entries(remote_manifest.get("entries", {}))
+                for rel_key in skipped_uploads - confirmed_local_deletions:
+                    remote_entry = remote_entries.get(rel_key)
+                    if isinstance(remote_entry, dict) and self._is_valid_object_id(remote_entry.get("object_id")):
+                        manifest["entries"][rel_key] = remote_entry
 
             if upload_jobs:
                 max_workers = max(1, int(self.cfg.max_parallel_transfers or 1))
@@ -2023,7 +2053,11 @@ class HomebaseSyncEngine:
                         if client.has_object(object_id):
                             return False
                         self._update_transfer_worker(slot_index, f"PUT {rel_key}")
-                        client.put_object(object_id, envelope)
+                        try:
+                            client.put_object(object_id, envelope)
+                        except httpx.WriteTimeout as exc:
+                            size_mib = len(envelope) / 1024**2
+                            raise OSError(f"Upload timed out for {rel_key} ({size_mib:.1f} MiB).") from exc
                         return True
                     finally:
                         self._update_transfer_worker(slot_index, "Idle")

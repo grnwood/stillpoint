@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
-
 
 def test_load_print_template_falls_back_to_builtin_dir(tmp_path: Path, monkeypatch) -> None:
     from sp.server import api
@@ -16,11 +14,6 @@ def test_load_print_template_falls_back_to_builtin_dir(tmp_path: Path, monkeypat
     )
     (bundled / "print.css").write_text("body { color: black; }", encoding="utf-8")
 
-    broken_env = Environment(
-        loader=FileSystemLoader(tmp_path / "missing_templates"),
-        autoescape=select_autoescape(["html", "xml"]),
-    )
-    monkeypatch.setattr(api, "_PRINT_TEMPLATES", broken_env)
     monkeypatch.setattr(api, "_builtin_print_templates_dir", lambda: bundled)
 
     template = api._load_print_template(tmp_path)

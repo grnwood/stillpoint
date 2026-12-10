@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -14,8 +17,10 @@ from sp.app import config
 
 _THEME_CACHE: dict[str, Any] | None = None
 _THEME_CACHE_PATH: Path | None = None
+_THEME_SNAPSHOT: ContextVar[dict[str, Any] | None] = ContextVar("theme_snapshot", default=None)
 
 
+@cache
 def _default_theme_path() -> Path:
     return Path(__file__).resolve().parents[1] / "theme-config.json"
 
@@ -109,6 +114,11 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def _load_theme() -> dict[str, Any]:
+    snapshot = _THEME_SNAPSHOT.get()
+    return _read_effective_theme() if snapshot is None else snapshot
+
+
+def _read_effective_theme() -> dict[str, Any]:
     global _THEME_CACHE, _THEME_CACHE_PATH
     theme_name = (
         os.environ.get("SP_FOLDER_NAVIGATOR_THEME_OVERRIDE")
@@ -127,6 +137,18 @@ def _load_theme() -> dict[str, Any]:
     _THEME_CACHE = _deep_merge(base_theme, override) if override else base_theme
     _THEME_CACHE_PATH = path
     return _THEME_CACHE
+
+
+@contextmanager
+def theme_snapshot(*, refresh: bool = False):
+    """Resolve the effective theme once for a synchronous visual refresh."""
+    if refresh:
+        reload_theme()
+    token = _THEME_SNAPSHOT.set(_read_effective_theme() if refresh else _load_theme())
+    try:
+        yield
+    finally:
+        _THEME_SNAPSHOT.reset(token)
 
 
 def theme_value(path: str, default: Any = None) -> Any:

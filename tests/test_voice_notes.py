@@ -7,7 +7,7 @@ import wave
 
 import httpx
 import pytest
-from PySide6.QtCore import QByteArray, QObject, Signal
+from PySide6.QtCore import QAbstractAnimation, QByteArray, QLocale, QObject, Signal
 from PySide6.QtMultimedia import QAudioDecoder, QAudioFormat
 from PySide6.QtCore import QUrl
 from PySide6.QtTest import QTest
@@ -168,6 +168,77 @@ def test_dialog_does_not_open_microphone_until_record(qtbot, monkeypatch):
     assert not dialog.save_button.isEnabled()
     assert not dialog.pause_button.isEnabled()
     assert dialog.recorder.state == "idle"
+    dialog.reject()
+
+
+def test_dialog_shows_live_wav_draft_size(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(voice_recorder, "QAudioSource", FakeSource)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    dialog = VoiceNoteDialog(None, "", None)
+    qtbot.addWidget(dialog)
+    assert dialog.recording_size.isHidden()
+
+    draft = tmp_path / "draft.wav"
+    device = SimpleNamespace(isNull=lambda: False, isFormatSupported=lambda fmt: True)
+    dialog.recorder.start(device, draft)
+    assert not dialog.recording_size.isHidden()
+    initial_text = dialog.recording_size.text()
+    dialog.recorder._input.feed(b"\x00\x00" * 48000)
+    wait_for(lambda: dialog.recording_size.text() != initial_text)
+    assert dialog.recording_size.text() == f"WAV draft · {QLocale().formattedDataSize(draft.stat().st_size, 1)}"
+
+    dialog.recorder.pause()
+    paused_text = dialog.recording_size.text()
+    dialog.recorder._input.feed(b"\x00\x00" * 48000)
+    assert dialog.recording_size.text() == paused_text
+
+    dialog.recorder.resume()
+    dialog.recorder._input.feed(b"\x00\x00" * 48000)
+    dialog.recorder.stop()
+    assert not dialog.recording_size.isHidden()
+    assert dialog.recording_size.text() != paused_text
+    assert dialog.recording_size.text() == f"WAV draft · {QLocale().formattedDataSize(draft.stat().st_size, 1)}"
+    dialog.reject()
+
+
+def test_compact_audio_bar_animates_and_keeps_recording_controls(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(voice_recorder, "QAudioSource", FakeSource)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    dialog = VoiceNoteDialog(None, "", None)
+    qtbot.addWidget(dialog)
+    draft = tmp_path / "draft.wav"
+    device = SimpleNamespace(isNull=lambda: False, isFormatSupported=lambda fmt: True)
+    monkeypatch.setattr(dialog, "_record", lambda: dialog.recorder.start(device, draft))
+    dialog.microphone.addItem("Test microphone")
+    dialog._update_controls()
+    expanded = dialog.geometry()
+
+    dialog.minimize_button.click()
+    assert dialog._bar_animation.state() == QAbstractAnimation.Running
+    assert dialog.expanded_panel.isHidden()
+    assert dialog.compact_bar.isVisible()
+    assert dialog.compact_record_button.accessibleName() == "Record"
+    wait_for(lambda: dialog._bar_animation.state() == QAbstractAnimation.Stopped)
+    assert dialog.size() == dialog.maximumSize() == dialog.minimumSize()
+    assert dialog.width() < expanded.width() and dialog.height() < expanded.height()
+
+    dialog.compact_record_button.click()
+    assert dialog.compact_record_button.accessibleName() == "Stop"
+    dialog.recorder._input.feed(b"\x00\x00" * 48000)
+    wait_for(lambda: dialog.compact_timer.text() == "00:01")
+    dialog.restore_button.click()
+    assert dialog.geometry() == expanded
+    assert dialog.recorder.state == "recording"
+    assert dialog.timer_label.text() == "00:01"
+
+    dialog.minimize_button.click()
+    dialog.compact_record_button.click()
+    assert dialog._bar_animation.state() == QAbstractAnimation.Stopped
+    assert dialog.geometry() == expanded
+    assert dialog.compact_bar.isHidden()
+    assert dialog.save_as_button.isEnabled()
+    with wave.open(str(draft)) as audio:
+        assert audio.getnframes() == 48000
     dialog.reject()
 
 
