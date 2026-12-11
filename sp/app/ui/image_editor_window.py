@@ -9,6 +9,7 @@ from PySide6.QtGui import QAction, QColor, QIcon, QImageReader, QImageWriter, QK
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QGraphicsScene, QGraphicsView,
     QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
+from sp.app.ui.save_changes_dialog import SaveChangesDialog
 from .keyboard_shortcuts import shortcut_hint
 from .capture_files import write_image as _write_image
 from .screen_capture import ASSETS, ImageSaveKeyFilter, ScreenCaptureOverlay
@@ -388,7 +389,7 @@ class ImageEditorWindow(QMainWindow):
         self.canvas._finish_text()
         if (self.canvas.annotations != self._saved_annotations
                 or self.canvas._rotated_image is not self._saved_rotation):
-            choice = QMessageBox.question(self, "Save image changes?", "Save changes to this image?",
+            choice = SaveChangesDialog.question(self, "Save image changes?", "Save changes to this image?",
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
             if choice == QMessageBox.Cancel or (choice == QMessageBox.Save and not self.save_changes()):
                 event.ignore()

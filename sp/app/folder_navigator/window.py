@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 from PySide6.QtWidgets import QTextBrowser
 from PySide6.QtSvg import QSvgRenderer
 
+from sp.app.ui.save_changes_dialog import SaveChangesDialog
 from .core import (DEFAULT_PRUNED_DIRECTORY_GLOBS, DEFAULT_PRUNED_DIRECTORY_NAMES,
     DEFAULT_PRUNED_FILE_GLOBS, DEFAULT_PRUNED_FILE_SUFFIXES,
     MAX_CONCURRENT_WORK, MAX_DIRECTORY_ENTRIES,
@@ -8794,7 +8795,7 @@ class Window(QMainWindow):
         dirty = [t for t in tabs if t.dirty]
         if not dirty:
             return True
-        dialog = QMessageBox(self)
+        dialog = SaveChangesDialog(self)
         dialog.setWindowTitle("Unsaved files")
         dialog.setText("Review unsaved changes in:\n" + "\n".join(str(t.path) for t in dirty))
         save = dialog.addButton("Save All", QMessageBox.AcceptRole)
@@ -12495,6 +12496,8 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     configure_folder_navigator_process()
     app = QApplication.instance() or QApplication([sys.argv[0]])
+    from sp.app.gui_gc import install_gui_gc
+    install_gui_gc(app)
     configure_folder_navigator_application(app)
     try:
         from sp.app.ui.theme import apply_qt_palette

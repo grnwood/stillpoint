@@ -9,7 +9,7 @@ Tagged GitHub Releases offer the `.deb` directly. Downloads from an Actions run'
 Download the package and install it with its actual filename, for example:
 
 ```bash
-sudo apt install ./stillpoint_1.8.1_amd64.deb
+sudo apt install ./stillpoint_1.8.2_amd64.deb
 ```
 
 APT installs the required system libraries. Python, Qt, and ripgrep are bundled. StillPoint and Folder Navigator appear in the application menu, and `stillpoint` is available in the terminal. Global Shortcuts and ScreenCast on Wayland still depend on the portal backend supplied by your desktop environment. Java/Graphviz for PlantUML and Tesseract for OCR are optional system tools.

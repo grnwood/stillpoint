@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QImage, QTextCursor, QTextDocument, QTextImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QListWidgetItem, QMessageBox
 
+from sp.app.ui.save_changes_dialog import SaveChangesDialog
 from sp.app.ui import image_editor_window as module
 from sp.app.ui import screen_capture
 
@@ -119,7 +120,7 @@ def test_close_cancel_preserves_edits_and_save_failure_retains_window(qtbot, mon
     window = module.ImageEditorWindow(image_path)
     qtbot.addWidget(window)
     add_line(window)
-    monkeypatch.setattr(module.QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+    monkeypatch.setattr(module.SaveChangesDialog, "question", lambda *args: QMessageBox.Cancel)
     assert not window.close()
     assert window.isVisible()
     monkeypatch.setattr(module, "_write_image", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
@@ -129,7 +130,7 @@ def test_close_cancel_preserves_edits_and_save_failure_retains_window(qtbot, mon
     assert warnings == ["disk full"]
     assert window._saved_annotations == []
     assert QImage(str(image_path)).pixelColor(60, 30) == QColor("white")
-    monkeypatch.setattr(module.QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    monkeypatch.setattr(module.SaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
     window.close()
 
 
@@ -265,7 +266,7 @@ def test_macos_image_editor_quit_closes_only_image_window(qtbot, qapp, monkeypat
     from PySide6.QtWidgets import QMainWindow
     import shiboken6
     monkeypatch.setattr(screen_capture.sys, "platform", "darwin")
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
     host = QMainWindow()
     qtbot.addWidget(host)
     quits = []
@@ -310,11 +311,11 @@ def test_macos_image_close_honors_cancel_and_native_quit(qtbot, qapp, monkeypatc
     window.activateWindow()
     window.canvas.setFocus()
     qapp.processEvents()
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Cancel)
     QTest.keyClick(window.canvas, Qt.Key_Q, Qt.ControlModifier)
     assert window.isVisible()
     assert host.isVisible()
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
     assert window._save_keys.eventFilter(qapp, QEvent(QEvent.Quit))
     assert not window.isVisible()
     assert host.isVisible()
@@ -581,7 +582,7 @@ def test_image_save_chord_takes_priority_over_main_application_shortcut(qtbot, i
 
 
 def test_rotated_image_updates_canvas_and_saves_new_dimensions(qtbot, image_path, monkeypatch):
-    monkeypatch.setattr(module.QMessageBox, "question", lambda *args: module.QMessageBox.Discard)
+    monkeypatch.setattr(module.SaveChangesDialog, "question", lambda *args: module.QMessageBox.Discard)
     from PySide6.QtWidgets import QPushButton
 
     window = module.ImageEditorWindow(image_path)
@@ -598,7 +599,7 @@ def test_rotated_image_updates_canvas_and_saves_new_dimensions(qtbot, image_path
 
 
 def test_r_rotates_image_editor_and_still_types_in_text_annotation(qtbot, image_path, monkeypatch):
-    monkeypatch.setattr(module.QMessageBox, "question", lambda *args: module.QMessageBox.Discard)
+    monkeypatch.setattr(module.SaveChangesDialog, "question", lambda *args: module.QMessageBox.Discard)
     window = module.ImageEditorWindow(image_path)
     qtbot.addWidget(window)
     window.show()

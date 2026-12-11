@@ -73,6 +73,8 @@ def _prompt_overlay(
     selected_destination: dict,
 ) -> tuple[Optional[str], list[dict], dict]:
     app = QApplication.instance() or QApplication([])
+    from sp.app.gui_gc import install_gui_gc
+    install_gui_gc(app)
     result: dict[str, object] = {
         "text": None,
         "attachments": [],

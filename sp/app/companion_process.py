@@ -530,6 +530,8 @@ def main(argv=None):
     from sp.app.ui.diagram_editor_icons import configure_diagram_editor_process
     configure_diagram_editor_process(args.companion)
     app = QApplication(sys.argv[:1])
+    from sp.app.gui_gc import install_gui_gc
+    install_gui_gc(app)
     socket = QLocalSocket(app)
     channel = Channel(socket, app)
     if args.companion == "quick_capture":

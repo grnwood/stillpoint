@@ -57,6 +57,7 @@ def calendar(qtbot, tmp_path, monkeypatch):
         wait_for(lambda: panel._due_task_count == 1)
         yield panel, state, client
     finally:
+        panel._mutation_refresh_timer.stop()
         panel._api_task_result_timer.stop()
         panel._refresh_timer.stop()
         client.close()
@@ -125,7 +126,7 @@ def test_hidden_calendar_invalidates_cache_and_fetches_when_tab_opens(calendar):
     state["task"]["status"] = "done"
     before_reads = state["reads"]
     TabbedRightPanel.refresh_tasks(right)
-    assert panel._api_task_cache == {}
+    assert panel._api_task_stale == {(False, False, False)}
     assert right._pending_calendar_refresh
     QTest.qWait(50)
     assert state["reads"] == before_reads
@@ -136,7 +137,7 @@ def test_hidden_calendar_invalidates_cache_and_fetches_when_tab_opens(calendar):
 
 def test_detached_calendar_state_refresh_discards_same_page_task_snapshot(calendar, qapp):
     panel, state, _ = calendar
-    snapshot = dict(active_vault=config.get_active_vault(), theme="dark", accent=None,
+    snapshot = dict(active_vault=config.get_active_vault(), theme="dark", accent=None, task_revision=0,
                     font=qapp.font().toString(), vi=False, read_only=False, remote=False,
                     vault_root=panel.vault_root, path=None, font_size=12)
     host = SimpleNamespace(state=snapshot, _vault_context=object(), kind="calendar", panel=panel,
@@ -144,7 +145,7 @@ def test_detached_calendar_state_refresh_discards_same_page_task_snapshot(calend
                            snapshot["theme"], snapshot["accent"], snapshot["font"]))
     state["task"]["status"] = "done"
     before_reads = state["reads"]
-    PanelHost.update(host, dict(snapshot))
+    PanelHost.update(host, dict(snapshot, task_revision=1))
     wait_for(lambda: state["reads"] > before_reads and panel._due_task_count == 0)
 
 
@@ -154,6 +155,22 @@ def test_forced_calendar_refresh_reloads_task_data(calendar):
     before_reads = state["reads"]
     panel.refresh(force=True)
     wait_for(lambda: state["reads"] > before_reads and panel._due_task_count == 0)
+
+
+def test_unchanged_detached_calendar_state_does_not_reload_tasks(calendar, qapp):
+    panel, state, _ = calendar
+    snapshot = dict(active_vault=config.get_active_vault(), theme="dark", accent=None, task_revision=3,
+                    font=qapp.font().toString(), vi=False, read_only=False, remote=False,
+                    vault_root=panel.vault_root, path=None, font_size=12)
+    host = SimpleNamespace(state=snapshot, _vault_context=object(), kind="calendar", panel=panel,
+                           window=SimpleNamespace(), _appearance=(snapshot["active_vault"],
+                           snapshot["theme"], snapshot["accent"], snapshot["font"]))
+    current = panel.tasks_due_list.topLevelItem(0).child(0)
+    reads = state["reads"]
+    PanelHost.update(host, dict(snapshot))
+    QTest.qWait(250)
+    assert state["reads"] == reads
+    assert panel.tasks_due_list.topLevelItem(0).child(0) is current
 
 
 def test_completed_tasks_never_render_in_overdue_section(calendar, monkeypatch):
@@ -173,7 +190,7 @@ def test_tag_selection_reuses_api_snapshot_and_survives_task_refresh(calendar):
     state["task"]["tags"] = ["work"]
     before_reads = state["reads"]
     panel.refresh_tasks()
-    wait_for(lambda: state["reads"] > before_reads and panel._due_task_count == 1)
+    wait_for(lambda: state["reads"] > before_reads and panel._due_task_count == 1 and not panel._api_task_stale)
     before_reads = state["reads"]
     panel._set_task_tag_filter({"home"})
     assert panel._due_task_count == 0
@@ -205,11 +222,12 @@ def test_fetch_started_before_task_change_cannot_touch_new_cache(calendar, faile
         try:
             wait_for(started.is_set)
             panel.refresh_tasks(defer_refresh=True)
+            retained_cache = deepcopy(panel._api_task_cache)
             panel._api_task_inflight.add(key)  # A newer request owns this key now.
         finally:
             release.set()
         wait_for(lambda: not old_results.empty())
         panel._drain_task_fetch_results()
-        assert panel._api_task_cache == {}
+        assert panel._api_task_cache == retained_cache
         assert key in panel._api_task_inflight
         assert panel._api_tasks_global_error_until == 0

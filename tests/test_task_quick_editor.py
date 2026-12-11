@@ -7,6 +7,7 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QLabel, QPlainTextEdit, QTextEdit
 
+from sp.app.ui.save_changes_dialog import SaveChangesDialog
 from sp.app import config
 from sp.app.ui import task_quick_editor
 from sp.app.ui.keyboard_shortcuts import vi_navigation_sequences
@@ -16,7 +17,7 @@ from sp.app.ui.task_quick_editor import TaskQuickEditor, parse_date_shortcut
 @pytest.fixture(autouse=True)
 def discard_unsaved_edits_during_cleanup(monkeypatch):
     from PySide6.QtWidgets import QMessageBox
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
 
 
 @pytest.mark.parametrize("system,expected", [("Darwin", "Cmd-Enter saves"), ("Windows", "Ctrl-Enter saves"), ("Linux", "Ctrl-Enter saves")])
@@ -657,12 +658,12 @@ def test_escape_prompts_before_discarding_changed_field(qtbot, qapp, monkeypatch
         field.setText(value)
     changed = editor._edit_state()
     calls = []
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: calls.append(args) or QMessageBox.Cancel)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: calls.append(args) or QMessageBox.Cancel)
     QTest.keyClick(field, Qt.Key_Escape)
     assert len(calls) == 1
     assert editor.isVisible()
     assert editor._edit_state() == changed
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
     QTest.keyClick(field, Qt.Key_Escape)
     assert not editor.isVisible()
     assert editor.result() == QDialog.Rejected
@@ -752,7 +753,7 @@ def test_escape_saves_dirty_task_when_requested(qtbot, monkeypatch):
     editor = TaskQuickEditor({"text": "Task"})
     qtbot.addWidget(editor)
     editor.text_edit.setPlainText("Changed task")
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Save)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Save)
     QTest.keyClick(editor.text_edit, Qt.Key_Escape)
     assert not editor.isVisible()
     assert editor.result() == QDialog.Accepted
@@ -766,7 +767,7 @@ def test_escape_unchanged_task_closes_without_prompt(qtbot, monkeypatch):
     qtbot.addWidget(editor)
     def unexpected(*args):
         raise AssertionError("Unchanged task should not prompt")
-    monkeypatch.setattr(QMessageBox, "question", unexpected)
+    monkeypatch.setattr(SaveChangesDialog, "question", unexpected)
     QTest.keyClick(editor.text_edit, Qt.Key_Escape)
     assert not editor.isVisible()
 
@@ -777,10 +778,10 @@ def test_close_dirty_task_honors_cancel_and_discard(qtbot, monkeypatch):
     editor = TaskQuickEditor({"text": "Task"})
     qtbot.addWidget(editor)
     editor.tags.setText("@changed")
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Cancel)
     editor.close()
     assert editor.isVisible()
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
     editor.close()
     assert not editor.isVisible()
 
@@ -794,6 +795,6 @@ def test_reverted_task_edits_close_without_prompt(qtbot, monkeypatch):
     editor.priority.setCurrentIndex(1)
     def unexpected(*args):
         raise AssertionError("Reverted changes should not prompt")
-    monkeypatch.setattr(QMessageBox, "question", unexpected)
+    monkeypatch.setattr(SaveChangesDialog, "question", unexpected)
     editor.reject()
     assert not editor.isVisible()

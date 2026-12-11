@@ -73,7 +73,7 @@ from .ai_chat_panel import ApiWorker, resolve_operations_server_and_model
 from .date_insert_dialog import DateInsertDialog, journal_day_file_days, journal_day_text_format
 from .screen_positioning import popup_available_geometry, clamp_popup_top_left
 from .task_tag_filter import TaskTagFilterDialog, normalized_tags
-from .task_list_actions import TaskListActionsMixin, TaskDateQuickMenu
+from .task_list_actions import TaskListActionsMixin, TaskDateQuickMenu, TASK_MUTATION_GRACE_MS
 from sp.app.task_mutations import TaskMutationTarget, mutate_task, undo_file_mutation
 
 
@@ -256,6 +256,24 @@ class InsightDragList(QListWidget):
         drag.exec(Qt.CopyAction)
 
 
+class _CalendarFocusBorder(QWidget):
+    """Paint focus chrome without repolishing or resizing the panel contents."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.color = QColor()
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.hide()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(self.color)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 4, 4)
+
+
 class CalendarPanel(TaskListActionsMixin, QWidget):
     """Calendar tab with a journal-focused navigation tree."""
 
@@ -307,6 +325,12 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         self._last_undo_id = None
         self._last_undo_receipt = None
         self._pending_task_position = None
+        self._task_render_signature = None
+        self._mutation_grace_active = False
+        self._mutation_refresh_timer = QTimer(self)
+        self._mutation_refresh_timer.setSingleShot(True)
+        self._mutation_refresh_timer.setInterval(TASK_MUTATION_GRACE_MS)
+        self._mutation_refresh_timer.timeout.connect(self._finish_task_mutation_grace)
         self._reset_month_swipe()
         self._ai_enabled = config.load_enable_ai_chats()
         self._ai_worker: ApiWorker | None = None
@@ -335,6 +359,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         # Avoid syncing the task panel's date filter for programmatic month changes.
         self._suppress_task_filter_sync = False
         self._api_task_cache: dict[tuple[bool, bool, bool], tuple[int, list[dict]]] = {}
+        self._api_task_stale: set[tuple[bool, bool, bool]] = set()
         self._task_cache_generation: int = 0
         self._api_task_inflight: set[tuple[bool, bool, bool]] = set()
         self._api_task_error_until: dict[tuple[bool, bool, bool], float] = {}
@@ -638,12 +663,13 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         pages_headings_container = QWidget()
         ph_layout = QHBoxLayout()
         ph_layout.setContentsMargins(0, 0, 0, 0)
-        ph_layout.setSpacing(6)
+        ph_layout.setSpacing(12)
 
-        headings_col = QWidget()
+        headings_col = QFrame()
+        headings_col.setObjectName("calendarJournalHeadings")
         self._headings_col = headings_col
         headings_col_layout = QVBoxLayout()
-        headings_col_layout.setContentsMargins(0, 0, 0, 0)
+        headings_col_layout.setContentsMargins(8, 8, 8, 8)
         headings_col_layout.setSpacing(4)
         headings_label = QLabel("Journal headings")
         self._headings_label = headings_label
@@ -652,10 +678,11 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         headings_col_layout.addWidget(self.headings_list, 1)
         headings_col.setLayout(headings_col_layout)
 
-        subpages_col = QWidget()
+        subpages_col = QFrame()
+        subpages_col.setObjectName("calendarJournalPages")
         self._subpages_col = subpages_col
         subpages_col_layout = QVBoxLayout()
-        subpages_col_layout.setContentsMargins(0, 0, 0, 0)
+        subpages_col_layout.setContentsMargins(8, 8, 8, 8)
         subpages_col_layout.setSpacing(4)
         subpages_label = QLabel("Journal pages")
         self._subpages_label = subpages_label
@@ -1022,6 +1049,15 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         self.vault_root: Optional[str] = None
         self.setFocusPolicy(Qt.StrongFocus)
         self._last_activation_source: Optional[str] = None
+        self._keyboard_navigation_initialized = False
+        self._last_keyboard_focus = None
+        self._keyboard_focus_borders = {
+            area: _CalendarFocusBorder(area)
+            for area in (self._calendar_container, self.day_insights, self.journal_tabs)
+        }
+        for area in self._keyboard_focus_borders:
+            area.installEventFilter(self)
+        QApplication.instance().focusChanged.connect(self._on_keyboard_focus_changed)
 
     def set_page_text_provider(self, provider: Callable[[Optional[str]], str]) -> None:
         """Allow caller to supply live editor text for a given page path (relative, with leading slash)."""
@@ -1057,7 +1093,36 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         color.setAlpha(48)
         return color.name(QColor.HexArgb)
 
+    def _apply_journal_frame_styles(self):
+        palette = self.palette()
+        base = QColor(theme_value("calendar_panel.list.bg", ""))
+        if not base.isValid():
+            base = palette.color(QPalette.Base)
+        text = QColor(theme_value("calendar_panel.list.text", ""))
+        if not text.isValid():
+            text = palette.color(QPalette.Text)
+        if abs(text.lightness() - base.lightness()) < 80:
+            text = QColor("#202020" if base.lightness() >= 150 else "#eeeeee")
+        accent = QColor(self._effective_accent_color())
+
+        def blend(first, second, weight):
+            return QColor(*(round(a * (1 - weight) + b * weight)
+                            for a, b in zip(first.getRgb()[:3], second.getRgb()[:3]))).name()
+
+        border = blend(base, text, .42)
+        background = blend(base, accent, .06)
+        header_background = blend(base, accent, .16)
+        for frame, label in ((getattr(self, "_headings_col", None), getattr(self, "_headings_label", None)),
+                             (getattr(self, "_subpages_col", None), getattr(self, "_subpages_label", None))):
+            if frame is None:
+                continue
+            frame.setStyleSheet(f"QFrame#{frame.objectName()} {{ border: 2px solid {border}; "
+                               f"border-radius: 6px; background: {background}; }}")
+            label.setStyleSheet(f"font-weight: bold; color: {text.name()}; background: {header_background}; "
+                               f"padding: 5px 6px; border: 0; border-bottom: 1px solid {border};")
+
     def _apply_insight_list_styles(self) -> None:
+        self._apply_journal_frame_styles()
         accent = self._effective_accent_color()
         hover_bg = self._hover_fill_for_accent(
             accent,
@@ -1274,6 +1339,8 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         self._apply_insight_list_styles()
         self._apply_multi_selection_formats()
         self.refresh_theme_visuals()
+        if hasattr(self, "_keyboard_focus_borders"):
+            self._update_keyboard_focus_borders()
 
     def apply_theme(self) -> None:
         """Rebuild theme-sensitive styles after the effective theme changes."""
@@ -1334,16 +1401,76 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
 
     def showEvent(self, event):  # type: ignore[override]
         """Ensure we hook the calendar view after widget is shown."""
+        previous_focus = self._last_keyboard_focus
         super().showEvent(event)
         self._attach_calendar_view()
         self._apply_multi_selection_formats()
         self._update_today_visibility()
         self._update_calendar_layout()
+        self.begin_keyboard_navigation()
+        if previous_focus is not None and Shiboken.isValid(previous_focus) and previous_focus.isVisible():
+            previous_focus.setFocus(Qt.OtherFocusReason)
 
-    def eventFilter(self, obj, event):  # type: ignore[override]
-        if obj is getattr(self, "calendar_row", None) and event.type() in (QEvent.Resize, QEvent.Show):
-            self._single_shot_ui(0, self._update_calendar_layout)
-        return super().eventFilter(obj, event)
+    def begin_keyboard_navigation(self):
+        """Initialize today and keyboard focus once, preserving later activation state."""
+        if self._keyboard_navigation_initialized:
+            return
+        self._keyboard_navigation_initialized = True
+        self._jump_calendar_to_today()
+        self.focus_calendar_input()
+
+    def _on_keyboard_focus_changed(self, old, new):
+        if self.isVisible():
+            if (new is not None and new.window() is self.window()
+                    and any(new is area or area.isAncestorOf(new) for area in self._keyboard_focus_borders)):
+                self._last_keyboard_focus = new
+            self._update_keyboard_focus_borders()
+
+    def _update_keyboard_focus_borders(self):
+        focused = QApplication.focusWidget()
+        color = (self._selection_bg_for_accent(self._vault_accent_color)
+                 if self._vault_accent_color else QColor(theme_value("main_window.focus_border.default", "#4A90E2")))
+        for area, border in self._keyboard_focus_borders.items():
+            border.color = color
+            border.setGeometry(area.rect())
+            border.setVisible(focused is area or (focused is not None and area.isAncestorOf(focused)))
+            border.raise_()
+            border.update()
+
+    def _focus_keyboard_area(self, index):
+        if index == 0:
+            return self.focus_calendar_input()
+        if index == 1:
+            targets = [widget for widget in self._insight_target_lists() if widget.isVisible()]
+            if not targets:
+                return False
+            target = targets[0]
+            self._ensure_insight_current_item(target)
+        elif self.journal_tabs.currentWidget() is self.activity_panel:
+            target = self.activity_view
+        else:
+            self.journal_tabs.setCurrentIndex(0)
+            target = self.tasks_due_list
+            self._ensure_task_current_item()
+        target.setFocus(Qt.TabFocusReason)
+        return True
+
+    def _cycle_keyboard_area(self, widget, forward):
+        if widget is self.calendar or self.calendar.isAncestorOf(widget):
+            index = 0
+        elif widget is self.day_insights or self.day_insights.isAncestorOf(widget):
+            index = 1
+        else:
+            index = 2
+        for step in range(1, 4):
+            if self._focus_keyboard_area((index + step * (1 if forward else -1)) % 3):
+                return True
+        return False
+
+    def _ensure_task_current_item(self):
+        items = self._visible_items()
+        if items and self.tasks_due_list.currentItem() not in items:
+            self.tasks_due_list.setCurrentItem(items[0])
 
     def resizeEvent(self, event):  # type: ignore[override]
         super().resizeEvent(event)
@@ -1352,6 +1479,9 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
     def set_vault_root(self, vault_root: Optional[str], *, defer_refresh: bool = False) -> None:
         """Set vault root for calendar and tree data."""
         if vault_root != self.vault_root:
+            self._mutation_refresh_timer.stop()
+            self._mutation_grace_active = False
+            self._task_render_signature = None
             if self._task_tag_dialog:
                 self._task_tag_dialog.reject()
             self._task_tags, self._task_untagged = (
@@ -1555,10 +1685,16 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         self._update_insights_from_calendar()
         self._update_today_visibility()
 
-    def _invalidate_task_cache(self) -> None:
+    def _invalidate_task_cache(self, *, preserve_cached: bool = False) -> None:
         self._task_cache_generation += 1
         self._last_refresh_signature = None
-        self._api_task_cache.clear()
+        if preserve_cached:
+            self._api_task_cache = {key: (self._task_cache_generation, rows)
+                                    for key, (_, rows) in self._api_task_cache.items()}
+            self._api_task_stale = set(self._api_task_cache)
+        else:
+            self._api_task_cache.clear()
+            self._api_task_stale.clear()
         self._api_task_inflight.clear()
         self._api_task_error_until.clear()
         self._api_tasks_global_error_until = 0.0
@@ -1566,9 +1702,15 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
 
     def refresh_tasks(self, *, defer_refresh: bool = False) -> None:
         """Discard task snapshots after a mutation, including while hidden."""
-        self._invalidate_task_cache()
-        if not defer_refresh:
+        self._invalidate_task_cache(preserve_cached=True)
+        if not defer_refresh and not self._mutation_grace_active:
             self.schedule_refresh(0)
+
+    def _finish_task_mutation_grace(self):
+        self._mutation_grace_active = False
+        self._pending_task_position = self._capture_task_position()
+        self.tasks_due_list.setSortingEnabled(True)
+        self._update_due_tasks(self._selected_dates_for_tasks())
 
     def set_calendar_date(self, year: int, month: int, day: int) -> None:
         """Move the calendar to a specific date and expand the tree."""
@@ -2150,6 +2292,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         self.activity_view = QTextBrowser()
         self.activity_view.setOpenLinks(False)
         self.activity_view.setOpenExternalLinks(False)
+        self.activity_view.installEventFilter(self)
         self.activity_view.anchorClicked.connect(self._on_activity_anchor_clicked)
 
         layout.addLayout(header)
@@ -2925,6 +3068,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         if self.calendar_view and Shiboken.isValid(self.calendar_view) and self.calendar_view.viewport():
             self.calendar_view.setSelectionMode(QAbstractItemView.NoSelection)
             self.calendar_view.setFocusPolicy(Qt.StrongFocus)
+            self.calendar.setFocusProxy(self.calendar_view)
             self.calendar_view.installEventFilter(self)
             self.calendar_view.viewport().installEventFilter(self)
             self.calendar_view.viewport().setMouseTracking(True)
@@ -3030,10 +3174,11 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         if event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L) and not self._is_vi_mode():
             super().keyPressEvent(event)
             return
-        if target_key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
-            self.journal_tree.setFocus(Qt.OtherFocusReason)
+        if target_key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down) and self.hasFocus():
+            target = self.journal_tree if self._journal_tree_enabled else self.calendar
+            target.setFocus(Qt.OtherFocusReason)
             forwarded = QKeyEvent(event.type(), target_key, event.modifiers())
-            QApplication.sendEvent(self.journal_tree, forwarded)
+            QApplication.sendEvent(target, forwarded)
             event.accept()
             return
         super().keyPressEvent(event)
@@ -3092,6 +3237,35 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         return True
 
     def eventFilter(self, obj, event):  # type: ignore[override]
+        if event.type() in (QEvent.Resize, QEvent.Show):
+            if obj is getattr(self, "calendar_row", None):
+                self._single_shot_ui(0, self._update_calendar_layout)
+            if obj in getattr(self, "_keyboard_focus_borders", {}):
+                self._single_shot_ui(0, self._update_keyboard_focus_borders)
+        navigation_widgets = tuple(getattr(self, name, None) for name in (
+            "calendar", "calendar_view", "headings_list", "subpage_list", "tasks_due_list", "activity_view"))
+        if obj in navigation_widgets and event.type() in (QEvent.KeyPress, QEvent.ShortcutOverride):
+            mods = event.modifiers() & ~Qt.KeypadModifier
+            tab = event.key() in (Qt.Key_Tab, Qt.Key_Backtab) and mods in (Qt.NoModifier, Qt.ShiftModifier)
+            if tab:
+                if event.type() == QEvent.KeyPress:
+                    self._cycle_keyboard_area(obj, event.key() != Qt.Key_Backtab and mods != Qt.ShiftModifier)
+                event.accept()
+                return True
+            if (event.type() == QEvent.ShortcutOverride and mods in (Qt.NoModifier, Qt.ShiftModifier)
+                    and (event.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)
+                         or (self._is_vi_mode() and event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L)))):
+                event.accept()
+                return True
+            if (event.type() == QEvent.KeyPress and mods == Qt.NoModifier and self._is_vi_mode()
+                    and obj in (self.tasks_due_list, getattr(self, "activity_view", None))):
+                arrows = {Qt.Key_H: Qt.Key_Left, Qt.Key_L: Qt.Key_Right}
+                if obj is getattr(self, "activity_view", None):
+                    arrows.update({Qt.Key_J: Qt.Key_Down, Qt.Key_K: Qt.Key_Up})
+                if event.key() in arrows:
+                    QApplication.sendEvent(obj, QKeyEvent(QEvent.KeyPress, arrows[event.key()], Qt.NoModifier))
+                    event.accept()
+                    return True
         task_list = getattr(self, "tasks_due_list", None)
         task_viewport = task_list.viewport() if task_list else None
         if obj in (task_list, task_viewport) and event.type() == QEvent.KeyPress:
@@ -3566,6 +3740,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         self._configure_task_columns()
         self.tasks_due_list.clear()
         self._due_task_count = 0
+        self._task_render_signature = None
         self._update_task_summary([])
         if message:
             row = QTreeWidgetItem([""] * self.tasks_due_list.columnCount())
@@ -3591,7 +3766,8 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         row.setExpanded(True)
         return row
 
-    def _add_task_row(self, task: dict, *, parent: Optional[QTreeWidgetItem] = None) -> None:
+    def _add_task_row(self, task: dict, *, parent: Optional[QTreeWidgetItem] = None,
+                      row: Optional[QTreeWidgetItem] = None) -> None:
         path = str(task.get("path") or "")
         if not path.startswith("/"):
             path = "/" + path.lstrip("/")
@@ -3616,10 +3792,23 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
             row_values[start_idx] = start_value
         if self._show_task_page_column:
             row_values[path_idx] = path_to_colon(path)
-        row = QTreeWidgetItem(row_values)
+        updating = row is not None
+        if row is None:
+            row = QTreeWidgetItem(row_values)
+        else:
+            for col, text in enumerate(row_values):
+                row.setText(col, text)
+                row.setBackground(col, QBrush())
+                row.setForeground(col, QBrush())
+                row.setFont(col, self.tasks_due_list.font())
+            row.setToolTip(1, "")
         row.setData(0, Qt.UserRole, task)
         row.setData(0, PATH_ROLE, path)
         row.setData(0, LINE_ROLE, line)
+        for col in range(self.tasks_due_list.columnCount()):
+            font = row.font(col)
+            font.setStrikeOut(task.get("status") == "done")
+            row.setFont(col, font)
         tooltip_parts = []
         if due_str := (task.get("due") or "").strip():
             tooltip_parts.append(f"Due: {due_str}")
@@ -3644,6 +3833,8 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
             row.setBackground(0, bg)
             row.setForeground(due_idx, fg)
             row.setBackground(due_idx, bg)
+        if updating:
+            return
         if parent:
             parent.addChild(row)
         else:
@@ -3939,7 +4130,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
             )
             cached = self._api_task_cache.get(cache_key)
             now = time.monotonic()
-            if cached and cached[0] == self._task_cache_generation:
+            if cached and cached[0] == self._task_cache_generation and cache_key not in self._api_task_stale:
                 return cached[1]
             if now < self._api_tasks_global_error_until:
                 return cached[1] if cached and cached[0] == self._task_cache_generation else []
@@ -4028,6 +4219,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
                 if generation == self._task_cache_generation:
                     safe_items = items if isinstance(items, list) else []
                     self._api_task_cache[cache_key] = (self._task_cache_generation, safe_items)
+                    self._api_task_stale.discard(cache_key)
                     if self._task_tag_dialog:
                         tags = {tag for task in safe_items for tag in normalized_tags(task.get("tags"))}
                         self._task_tag_dialog.add_available_tags(tags)
@@ -4077,6 +4269,8 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
 
     def _update_due_tasks(self, dates: list[QDate]) -> None:
         """List tasks due on any of the selected dates."""
+        if self._mutation_grace_active:
+            return
         self._configure_task_columns()
         if not dates or not config.has_active_vault():
             self._clear_due_tasks("No due tasks for selection")
@@ -4143,8 +4337,9 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
                 continue
             if not due_dt and not start_dt_val:
                 unscheduled_tasks.append(task)
-        position = self._pending_task_position or self._capture_task_position()
-        self.tasks_due_list.clear()
+        position = self._capture_task_position()
+        if not position["current"] and self._pending_task_position is not None:
+            position = self._pending_task_position
         total_count = 0
         visible_tasks = []
         max_unscheduled = 50
@@ -4173,6 +4368,29 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
                 self._pending_task_position = None
                 self._advance_after_refresh = False
             return
+        fields = ("path", "line", "text", "status", "priority", "due", "level")
+        palette = self.tasks_due_list.palette()
+        colors = tuple(palette.color(role).rgba() for role in (QPalette.Base, QPalette.Text, QPalette.Highlight))
+        signature = (Date.today(), colors, self.tasks_due_list.font().toString(), self._vault_accent_color,
+                     self._show_task_start_column, self._show_task_page_column,
+                     tuple((title, tuple(tuple(task.get(field) for field in fields)
+                                         + (task.get("starts") or task.get("start") or "",)
+                                         for task in sorted(items, key=sort_key)))
+                           for title, items in section_defs))
+        if signature == self._task_render_signature:
+            by_location = {(task.get("path"), task.get("line")): task
+                           for _, items in section_defs for task in items}
+            for item in self._task_items():
+                old = item.data(0, Qt.UserRole) or {}
+                task = by_location.get((old.get("path"), old.get("line")))
+                if task is not None:
+                    item.setData(0, Qt.UserRole, task)
+            if self._advance_after_refresh:
+                self._restore_task_position(position)
+            self._pending_task_position = None
+            return
+        self._task_render_signature = signature
+        self.tasks_due_list.clear()
         for title, items in section_defs:
             if not items:
                 continue
@@ -4184,6 +4402,8 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         self._due_task_count = total_count
         self._update_task_summary(visible_tasks)
         self._restore_task_position(position)
+        if self.tasks_due_list.hasFocus():
+            self._ensure_task_current_item()
         self._pending_task_position = None
         if total_count:
             self._ensure_task_column_widths()
@@ -5026,17 +5246,19 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
             self._single_shot_ui(0, self._restore_task_list_focus)
             self.taskEditorClosed.emit(position)
 
-    def _visible_items(self):
+    def _task_items(self):
         items = []
         iterator = QTreeWidgetItemIterator(self.tasks_due_list)
         while iterator.value():
             item = iterator.value()
-            if item.data(0, PATH_ROLE) and not item.isHidden():
-                parent = item.parent()
-                if parent is None or (parent.isExpanded() and not parent.isHidden()):
-                    items.append(item)
+            if item.data(0, PATH_ROLE):
+                items.append(item)
             iterator += 1
         return items
+
+    def _visible_items(self):
+        return [item for item in self._task_items() if not item.isHidden()
+                and (item.parent() is None or (item.parent().isExpanded() and not item.parent().isHidden()))]
 
     def _capture_task_position(self):
         items = self._visible_items()
@@ -5118,6 +5340,10 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
                     receipt["after"].update(result.get("after") or {})
                 self._last_undo_receipt = receipt if receipt["before"] else None
                 self._last_undo_id = None
+            self._mutation_grace_active = True
+            self.tasks_due_list.setSortingEnabled(False)
+            self._mutation_refresh_timer.start()
+            self._apply_task_changes_in_place(tasks, changes)
             self._pending_task_position = position
             if paths:
                 self.taskDatesApplied.emit(list(dict.fromkeys(paths)))
@@ -5130,6 +5356,29 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         except Exception as exc:
             self._show_mutation_error(exc)
             return False
+
+    def _apply_task_changes_in_place(self, tasks, changes):
+        def key(task):
+            return (str(task.get("path") or ""), int(task.get("line") or 1))
+        changed = {key(task) for task in tasks}
+        def update(task):
+            if key(task) not in changed:
+                return task
+            updated = dict(task)
+            for field in ("text", "status", "priority", "tags", "due", "notes"):
+                if field in changes and changes[field] is not None:
+                    updated[field] = changes[field]
+            if "start" in changes and changes["start"] is not None:
+                updated["start"] = updated["starts"] = changes["start"]
+            return updated
+        for cache_key, (generation, rows) in list(self._api_task_cache.items()):
+            self._api_task_cache[cache_key] = (generation, [update(task) for task in rows])
+        for item in self._task_items():
+            task = item.data(0, Qt.UserRole) or {}
+            if key(task) in changed:
+                self._add_task_row(update(task), row=item)
+        self._update_task_summary([item.data(0, Qt.UserRole) for item in self._task_items()
+                                   if (item.data(0, Qt.UserRole) or {}).get("status") != "done"])
 
     def _restore_task_list_focus(self):
         # Popup dismissal settles after exec() returns; restore the list then.

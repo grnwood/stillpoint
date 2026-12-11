@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sp.app.ui.save_changes_dialog import SaveChangesDialog
 from .date_insert_dialog import DateInsertDialog
 from .date_input import DateInputCompletion
 from .screen_positioning import clamp_popup_top_left, popup_available_geometry, fit_size_to_bounds
@@ -1007,7 +1008,7 @@ class TaskQuickEditor(QDialog):
     def reject(self) -> None:
         if (not self.triage and hasattr(self, "_initial_edit_state")
                 and self._edit_state() != self._initial_edit_state):
-            choice = QMessageBox.question(
+            choice = SaveChangesDialog.question(
                 self, "Unsaved task edits", "Save changes to this task?",
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
             if choice == QMessageBox.Save:

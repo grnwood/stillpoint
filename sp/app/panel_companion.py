@@ -19,13 +19,14 @@ class PanelCompanion(QuickCaptureCompanion):
 
     def __init__(self, owner, kind):
         self.kind = kind
-        super().__init__(owner, self.snapshot(owner, kind), capture=lambda: None, undo=lambda: None,
+        self._task_revision = 0
+        super().__init__(owner, dict(self.snapshot(owner, kind), task_revision=0), capture=lambda: None, undo=lambda: None,
                          open_capture=lambda: None, select_vault=lambda: None, _kind=kind)
         self.callbacks = dict(http=self._http, activate=self._activate,
             will_apply=owner._on_task_dates_will_apply, applied=owner._on_task_dates_applied,
             window=owner._open_page_editor_window, reindex=self._reindex,
             deleting=owner._handle_page_about_to_be_deleted, deleted=owner._remove_deleted_paths_from_history)
-        self.callbacks["sync"] = lambda: self.snapshot(owner, self.kind)
+        self.callbacks["sync"] = self._snapshot
         self._read_finished.connect(self._deliver_read)
 
     @staticmethod
@@ -71,8 +72,12 @@ class PanelCompanion(QuickCaptureCompanion):
         self.owner._rebuild_vault_index_from_disk(confirmed=True, on_complete=self.refresh)
 
     def refresh(self):
-        self.state = self.snapshot(self.owner, self.kind)
+        self._task_revision += 1
+        self.state = self._snapshot()
         self._send_state()
+
+    def _snapshot(self):
+        return dict(self.snapshot(self.owner, self.kind), task_revision=self._task_revision)
 
     def refresh_tasks(self):
         self.refresh()
@@ -242,7 +247,8 @@ class PanelHost(LinkNavigatorHost):
                 config.reset_active_vault_context(self._vault_context)
             self._vault_context = config.push_active_vault_context(state["active_vault"])
         appearance = (state["active_vault"], state["theme"], state["accent"], state["font"])
-        if getattr(self, "_appearance", None) != appearance:
+        appearance_changed = getattr(self, "_appearance", None) != appearance
+        if appearance_changed:
             from .ui.theme import reload_theme, apply_qt_palette
             self._appearance = appearance
             font = QFont()
@@ -265,13 +271,15 @@ class PanelHost(LinkNavigatorHost):
                 self.panel.set_vault_root(state["vault_root"], defer_refresh=True)
             if state["path"] != old.get("path"):
                 self.panel.set_current_page(state["path"])
-        if self.kind == "calendar":
+        if self.kind == "calendar" and (
+            vault_changed or appearance_changed or state.get("task_revision") != old.get("task_revision")
+        ):
             if not vault_changed and state["path"] == old.get("path"):
                 position = self.panel._capture_task_position()
                 if position["current"] and self.panel._pending_task_position is None:
                     self.panel._pending_task_position = position
             self.panel.refresh_tasks()
-        else:
+        elif self.kind == "tasks":
             self.panel.refresh()
 
     def build(self, state):
@@ -323,6 +331,8 @@ class PanelHost(LinkNavigatorHost):
         self.window.raise_()
         self.window.activateWindow()
         _activate_capture_application()
+        if self.kind == "calendar":
+            self.panel.begin_keyboard_navigation()
         QTimer.singleShot(0, lambda: self.channel.send(dict(type="ready",
             application=self.app.applicationName(), has_icon=not self.app.windowIcon().isNull())))
 
@@ -335,7 +345,9 @@ class PanelHost(LinkNavigatorHost):
         position["focused"] = True
         self.panel._pending_task_position = position
         self.request("calendar_task_edit_finished")
-        self.panel.schedule_refresh(0)
+        if not self.panel._mutation_grace_active and not self.panel._api_task_inflight:
+            self.panel._restore_task_position(position)
+            self.panel._pending_task_position = None
         QTimer.singleShot(0, self, self._restore_calendar_task_focus)
 
     def _restore_calendar_task_focus(self):

@@ -139,6 +139,8 @@ def main() -> int:
     from PySide6.QtWebEngineWidgets import QWebEngineView
 
     app = QApplication(sys.argv[:1])
+    from sp.app.gui_gc import install_gui_gc
+    install_gui_gc(app)
     view = QWebEngineView()
     view.resize(1200, 800)
     bridge = ResultBridge()

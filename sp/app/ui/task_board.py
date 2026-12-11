@@ -1147,6 +1147,8 @@ def main(argv: list[str] | None = None) -> int:
     if not vault_root.is_dir():
         parser.error("Vault folder does not exist")
     app = QApplication([])
+    from sp.app.gui_gc import install_gui_gc
+    install_gui_gc(app)
     instance = TaskBoardInstance(app)
     if not instance.claim():
         return 0

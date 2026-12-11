@@ -47,6 +47,7 @@ def calendar(qtbot, tmp_path, monkeypatch):
     try:
         yield panel, page
     finally:
+        panel._mutation_refresh_timer.stop()
         panel._refresh_timer.stop()
         panel._selection_detail_timer.stop()
         panel._api_task_result_timer.stop()
@@ -147,6 +148,29 @@ def test_counts_follow_tag_filter_and_no_matching_tasks(calendar):
     assert panel.task_summary_label.text() == "Tasks - open 0 • overdue 0"
 
 
+def test_edit_keeps_collapsed_sections_in_task_counts(calendar):
+    panel, _ = calendar
+    current = panel.tasks_due_list.currentItem()
+    panel.tasks_due_list.topLevelItem(1).setExpanded(False)
+    assert panel._apply_task_mutation([current.data(0, Qt.UserRole)], text="Changed")
+    assert panel.tasks_due_list.currentItem() is current
+    assert panel.task_summary_label.text() == "Tasks - open 3 • overdue 1"
+
+
+def test_identical_refresh_keeps_existing_rows_and_collapsed_sections(calendar):
+    panel, _ = calendar
+    current = panel.tasks_due_list.currentItem()
+    section = panel.tasks_due_list.topLevelItem(1)
+    section.setExpanded(False)
+    resets = []
+    panel.tasks_due_list.model().modelReset.connect(lambda: resets.append(True))
+    panel.refresh_tasks()
+    QTest.qWait(100)
+    assert resets == []
+    assert panel.tasks_due_list.currentItem() is current
+    assert not section.isExpanded()
+
+
 def test_actual_quick_editor_saves_notes_and_keeps_task_list_focus(calendar, monkeypatch):
     panel, page = calendar
     errors = []
@@ -171,7 +195,7 @@ def test_actual_quick_editor_saves_notes_and_keeps_task_list_focus(calendar, mon
     wait_for(lambda: "Updated task" in page.read_text())
     wait_for(lambda: any(row.text(1) == "Updated task" for row in panel._visible_items()))
     assert "\tExisting notes" in page.read_text()
-    assert panel.tasks_due_list.hasFocus()
+    wait_for(panel.tasks_due_list.hasFocus)
 
 
 def test_remote_commands_use_task_mutation_api_and_notify_owner(calendar):
@@ -220,3 +244,25 @@ def test_bulk_completion_excludes_section_headers_and_supports_undo(calendar):
     panel._undo_last_mutation()
     wait_for(lambda: panel._due_task_count == 3)
     assert page.read_text() == original
+
+
+def test_edit_updates_same_row_and_delays_refresh_while_keyboard_navigation_continues(calendar):
+    panel, _ = calendar
+    current = panel.tasks_due_list.currentItem()
+    task = panel._current_row_data()
+    resets = []
+    panel.tasks_due_list.model().modelReset.connect(lambda: resets.append(True))
+    assert panel._apply_task_mutation([task], text="Changed in place")
+    assert panel.tasks_due_list.currentItem() is current
+    assert current.text(1) == "Changed in place"
+    assert resets == []
+    QTest.keyClick(panel.tasks_due_list, Qt.Key_Up)
+    next_task = panel._current_row_data()["text"]
+    panel.refresh_tasks()  # Owner notification must not bypass the grace period.
+    QTest.qWait(300)
+    assert resets == []
+    assert panel._current_row_data()["text"] == next_task
+    wait_for(lambda: not panel._mutation_grace_active)
+    assert len(resets) == 1
+    assert panel._current_row_data()["text"] == next_task
+    assert panel.tasks_due_list.hasFocus()

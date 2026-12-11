@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 from PySide6.QtGui import QPainter, QPen, QColor, QTextFormat
+from sp.app.ui.save_changes_dialog import SaveChangesDialog
 from .diagram_editor_search import DiagramEditorSearch
 
 from sp.app.plantuml_renderer import PlantUMLRenderer, RenderResult
@@ -2957,7 +2958,7 @@ B --> A: response
         super().closeEvent(event)
 
     def _confirm_close_changes(self) -> str:
-        box = QMessageBox(self)
+        box = SaveChangesDialog(self)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("Unsaved PlantUML Changes")
         box.setText(f"Save changes to {self.file_path.name} before closing?")

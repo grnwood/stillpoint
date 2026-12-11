@@ -17,6 +17,8 @@ from sp.logging_flags import log_enabled
 from .keyboard_shortcuts import shortcut_hint, vi_navigation_sequences, is_vi_navigation_chord
 from .task_quick_editor import TaskQuickEditor
 
+TASK_MUTATION_GRACE_MS = 650
+
 def _shortcut_table_html(title: str, rows: list[tuple[str, str]]) -> str:
     """Build compact rich text for the task-list shortcut popup."""
     body = "".join(

@@ -10,6 +10,15 @@ import tempfile
 _FAULTHANDLER_FILE = None
 
 
+def latest_faulthandler_report(content: str) -> str:
+    """Keep the latest crash header and faulting-thread stack in issue reports."""
+    offset = content.rfind("Fatal Python error:")
+    report = content[offset:] if offset >= 0 else content
+    if len(report) > 64000:
+        report = report[:32000] + "\n[Crash report truncated]\n" + report[-32000:]
+    return report.strip()
+
+
 def arm_startup_timeout(seconds=20):
     """Capture Python frames if a packaging startup check freezes in native code."""
     if _FAULTHANDLER_FILE is not None:

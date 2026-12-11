@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QDesktopServices
 
+from sp.app.ui.save_changes_dialog import SaveChangesDialog
 from .keyboard_shortcuts import shortcut_hint
 from .mermaid_preview import MermaidPreviewSource, MermaidSvgExport
 from .screen_positioning import fit_window_to_available_screen, popup_available_geometry
@@ -1555,7 +1556,7 @@ class MermaidEditorWindow(QMainWindow):
         return super().closeEvent(event)
 
     def _confirm_close_changes(self) -> str:
-        box = QMessageBox(self)
+        box = SaveChangesDialog(self)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("Unsaved Mermaid Changes")
         box.setText(f"Save changes to {self.file_path.name} before closing?")

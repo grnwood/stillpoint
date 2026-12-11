@@ -85,9 +85,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     configure_linux_webengine_env(disable_env_var="SP_DISABLE_EXCALIDRAW_WEBENGINE")
+    from sp.app.gui_gc import install_gui_gc
     configure_diagram_editor_process("excalidraw")
     if env_truthy("SP_DISABLE_EXCALIDRAW_WEBENGINE"):
         app = QApplication(sys.argv[:1])
+        install_gui_gc(app)
         configure_diagram_editor_application(app, "excalidraw")
         QDesktopServices.openUrl(QUrl(args.url))
         return 0
@@ -95,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtWebEngineWidgets import QWebEngineView
 
     app = QApplication(sys.argv[:1])
+    install_gui_gc(app)
     configure_diagram_editor_application(app, "excalidraw")
     app.setQuitOnLastWindowClosed(True)
     window = ExcalidrawWindow(args.title)

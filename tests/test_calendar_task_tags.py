@@ -35,10 +35,11 @@ def calendar(qtbot, monkeypatch, tmp_path):
     panel._refresh_timer.timeout.disconnect()
     panel._refresh_timer.timeout.connect(panel._refresh_now)
     panel.set_vault_root(config.get_active_vault())
+    qtbot.addWidget(panel)
+    # Opening selects today; choose the fixture's date after the panel opens.
     panel.calendar.setSelectedDate(DAY)
     panel.multi_selected_dates = {DAY}
     panel._selection_detail_timer.stop()
-    qtbot.addWidget(panel)
     try:
         yield panel
     finally:

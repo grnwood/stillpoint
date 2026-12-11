@@ -70,7 +70,7 @@ from .task_style import (
     relative_day_label,
     TaskSemanticColorDelegate,
 )
-from .task_list_actions import TaskListActionsMixin, TaskDateQuickMenu, _shortcut_table_html
+from .task_list_actions import TaskListActionsMixin, TaskDateQuickMenu, _shortcut_table_html, TASK_MUTATION_GRACE_MS
 from .task_quick_editor import TaskQuickEditor
 from sp.app.capture_triage import list_triage_items, process_triage_item
 from sp.app.task_mutations import TaskMutationTarget, mutate_task, undo_file_mutation
@@ -261,7 +261,7 @@ class TaskPanel(TaskListActionsMixin, QWidget):
         self._search_refresh_timer.timeout.connect(self._refresh_tasks)
         self._mutation_refresh_timer = QTimer(self)
         self._mutation_refresh_timer.setSingleShot(True)
-        self._mutation_refresh_timer.setInterval(650)
+        self._mutation_refresh_timer.setInterval(TASK_MUTATION_GRACE_MS)
         self._mutation_refresh_timer.timeout.connect(self._finish_mutation_grace)
         self._mutation_grace_active = False
 

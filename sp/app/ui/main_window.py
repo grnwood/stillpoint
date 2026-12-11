@@ -120,6 +120,7 @@ from PySide6.QtWidgets import (
     QToolBar,
 )
 
+from sp.app.ui.save_changes_dialog import SaveChangesDialog
 from sp.app import config, eventloop_diag, indexer
 from sp.app import git_support
 from sp.app.external_launch import external_process_environment, open_path_in_system
@@ -5167,7 +5168,8 @@ class MainWindow(QMainWindow):
             content = ""
         if not content.strip():
             return
-        tail = content[-4000:]
+        from sp.app.crash_reporting import latest_faulthandler_report
+        tail = latest_faulthandler_report(content)
         exception_line = ""
         for line in reversed(tail.splitlines()):
             if "Fatal Python error" in line or "Segmentation fault" in line or "SIGSEGV" in line:
@@ -8200,7 +8202,7 @@ class MainWindow(QMainWindow):
             current_rel = str(self.current_path or "").lstrip("/")
             allow_changed_paths: list[str] = []
             if current_rel in selected and self._is_editor_dirty():
-                box = QMessageBox(self)
+                box = SaveChangesDialog(self)
                 box.setWindowTitle("Unsaved Editor Changes")
                 box.setText("The open page has unsaved changes and is included in this restore.")
                 save_button = box.addButton("Save", QMessageBox.AcceptRole)

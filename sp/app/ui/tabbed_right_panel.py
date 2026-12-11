@@ -525,9 +525,13 @@ class TabbedRightPanel(QWidget):
         widget = self.tabs.currentWidget()
         if widget:
             if self.calendar_panel and widget == self.calendar_panel:
+                # Keep Calendar's own selection instead of replaying an editor
+                # page queued while hidden. Keyboard focus initializes once.
+                self._pending_calendar_path = None
+                self._pending_calendar_date = None
                 self._calendar_sync_timer.start()
                 try:
-                    self.calendar_panel.calendar.setFocus(Qt.OtherFocusReason)
+                    self.calendar_panel.begin_keyboard_navigation()
                 except Exception:
                     widget.setFocus(Qt.OtherFocusReason)
                 return

@@ -100,9 +100,12 @@ def install_qt_event_sampler(app) -> None:
 def create_application(argv):
     """Create QApplication, using a notify-counting subclass when diagnostics are on."""
     from PySide6.QtWidgets import QApplication
+    from sp.app.gui_gc import install_gui_gc
 
     if not enabled():
-        return QApplication(argv)
+        app = QApplication(argv)
+        install_gui_gc(app)
+        return app
 
     class DiagnosticApplication(QApplication):
         def __init__(self, args) -> None:
@@ -118,6 +121,7 @@ def create_application(argv):
             return super().notify(receiver, event)
 
     app = DiagnosticApplication(argv)
+    install_gui_gc(app)
     log("QApplication notify counter installed")
     return app
 

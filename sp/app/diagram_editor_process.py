@@ -302,6 +302,8 @@ def main(argv: list[str] | None = None) -> int:
 
     configure_diagram_editor_process(args.editor)
     app = QApplication(sys.argv[:1])
+    from sp.app.gui_gc import install_gui_gc
+    install_gui_gc(app)
     instance = DiagramEditorInstance(args.editor, args.path)
     if not instance.claim():
         return 0

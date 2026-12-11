@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMainWindow, QMessageBox
 
+from sp.app.ui.save_changes_dialog import SaveChangesDialog
 from sp.app import image_editor_companion as companion
 from sp.app.quick_capture_companion import QuickCaptureCompanion, pack
 from sp.app.ui import image_editor_window
@@ -89,7 +90,7 @@ def test_host_bridges_remote_save_copy_and_preserves_edits_on_failure(qtbot, qap
     host = companion.ImageEditorHost(qapp, channel)
     monkeypatch.setattr(host, "_closed", lambda: None)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
     host.message(dict(type="init", state=pack(dict(path=str(image_path), read_only=False,
         remote_save=True, vault_root=str(image_path.parent), source_path="/note/photo.png",
         active_vault=None, screen=qapp.primaryScreen().name()))))
@@ -109,13 +110,13 @@ def test_host_bridges_remote_save_copy_and_preserves_edits_on_failure(qtbot, qap
     assert not window.save_changes()
     assert window.canvas.annotations != window._saved_annotations
     assert "Upload failed" in warnings[-1][-1]
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Cancel)
     host.message(dict(type="close"))
     assert window.isVisible()
     assert channel.messages[-1]["type"] == "close_cancelled"
     assert not close_proxy._closing
     assert not owner.property("_sp_closing")
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
     window.close()
 
 
