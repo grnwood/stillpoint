@@ -210,13 +210,21 @@ class TabbedRightPanel(QWidget):
             self.ai_chat_panel.set_api_client(http_client)
     
     def refresh_tasks(self) -> None:
-        """Refresh the task panel."""
+        """Refresh task data in both Tasks and Calendar."""
+        self.refresh_calendar_tasks()
         if self.task_panel:
             if self._is_panel_currently_visible(self.task_panel):
                 self.task_panel.refresh()
                 self._pending_task_refresh = False
             else:
                 self._pending_task_refresh = True
+
+    def refresh_calendar_tasks(self) -> None:
+        if self.calendar_panel:
+            deferred = not self._is_panel_currently_visible(self.calendar_panel)
+            self.calendar_panel.refresh_tasks(defer_refresh=deferred)
+            if deferred:
+                self._pending_calendar_refresh = True
     
     def clear_tasks(self) -> None:
         """Clear the task panel."""

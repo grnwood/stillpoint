@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
     QAbstractItemView, QAbstractScrollArea, QFileIconProvider, QFileSystemModel, QFrame, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListView, QListWidgetItem, QInputDialog, QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QTabWidget, QToolButton,
     QStackedLayout, QStackedWidget, QStyle, QTabBar, QTableView, QTextEdit, QPlainTextEdit, QTreeView, QVBoxLayout, QWidget, QScrollArea, QSpinBox,
-    QSizePolicy, QColorDialog)
+    QSizePolicy, QColorDialog, QProgressBar)
 from PySide6.QtWidgets import QTextBrowser
 from PySide6.QtSvg import QSvgRenderer
 
@@ -269,6 +269,12 @@ class GitCommandDialog(QDialog):
         self._command_arguments = list(arguments)
         self._details_process = None
         self._git_output = ""
+        self._started_at = time.monotonic()
+        self._last_output_at = self._started_at
+        self._has_git_output = False
+        self._network_command = bool(arguments and arguments[0] in {"push", "pull", "fetch", "clone"})
+        self._phase = "Starting Git " + (arguments[0] if arguments else "command")
+        self._result_status = "Git completed"
 
         layout = QVBoxLayout(self)
         self.output = QPlainTextEdit(self)
@@ -285,6 +291,30 @@ class GitCommandDialog(QDialog):
         self._append(f"\x1b[36m$ git {' '.join(arguments)}\x1b[0m\n\n")
         layout.addWidget(self.output)
 
+        activity_row = QHBoxLayout()
+        self.activity_label = QLabel(self)
+        self.activity_label.setObjectName("gitCommandActivity")
+        self.activity_label.setWordWrap(True)
+        activity_row.addWidget(self.activity_label, 1)
+        self.busy_indicator = QProgressBar(self)
+        self.busy_indicator.setRange(0, 0)
+        self.busy_indicator.setTextVisible(False)
+        self.busy_indicator.setFixedSize(100, 12)
+        self.busy_indicator.setAccessibleName("Git command is running")
+        activity_row.addWidget(self.busy_indicator)
+        layout.addLayout(activity_row)
+        self.waiting_hint = QLabel(self)
+        self.waiting_hint.setWordWrap(True)
+        self.waiting_hint.setText(
+            "Git can be quiet while connecting, authenticating, running hooks, or waiting for the remote."
+        )
+        layout.addWidget(self.waiting_hint)
+        self._activity_timer = QTimer(self)
+        self._activity_timer.setInterval(500)
+        self._activity_timer.timeout.connect(self._update_activity)
+        self._activity_timer.start()
+        self._update_activity()
+
         buttons = QDialogButtonBox(QDialogButtonBox.Ok, parent=self)
         self.ok_button = buttons.button(QDialogButtonBox.Ok)
         self.ok_button.setEnabled(False)
@@ -295,7 +325,12 @@ class GitCommandDialog(QDialog):
 
         self.process = QProcess(self)
         self.process.setWorkingDirectory(str(root))
-        command = _git_command("-c", "color.ui=always", *arguments)
+        process_arguments = list(arguments)
+        if self._network_command and not any(
+            flag in arguments for flag in ("--progress", "--no-progress", "--quiet", "-q")
+        ):
+            process_arguments.insert(1, "--progress")
+        command = _git_command("-c", "color.ui=always", *process_arguments)
         self.process.setProgram(command[0])
         self.process.setArguments(command[1:])
         self.process.setProcessChannelMode(QProcess.SeparateChannels)
@@ -303,9 +338,28 @@ class GitCommandDialog(QDialog):
         self.process.readyReadStandardError.connect(self._read_stderr)
         self.process.errorOccurred.connect(self._process_error)
         self.process.finished.connect(self._process_finished)
+        self.process.started.connect(self._process_started)
         self.process.start()
 
-    def _append(self, value) -> None:
+    def _process_started(self):
+        self._phase = "Git " + (self._command_arguments[0] if self._command_arguments else "command") + " is running"
+        self._update_activity()
+
+    def _update_activity(self):
+        now = time.monotonic()
+        elapsed = int(now - self._started_at)
+        quiet = int(now - self._last_output_at)
+        duration = f"{elapsed // 60:02d}:{elapsed % 60:02d} elapsed"
+        if self._completed:
+            self.activity_label.setText(f"{self._result_status} · {duration}")
+            self.waiting_hint.hide()
+            return
+        activity = ("receiving output" if self._has_git_output and quiet < 3
+                    else f"waiting for Git output ({quiet}s)")
+        self.activity_label.setText(f"{self._phase} · {duration} · {activity}")
+        self.waiting_hint.setVisible(self._network_command and quiet >= 3)
+
+    def _append(self, value, *, process_output=False) -> None:
         data = (
             value
             if isinstance(value, str)
@@ -314,15 +368,21 @@ class GitCommandDialog(QDialog):
         if not data:
             return
         self._git_output += self._terminal_writer.append(data)
+        if process_output:
+            self._last_output_at = time.monotonic()
+            self._has_git_output = True
+        if hasattr(self, "activity_label"):
+            self._update_activity()
 
     def _read_stdout(self) -> None:
-        self._append(self.process.readAllStandardOutput())
+        self._append(self.process.readAllStandardOutput(), process_output=True)
 
     def _read_stderr(self) -> None:
-        self._append(self.process.readAllStandardError())
+        self._append(self.process.readAllStandardError(), process_output=True)
 
     def _process_error(self, error) -> None:
         if error == QProcess.FailedToStart:
+            self._result_status = "Git could not start"
             self._append(
                 "Unable to start git. Make sure git is installed and available on PATH.\n"
             )
@@ -332,6 +392,7 @@ class GitCommandDialog(QDialog):
         self._read_stdout()
         self._read_stderr()
         color = 32 if exit_code == 0 else 31
+        self._result_status = "Git completed" if exit_code == 0 else f"Git failed (exit code {exit_code})"
         self._append(f"\n\x1b[{color}m[git exited with code {exit_code}]\x1b[0m\n")
         if exit_code == 0 and self._command_arguments[:1] == ["commit"]:
             # A normal commit prints only totals for modified files. Include
@@ -356,6 +417,10 @@ class GitCommandDialog(QDialog):
         self._complete()
 
     def _start_details(self, arguments, label):
+        self._phase = "Reading Git details"
+        self._network_command = False
+        self._has_git_output = False
+        self._last_output_at = time.monotonic()
         self._append(f"\n\x1b[35;1m{label}\x1b[0m\n\x1b[36m$ git " + " ".join(arguments) + "\x1b[0m\n\n")
         details = QProcess(self)
         self._details_process = details
@@ -364,7 +429,7 @@ class GitCommandDialog(QDialog):
         details.setProgram(command[0])
         details.setArguments(command[1:])
         details.setProcessChannelMode(QProcess.MergedChannels)
-        details.readyReadStandardOutput.connect(lambda: self._append(details.readAllStandardOutput()))
+        details.readyReadStandardOutput.connect(lambda: self._append(details.readAllStandardOutput(), process_output=True))
         details.finished.connect(lambda *_: self._complete_commit_details())
         details.errorOccurred.connect(
             lambda error: self._complete_commit_details() if error == QProcess.FailedToStart else None
@@ -373,11 +438,14 @@ class GitCommandDialog(QDialog):
 
     def _complete_commit_details(self) -> None:
         if self._details_process is not None:
-            self._append(self._details_process.readAllStandardOutput())
+            self._append(self._details_process.readAllStandardOutput(), process_output=True)
         self._complete()
 
     def _complete(self) -> None:
         self._completed = True
+        self._activity_timer.stop()
+        self.busy_indicator.hide()
+        self._update_activity()
         self.ok_button.setEnabled(True)
         self.ok_button.setFocus(Qt.OtherFocusReason)
 
@@ -8884,6 +8952,15 @@ class Window(QMainWindow):
     def closeEvent(self, event):
         if not self._review_dirty(self.all_tabs()):
             event.ignore()
+            return
+        companions = list(getattr(self, "_companion_windows", []))
+        if companions:
+            event.ignore()
+            self.setProperty("_sp_closing", True)
+            for companion in companions:
+                if not companion._closing:
+                    companion.exited.connect(lambda: QTimer.singleShot(0, self.close))
+                    companion.close()
             return
         for tab in self.all_tabs():
             if getattr(tab, "reading_view", None) is not None:

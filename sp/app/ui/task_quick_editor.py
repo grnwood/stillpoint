@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from .date_insert_dialog import DateInsertDialog
+from .date_input import DateInputCompletion
 from .screen_positioning import clamp_popup_top_left, popup_available_geometry, fit_size_to_bounds
 from .keyboard_shortcuts import is_vi_navigation_chord, vi_navigation_sequences, shortcut_hint
 from .task_text_editor import TaskTextEditor
@@ -246,6 +247,8 @@ class TaskQuickEditor(QDialog):
             self.start: self.start.text(),
             self.due: self.due.text(),
         }
+        self._date_completions = [DateInputCompletion(edit, parse_date_shortcut)
+                                  for edit in (self.start, self.due)]
         self.tags = QLineEdit(
             " ".join(f"@{str(tag).lstrip('@')}" for tag in item.get("tags") or [])
         )
@@ -540,6 +543,7 @@ class TaskQuickEditor(QDialog):
             if selected:
                 target.setText(selected)
                 target.setFocus()
+                target.selectAll()
 
     def _insert_note_date(self):
         cursor = self.text_edit.textCursor()

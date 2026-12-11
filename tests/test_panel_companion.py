@@ -8,7 +8,7 @@ import httpx
 import pytest
 from PySide6.QtCore import QObject, QThread, QSettings, QTimer, Signal
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QMainWindow
+from PySide6.QtWidgets import QMainWindow, QLineEdit
 
 from sp.app import config
 from sp.app.panel_companion import OwnerTransport, PanelCompanion, PanelHost
@@ -67,6 +67,38 @@ def test_http_bridge_rejects_actions_for_previous_vault(monkeypatch):
     assert b"active vault changed" in base64.b64decode(response["body"])
 
 
+@pytest.mark.parametrize("kind,method,enabled", [
+    ("calendar", "GET", True), ("calendar", None, True),
+    ("calendar", "POST", False), ("tasks", "GET", False),
+])
+def test_calendar_background_reads_keep_window_enabled(qapp, qtbot, kind, method, enabled):
+    class Socket(QObject):
+        disconnected = Signal()
+    class Channel(QObject):
+        received = Signal(dict)
+        def __init__(self):
+            super().__init__()
+            self.socket = Socket()
+            self.enabled_during_request = []
+        def send(self, message):
+            self.enabled_during_request.append(host.window.isEnabled())
+            QTimer.singleShot(0, lambda: self.received.emit(dict(
+                type="response", id=message["id"], result={"ok": True})))
+    channel = Channel()
+    host = PanelHost(qapp, channel, kind)
+    host.window = QMainWindow()
+    editor = QLineEdit(host.window)
+    host.window.setCentralWidget(editor)
+    qtbot.addWidget(host.window)
+    editor.setFocus()
+    args = ("http", method, "/api/tasks", "", "", "/vault") if method else ("sync",)
+    assert host.request(*args) == {"ok": True}
+    assert channel.enabled_during_request == [enabled]
+    assert host.window.isEnabled()
+    if enabled:
+        assert editor.hasFocus()
+
+
 @pytest.mark.parametrize("kind", ["tasks", "calendar"])
 def test_opening_panel_again_surfaces_existing_process(monkeypatch, kind):
     from sp.app import panel_companion
@@ -118,6 +150,7 @@ def test_owner_background_read_does_not_block_gui(qapp, monkeypatch):
 @pytest.mark.parametrize("kind", ["tasks", "calendar"])
 def test_panel_restores_saved_position_and_size(qtbot, qapp, tmp_path, monkeypatch, kind):
     from sp.app import diagram_editor_process
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
     settings = QSettings(str(tmp_path / "geometry.ini"), QSettings.IniFormat)
     monkeypatch.setattr(diagram_editor_process, "QSettings", lambda *args: settings)
     class Socket(QObject):
@@ -154,9 +187,20 @@ def test_panel_restores_saved_position_and_size(qtbot, qapp, tmp_path, monkeypat
                 expected = host.window.geometry()
             else:
                 QTest.qWait(50)
-                assert host.window.geometry() == expected
+                # Qt can enlarge a restored window to fit the current layout.
+                assert host.window.geometry().topLeft() == expected.topLeft()
+                assert host.window.width() == expected.width()
+                assert host.window.height() >= expected.height()
                 assert not host.window.isFullScreen()
             host.window.close()
+            if not reopen:
+                # Verify the saved size independently of the responsive
+                # Calendar's minimum-height changes during reopening.
+                probe = QMainWindow()
+                saved = settings.value(f"{host.geometry.prefix}/geometry")
+                assert probe.restoreGeometry(diagram_editor_process.StandaloneGeometryStore._bytes(saved))
+                assert probe.size() == expected.size()
+                probe.deleteLater()
     finally:
         for host in reversed(hosts):
             config.reset_active_vault_context(host._vault_context)

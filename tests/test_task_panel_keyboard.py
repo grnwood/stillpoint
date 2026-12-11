@@ -40,7 +40,7 @@ def test_task_editor_loads_and_saves_notes_without_move(qtbot, monkeypatch, tmp_
             def values(self):
                 return {"text": "Task", "notes": "\tOld note\n\tNew note", "expected_notes": "\tOld note",
                         "status": "todo", "priority": 0, "tags": [], "start": "", "due": ""}
-        monkeypatch.setattr(module, "TaskQuickEditor", Editor)
+        monkeypatch.setattr("sp.app.ui.task_list_actions.TaskQuickEditor", Editor)
         def apply(tasks, *, restore_list_focus, **changes):
             assert "destination" not in changes
             mutate_task(tmp_path, TaskMutationTarget("/Page/Page.md", 1, "Task", "todo"), **changes)
@@ -416,6 +416,9 @@ def test_destination_search_uses_full_index_when_tasks_are_filtered(qtbot) -> No
 
 
 def test_date_quick_menu_supports_plain_and_chord_vi_navigation(qtbot) -> None:
+    from sp.app.ui.keyboard_shortcuts import vi_navigation_sequences
+    from PySide6.QtGui import QKeySequence
+    modifiers = QKeySequence(vi_navigation_sequences()[0])[0].keyboardModifiers()
     menu = TaskDateQuickMenu(use_vi_keys=True)
     qtbot.addWidget(menu)
     today = menu.addAction("Today")
@@ -426,9 +429,9 @@ def test_date_quick_menu_supports_plain_and_chord_vi_navigation(qtbot) -> None:
     assert menu.activeAction() is None
     QTest.keyClick(menu, Qt.Key_J)
     assert menu.activeAction() is today
-    QTest.keyClick(menu, Qt.Key_J, Qt.ControlModifier | Qt.ShiftModifier)
+    QTest.keyClick(menu, Qt.Key_J, modifiers)
     assert menu.activeAction() is tomorrow
-    QTest.keyClick(menu, Qt.Key_K, Qt.ControlModifier | Qt.ShiftModifier)
+    QTest.keyClick(menu, Qt.Key_K, modifiers)
     assert menu.activeAction() is today
     QTest.keyClick(menu, Qt.Key_K)
     assert menu.activeAction() is next_week

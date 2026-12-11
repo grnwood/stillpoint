@@ -19964,6 +19964,8 @@ class MainWindow(QMainWindow):
         targets = self._normalize_task_date_paths(paths)
         if not targets:
             return
+        self.right_panel.refresh_calendar_tasks()
+        self._refresh_detached_calendar_panels()
         mode_window = getattr(self, "_mode_window", None)
         mode_refreshed = mode_window is not None and mode_window._page_path in targets
         if mode_refreshed:
@@ -20177,7 +20179,7 @@ class MainWindow(QMainWindow):
                     continue
                 if self.current_path:
                     panel.set_current_page(self.current_path)
-                panel.refresh()
+                panel.refresh_tasks()
             except Exception:
                 pass
 
@@ -26130,6 +26132,8 @@ class MainWindow(QMainWindow):
         """Update a committed checkbox without a page reload or editor reset."""
         from sp.app.task_mutations import rewrite_task_line
 
+        self.right_panel.refresh_calendar_tasks()
+        self._refresh_detached_calendar_panels()
         path = task["path"]
         if path != self.current_path:
             return

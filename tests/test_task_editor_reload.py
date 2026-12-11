@@ -21,6 +21,8 @@ def test_task_page_reloads_are_coalesced_until_timer_fires() -> None:
         _task_editor_reload_timer=timer,
         _page_windows=[],
         _normalize_task_date_paths=lambda paths: set(paths),
+        right_panel=SimpleNamespace(refresh_calendar_tasks=lambda: None),
+        _refresh_detached_calendar_panels=lambda: None,
     )
 
     MainWindow._on_task_dates_applied(dummy, ["/Page/Page.md"])

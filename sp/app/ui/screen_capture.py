@@ -185,6 +185,7 @@ class ScreenCaptureOverlay(QWidget):
         self._anchor = None
         self._current = None
         self._stroke_points = []
+        self._straight_stroke = False
         self._selected = False
         self.annotations = []
         self._history = []
@@ -287,6 +288,8 @@ class ScreenCaptureOverlay(QWidget):
         button.setToolTip(shortcut_hint(f"{label} ({key})" if key else label))
         if label in ("Highlight", "Pixelate"):
             button.setToolTip(shortcut_hint(f"{label} ({key}) · Ctrl+scroll to change size"))
+        if label in ("Line", "Arrow", "Highlight", "Pixelate"):
+            button.setToolTip(button.toolTip() + " · Shift+drag for horizontal/vertical")
         button.setAccessibleName(shortcut_hint(label))
         asset = TOOLBAR_ICONS.get(label)
         if asset:
@@ -433,16 +436,17 @@ class ScreenCaptureOverlay(QWidget):
         if delta:
             self._highlight_width = max(4, min(144, self._highlight_width + (2 if delta > 0 else -2)))
             self.tool_buttons["Highlight"].setToolTip(
-                shortcut_hint(f"Highlight (H) · {self._highlight_width} px · Ctrl+scroll to change thickness"))
+                shortcut_hint(f"Highlight (H) · {self._highlight_width} px · Ctrl+scroll to change thickness · Shift+drag for horizontal/vertical"))
             self._update_brush_indicator()
             self.update()
         event.accept()
 
     def _stroke_payload(self):
+        points = (self._anchor, self._current) if self._straight_stroke else tuple(self._stroke_points)
         if self.tool == "Highlight":
-            return HighlightStroke(tuple(self._stroke_points), self._highlight_width)
+            return HighlightStroke(points, self._highlight_width)
         if self.tool == "Pixelate":
-            return HighlightStroke(tuple(self._stroke_points), self._pixelate_width)
+            return HighlightStroke(points, self._pixelate_width)
         return tuple(self._stroke_points) if self.tool == "Draw" else ""
 
     def _resize_pixelate_from_wheel(self, event):
@@ -450,7 +454,7 @@ class ScreenCaptureOverlay(QWidget):
         if delta:
             self._pixelate_width = max(12, min(144, self._pixelate_width + (4 if delta > 0 else -4)))
             self.tool_buttons["Pixelate"].setToolTip(
-                shortcut_hint(f"Pixelate (P) · {self._pixelate_width} px · Ctrl+scroll to change size"))
+                shortcut_hint(f"Pixelate (P) · {self._pixelate_width} px · Ctrl+scroll to change size · Shift+drag for horizontal/vertical"))
             self._update_brush_indicator()
             self.update()
         event.accept()
@@ -751,6 +755,8 @@ class ScreenCaptureOverlay(QWidget):
             return
         self._anchor = QPointF(point)
         self._current = self._anchor
+        self._raw_current = self._anchor
+        self._straight_stroke = False
         self._stroke_points = [self._anchor]
         if self._selected and self.tool == "Select":
             self._selected_annotation = self._hit_annotation(QPointF(point))
@@ -784,16 +790,46 @@ class ScreenCaptureOverlay(QWidget):
             self._move_annotation(event.position())
             self.update()
             return
-        point = event.position().toPoint()
+        self._update_stroke_position(event.position(), event.modifiers())
+
+    def _update_stroke_position(self, position, modifiers):
+        point = position.toPoint()
         bounds = self.selection if self._selected else self.rect()
         point = QPoint(max(bounds.left(), min(bounds.right(), point.x())),
                        max(bounds.top(), min(bounds.bottom(), point.y())))
+        self._raw_current = QPointF(point)
         self._current = QPointF(point)
-        if self._selected and self.tool in ("Draw", "Highlight", "Pixelate") and self._stroke_points[-1] != self._current:
-            self._stroke_points.append(self._current)
+        self._straight_stroke = bool(self._selected and modifiers & Qt.ShiftModifier
+                                     and self.tool in ("Line", "Arrow", "Highlight", "Pixelate"))
+        if self._straight_stroke:
+            delta = self._raw_current - self._anchor
+            if abs(delta.x()) >= abs(delta.y()):
+                self._current.setY(self._anchor.y())
+            else:
+                self._current.setX(self._anchor.x())
+        if self._selected and self.tool in ("Highlight", "Pixelate"):
+            self._brush_position = self._current
+        # Retain the actual path so releasing Shift restores freehand drawing.
+        if self._selected and self.tool in ("Draw", "Highlight", "Pixelate") and self._stroke_points[-1] != self._raw_current:
+            self._stroke_points.append(self._raw_current)
         if not self._selected:
             self.selection = QRect(self._anchor.toPoint(), point).normalized().intersected(self.rect())
         self.update()
+
+    def keyPressEvent(self, event):
+        if (event.key() == Qt.Key_Shift and self._anchor is not None and self._selected
+                and self.tool in ("Line", "Arrow", "Highlight", "Pixelate")):
+            self._update_stroke_position(self._raw_current, event.modifiers() | Qt.ShiftModifier)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if event.key() == Qt.Key_Shift and self._anchor is not None and self._straight_stroke:
+            self._update_stroke_position(self._raw_current, event.modifiers() & ~Qt.ShiftModifier)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.LeftButton or self._anchor is None:
@@ -811,6 +847,7 @@ class ScreenCaptureOverlay(QWidget):
             self._position_toolbar()
             self.toolbar.show()
         self._anchor = None
+        self._straight_stroke = False
         self.update()
 
     def _position_toolbar(self):

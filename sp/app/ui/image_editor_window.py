@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import mimetypes
+import sys
 
 from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QRect, QRectF, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QImageReader, QImageWriter, QKeySequence, QPainter, QPixmap, QShortcut, QTransform
@@ -111,7 +112,16 @@ class ImageCanvas(ScreenCaptureOverlay):
             layout.activate()
 
     def copy_image(self):
-        QApplication.clipboard().setImage(self.rendered_image())
+        image = self.rendered_image()
+        callback = getattr(self, "_copy_capture_image", None)
+        if callback is not None:
+            try:
+                callback(image)
+            except Exception as exc:
+                QMessageBox.warning(self.editor_window, "Could not copy image", str(exc))
+                return
+        else:
+            QApplication.clipboard().setImage(image)
         self.editor_window.statusBar().showMessage("Image copied", 3000)
 
     def save_attachment(self):
@@ -152,6 +162,7 @@ class ImageView(QGraphicsView):
 
 class ImageEditorWindow(QMainWindow):
     saved = Signal(str)
+    closeCancelled = Signal()
 
     def __init__(self, path, parent=None, *, read_only=False, save_callback=None,
                  vault_root=None, source_path=None):
@@ -381,6 +392,7 @@ class ImageEditorWindow(QMainWindow):
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
             if choice == QMessageBox.Cancel or (choice == QMessageBox.Save and not self.save_changes()):
                 event.ignore()
+                self.closeCancelled.emit()
                 return
         event.accept()
 
@@ -423,14 +435,23 @@ def open_image_editor(path, parent=None, *, read_only=False, save_callback=None,
     key = str(Path(path).resolve())
     existing = next((window for window in windows.values() if str(window.path) == key), None)
     if existing is not None:
+        if hasattr(existing, "present"):
+            existing.present()
+            return existing
         existing.showNormal()
         existing.raise_()
         existing.activateWindow()
         return existing
     try:
-        window = ImageEditorWindow(path, parent.window() if parent else None,
-                                   read_only=read_only, save_callback=save_callback,
-                                   vault_root=vault_root, source_path=source_path)
+        if sys.platform == "darwin" and app.platformName() == "cocoa":
+            from sp.app.image_editor_companion import ImageEditorCompanion
+            window = ImageEditorCompanion(path, parent.window() if parent else app,
+                                          read_only=read_only, save_callback=save_callback,
+                                          vault_root=vault_root, source_path=source_path)
+        else:
+            window = ImageEditorWindow(path, parent.window() if parent else None,
+                                       read_only=read_only, save_callback=save_callback,
+                                       vault_root=vault_root, source_path=source_path)
     except (OSError, RuntimeError) as exc:
         QMessageBox.warning(parent, "Image editor unavailable", str(exc))
         return None
@@ -439,6 +460,9 @@ def open_image_editor(path, parent=None, *, read_only=False, save_callback=None,
     window.destroyed.connect(lambda: windows.pop(identifier, None))
     if on_saved is not None:
         window.saved.connect(on_saved)
+    if hasattr(window, "present"):
+        window.present()
+        return window
     window.show()
     window.raise_()
     window.activateWindow()

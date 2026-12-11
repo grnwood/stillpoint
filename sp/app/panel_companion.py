@@ -74,6 +74,9 @@ class PanelCompanion(QuickCaptureCompanion):
         self.state = self.snapshot(self.owner, self.kind)
         self._send_state()
 
+    def refresh_tasks(self):
+        self.refresh()
+
     def set_current_page(self, path):
         self.state["path"] = path
 
@@ -97,6 +100,21 @@ class PanelCompanion(QuickCaptureCompanion):
         return not self._finished
 
     def _message(self, message):
+        if (getattr(self, "kind", None) == "calendar" and message.get("type") == "request"
+                and message.get("action") == "calendar_task_edit_finished"):
+            # Finish the owner's deferred page reload before returning keyboard
+            # control to the separate Calendar application.
+            result = {"ok": True}
+            try:
+                timer = getattr(self.owner, "_task_editor_reload_timer", None)
+                if timer is not None and timer.isActive():
+                    timer.stop()
+                    self.owner._flush_task_editor_reload()
+            except Exception as exc:
+                result = {"ok": False, "error": str(exc)}
+            QTimer.singleShot(0, self, lambda: self._deliver_read(dict(
+                type="response", id=message["id"], result=result)))
+            return
         args = unpack(message.get("args", []))
         if (message.get("type") == "request" and message.get("action") == "http"
                 and args and args[0] == "GET" and args[-1] == config.get_active_vault()):
@@ -182,6 +200,13 @@ class PanelHost(LinkNavigatorHost):
         self._sync_timer.setSingleShot(True)
         self._sync_timer.timeout.connect(self._sync_owner)
 
+    def request(self, action, *args):
+        # Calendar refreshes run while the user navigates or edits a task.
+        # Disabling its parent window for a read also disables the task popup.
+        background_read = self.kind == "calendar" and (
+            action == "sync" or (action == "http" and args and args[0] == "GET"))
+        return super().request(action, *args, disable_window=not background_read)
+
     def _sync_owner(self):
         if self.pending:
             self._sync_timer.start(100)
@@ -200,7 +225,8 @@ class PanelHost(LinkNavigatorHost):
             super().message(message)
 
     def _apply_queued_state(self):
-        if self.pending or QApplication.activeModalWidget() is not None:
+        calendar_popup = self.kind == "calendar" and QApplication.activePopupWidget() is not None
+        if self.pending or QApplication.activeModalWidget() is not None or calendar_popup:
             self._state_timer.start(100)
             return
         state, self._queued_state = self._queued_state, None
@@ -239,7 +265,14 @@ class PanelHost(LinkNavigatorHost):
                 self.panel.set_vault_root(state["vault_root"], defer_refresh=True)
             if state["path"] != old.get("path"):
                 self.panel.set_current_page(state["path"])
-        self.panel.refresh()
+        if self.kind == "calendar":
+            if not vault_changed and state["path"] == old.get("path"):
+                position = self.panel._capture_task_position()
+                if position["current"] and self.panel._pending_task_position is None:
+                    self.panel._pending_task_position = position
+            self.panel.refresh_tasks()
+        else:
+            self.panel.refresh()
 
     def build(self, state):
         from .ui.diagram_editor_icons import configure_diagram_editor_application
@@ -271,6 +304,7 @@ class PanelHost(LinkNavigatorHost):
             self.panel.openInWindowRequested.connect(lambda path: self.request("window", path))
             self.panel.pageAboutToBeDeleted.connect(lambda path: self.request("deleting", path))
             self.panel.pageDeleted.connect(lambda path: self.request("deleted", path))
+            self.panel.taskEditorClosed.connect(self._calendar_task_editor_closed)
         self.panel.taskDatesWillApply.connect(lambda paths: self.request("will_apply", paths))
         self.panel.taskDatesApplied.connect(lambda paths: self.request("applied", paths))
         self.window.setCentralWidget(self.panel)
@@ -294,6 +328,26 @@ class PanelHost(LinkNavigatorHost):
 
     def _activate(self, action, args):
         self.request("activate", action, list(args), self.panel.consume_activation_source())
+
+    def _calendar_task_editor_closed(self, position):
+        if position is None:
+            return
+        position["focused"] = True
+        self.panel._pending_task_position = position
+        self.request("calendar_task_edit_finished")
+        self.panel.schedule_refresh(0)
+        QTimer.singleShot(0, self, self._restore_calendar_task_focus)
+
+    def _restore_calendar_task_focus(self):
+        if (self._notified_closed or not self.window.isVisible()
+                or QApplication.activeModalWidget() is not None
+                or QApplication.activePopupWidget() is not None):
+            return
+        from .ui.application_activation import activate_application
+        self.window.raise_()
+        self.window.activateWindow()
+        activate_application()
+        self.panel.tasks_due_list.setFocus()
 
     def eventFilter(self, watched, event):
         if watched is self.window and event.type() == QEvent.WindowActivate:

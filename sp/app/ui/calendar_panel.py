@@ -12,7 +12,7 @@ import time
 from datetime import date as Date, datetime, timedelta
 from typing import Optional, Callable
 
-from PySide6.QtCore import Qt, Signal, QDate, QEvent, QTimer, QByteArray, QRect, QMimeData, QUrl, QPoint
+from PySide6.QtCore import Qt, Signal, QDate, QEvent, QTimer, QByteArray, QRect, QMimeData, QUrl, QPoint, QItemSelectionModel
 from PySide6.QtGui import QFont, QTextCharFormat, QKeyEvent, QColor, QIcon, QPainter, QPixmap, QPalette, QBrush, QDrag, QDesktopServices
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QTreeWidget,
     QTreeWidgetItem,
+    QTreeWidgetItemIterator,
     QVBoxLayout,
     QWidget,
     QMenu,
@@ -45,6 +46,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QDialogButtonBox,
     QLayout,
+    QFrame,
 )
 from PySide6.QtCore import QSize
 from PySide6.QtSvg import QSvgRenderer
@@ -56,7 +58,7 @@ from sp.app.external_launch import open_path_in_system
 from sp.app import indexer
 from sp.logging_flags import log_enabled
 from .theme import apply_menu_theme, theme_color, theme_value
-from .canvas_navigation import install_primary_wheel_zoom
+from .canvas_navigation import install_primary_wheel_zoom, _is_precision_scroll
 from .path_utils import path_to_colon, ensure_root_colon_link
 from .task_style import (
     contrast_text_color,
@@ -70,14 +72,15 @@ from markdown import markdown as render_markdown
 from .ai_chat_panel import ApiWorker, resolve_operations_server_and_model
 from .date_insert_dialog import DateInsertDialog, journal_day_file_days, journal_day_text_format
 from .screen_positioning import popup_available_geometry, clamp_popup_top_left
+from .task_tag_filter import TaskTagFilterDialog, normalized_tags
+from .task_list_actions import TaskListActionsMixin, TaskDateQuickMenu
+from sp.app.task_mutations import TaskMutationTarget, mutate_task, undo_file_mutation
 
 
 PATH_ROLE = Qt.UserRole + 1
 LINE_ROLE = Qt.UserRole + 2
 RECENT_ACTION_ROLE = Qt.UserRole + 50
 RECENT_MODIFIED_ROLE = Qt.UserRole + 51
-DUE_TOKEN_PATTERN = re.compile(r"<([0-9]{4}-[0-9]{2}-[0-9]{2})")
-START_TOKEN_PATTERN = re.compile(r">([0-9]{4}-[0-9]{2}-[0-9]{2})")
 PRINT_LINK_PATTERN = re.compile(
     r"(?P<md>\[(?P<md_label>[^\]]+)\]\((?P<md_url>[^\s)]+)\))|"
     r"(?P<wiki>\[(?P<wiki_link>[^\]|]+)\|(?P<wiki_label>[^\]]+)\])"
@@ -253,13 +256,14 @@ class InsightDragList(QListWidget):
         drag.exec(Qt.CopyAction)
 
 
-class CalendarPanel(QWidget):
+class CalendarPanel(TaskListActionsMixin, QWidget):
     """Calendar tab with a journal-focused navigation tree."""
 
     dateActivated = Signal(int, int, int)  # year, month, day
     pageActivated = Signal(str)  # relative path to a page
     taskActivated = Signal(str, int)  # path, line number
     tasksUpdated = Signal()
+    taskEditorClosed = Signal(object)  # keyboard task-list position, or None
     taskDatesWillApply = Signal(list)  # affected page paths
     taskDatesApplied = Signal(list)  # affected page paths
     openInWindowRequested = Signal(str)
@@ -293,6 +297,17 @@ class CalendarPanel(QWidget):
         self._header_save_timer.setSingleShot(True)
         self._header_save_timer.timeout.connect(self._save_header_state)
         self._due_task_count: int = 0
+        self._insight_file_count = 0
+        self._task_tags, self._task_untagged = config.load_calendar_task_tag_filter()
+        self._task_tag_filter_vault = config.get_active_vault()
+        self._task_tag_dialog: TaskTagFilterDialog | None = None
+        self._triage_mode = False
+        self._advance_after_refresh = False
+        self._focus_after_removed_task = None
+        self._last_undo_id = None
+        self._last_undo_receipt = None
+        self._pending_task_position = None
+        self._reset_month_swipe()
         self._ai_enabled = config.load_enable_ai_chats()
         self._ai_worker: ApiWorker | None = None
         self._ai_response_buffer: str = ""
@@ -402,6 +417,7 @@ class CalendarPanel(QWidget):
         self.calendar.selectionChanged.connect(self._update_today_visibility)
         self.calendar.setSelectedDate(QDate.currentDate())
         self.calendar.setFocusPolicy(Qt.StrongFocus)
+        self.calendar.setToolTip("Two-finger swipe left for next month, right for previous month")
         # Install event filter on calendar itself to capture modifier keys
         self.calendar.installEventFilter(self)
         self._update_today_visibility()
@@ -458,7 +474,11 @@ class CalendarPanel(QWidget):
         prev_layout.setContentsMargins(0, 0, 0, 0)
         prev_layout.setSpacing(4)
         prev_layout.addWidget(self.prev_month_label)
+        self.prev_calendar_hint = QLabel("Reference only")
+        self.prev_calendar_hint.setAlignment(Qt.AlignCenter)
+        prev_layout.addWidget(self.prev_calendar_hint)
         prev_layout.addWidget(self.prev_calendar)
+        prev_layout.setContentsMargins(4, 12, 4, 0)
         self.prev_calendar_container.setVisible(False)
 
         self.next_calendar = QCalendarWidget()
@@ -499,7 +519,11 @@ class CalendarPanel(QWidget):
         next_layout.setContentsMargins(0, 0, 0, 0)
         next_layout.setSpacing(4)
         next_layout.addWidget(self.next_month_label)
+        self.next_calendar_hint = QLabel("Reference only")
+        self.next_calendar_hint.setAlignment(Qt.AlignCenter)
+        next_layout.addWidget(self.next_calendar_hint)
         next_layout.addWidget(self.next_calendar)
+        next_layout.setContentsMargins(4, 12, 4, 0)
         self.next_calendar_container.setVisible(False)
 
         self._show_three_calendars = False
@@ -732,7 +756,10 @@ class CalendarPanel(QWidget):
         due_row_layout = QHBoxLayout()
         due_row_layout.setContentsMargins(0, 0, 0, 0)
         due_row_layout.setSpacing(6)
-        due_label = QLabel("Tasks")
+        self.task_summary_label = QLabel("Tasks - open 0 • overdue 0")
+        self.task_summary_label.setWordWrap(True)
+        self.task_summary_label.setMinimumWidth(0)
+        self.task_summary_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.overdue_checkbox = QToolButton()
         self.overdue_checkbox.setCheckable(True)
         self.overdue_checkbox.setChecked(True)
@@ -764,8 +791,17 @@ class CalendarPanel(QWidget):
             """
         )
         self.overdue_checkbox.toggled.connect(self._on_task_filters_changed)
-        due_row_layout.addWidget(due_label)
-        due_row_layout.addStretch(1)
+        due_row_layout.addWidget(self.task_summary_label, 1)
+        self.tag_filter_btn = QToolButton()
+        self.tag_filter_btn.setCheckable(True)
+        self.tag_filter_btn.setAutoRaise(True)
+        self.tag_filter_btn.setFocusPolicy(Qt.StrongFocus)
+        self.tag_filter_btn.setFixedHeight(26)
+        self.tag_filter_btn.setMaximumWidth(110)
+        self.tag_filter_btn.clicked.connect(self._open_task_tag_filter)
+        self._apply_toggle_button_style(self.tag_filter_btn, radius=6)
+        self._update_task_tag_button()
+        due_row_layout.addWidget(self.tag_filter_btn)
         self.date_filter_btn = QToolButton()
         self.date_filter_btn.setAutoRaise(True)
         self.date_filter_btn.setIcon(self._load_svg_icon("calendar-days.svg", QSize(18, 18)))
@@ -926,11 +962,23 @@ class CalendarPanel(QWidget):
         self.calendar_row.installEventFilter(self)
         self.calendar_row_layout = QHBoxLayout(self.calendar_row)
         self.calendar_row_layout.setSizeConstraint(QLayout.SetNoConstraint)
-        self.calendar_row_layout.setContentsMargins(0, 0, 0, 0)
-        self.calendar_row_layout.setSpacing(8)
-        self.calendar_row_layout.addWidget(self.prev_calendar_container)
-        self.calendar_row_layout.addWidget(self.calendar)
-        self.calendar_row_layout.addWidget(self.next_calendar_container)
+        self.calendar_row_layout.setContentsMargins(8, 4, 8, 4)
+        self.calendar_row_layout.setSpacing(16)
+        self.calendar_separators = []
+        for _ in range(2):
+            separator = QFrame()
+            separator.setObjectName("calendarMonthSeparator")
+            separator.setFrameShape(QFrame.VLine)
+            separator.setFixedWidth(2)
+            separator.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            separator.hide()
+            self.calendar_separators.append(separator)
+        self.calendar_row_layout.addWidget(self.prev_calendar_container, 3, Qt.AlignVCenter)
+        self.calendar_row_layout.addWidget(self.calendar_separators[0])
+        self.calendar_row_layout.addWidget(self.calendar, 4)
+        self.calendar_row_layout.addWidget(self.calendar_separators[1])
+        self.calendar_row_layout.addWidget(self.next_calendar_container, 3, Qt.AlignVCenter)
+        self._apply_aux_calendar_styles()
         cal_layout.addWidget(self.calendar_row)
         cal_container.setLayout(cal_layout)
 
@@ -1131,9 +1179,17 @@ class CalendarPanel(QWidget):
             + f"{dim_text}; }}"
             + "\nQCalendarWidget QTableView::item:selected { background: transparent; color: "
             + f"{dim_text}; border: none; }}"
+            + "\nQCalendarWidget QTableView::item { padding: 4px 2px; }"
         )
         self.prev_calendar.setStyleSheet(aux_style)
         self.next_calendar.setStyleSheet(aux_style)
+        for label in (self.prev_calendar_hint, self.next_calendar_hint):
+            label.setStyleSheet(f"color: {dim_text};")
+        divider = QColor(self._calendar_nav_text)
+        for separator in getattr(self, "calendar_separators", []):
+            separator.setStyleSheet(
+                f"background-color: rgba({divider.red()}, {divider.green()}, {divider.blue()}, 90); border: none;"
+            )
 
     def _apply_today_button_style(self) -> None:
         accent = (self._vault_accent_color or "").strip()
@@ -1295,6 +1351,16 @@ class CalendarPanel(QWidget):
 
     def set_vault_root(self, vault_root: Optional[str], *, defer_refresh: bool = False) -> None:
         """Set vault root for calendar and tree data."""
+        if vault_root != self.vault_root:
+            if self._task_tag_dialog:
+                self._task_tag_dialog.reject()
+            self._task_tags, self._task_untagged = (
+                config.load_calendar_task_tag_filter() if vault_root else (set(), False))
+            self._task_tag_filter_vault = config.get_active_vault()
+            self._update_task_tag_button()
+            self._last_undo_id = None
+            self._last_undo_receipt = None
+            self._pending_task_position = None
         self.vault_root = vault_root
         self._last_refresh_signature = None
         self._invalidate_task_cache()
@@ -1459,6 +1525,8 @@ class CalendarPanel(QWidget):
             selected_dates,
             bool(self.overdue_checkbox.isChecked()),
             bool(self.future_checkbox.isChecked()),
+            tuple(sorted(self._task_tags)),
+            self._task_untagged,
             bool(self.recent_journal_checkbox.isChecked()),
             bool(self._journal_tree_enabled),
             int(self._task_cache_generation),
@@ -1466,6 +1534,8 @@ class CalendarPanel(QWidget):
 
     def refresh(self, *, force: bool = False) -> None:
         self._refresh_timer.stop()
+        if force:
+            self._invalidate_task_cache()
         if not force:
             signature = self._refresh_signature()
             if signature == self._last_refresh_signature:
@@ -1493,6 +1563,12 @@ class CalendarPanel(QWidget):
         self._api_task_error_until.clear()
         self._api_tasks_global_error_until = 0.0
         self._api_task_result_queue = queue.Queue()
+
+    def refresh_tasks(self, *, defer_refresh: bool = False) -> None:
+        """Discard task snapshots after a mutation, including while hidden."""
+        self._invalidate_task_cache()
+        if not defer_refresh:
+            self.schedule_refresh(0)
 
     def set_calendar_date(self, year: int, month: int, day: int) -> None:
         """Move the calendar to a specific date and expand the tree."""
@@ -1579,6 +1655,8 @@ class CalendarPanel(QWidget):
             self.overdue_checkbox,
             self.future_checkbox,
             getattr(self, "date_filter_btn", None),
+            self.tag_filter_btn,
+            self.task_summary_label,
             self.filter_btn,
             self.zoom_in_btn,
             self.zoom_out_btn,
@@ -1599,6 +1677,7 @@ class CalendarPanel(QWidget):
                 widget.setFont(font)
             except Exception:
                 pass
+        self._update_task_tag_button()
         
         # Apply font to calendar's internal table view for date cells
         if self.calendar_view:
@@ -1610,9 +1689,13 @@ class CalendarPanel(QWidget):
         # Apply font to all calendar child widgets (buttons, headers, etc.)
         for cal in (self.calendar, self.prev_calendar, self.next_calendar):
             try:
+                calendar_font = QFont(font)
+                if cal is not self.calendar:
+                    calendar_font.setPointSize(max(8, round(self._font_size * .85)))
+                cal.setFont(calendar_font)
                 for child in cal.findChildren(QWidget):
                     try:
-                        child.setFont(font)
+                        child.setFont(calendar_font)
                     except Exception:
                         pass
             except Exception:
@@ -1631,7 +1714,13 @@ class CalendarPanel(QWidget):
         if hasattr(self, "month_title"):
             self.month_title.setFont(heading_font)
         for cal in (self.calendar, self.prev_calendar, self.next_calendar):
-            cal.setMinimumHeight(max(200, cal.fontMetrics().height() * 8 + 12))
+            cal.setMinimumHeight(max(200 if cal is self.calendar else 160, cal.fontMetrics().height() * 8 + 12))
+        for label in (self.prev_month_label, self.next_month_label):
+            label.setFont(self.prev_calendar.font())
+        hint_font = QFont(self.prev_calendar.font())
+        hint_font.setPointSize(max(8, hint_font.pointSize() - 1))
+        for label in (self.prev_calendar_hint, self.next_calendar_hint):
+            label.setFont(hint_font)
 
     def _calendar_min_width(self) -> int:
         fm = self.calendar.fontMetrics()
@@ -1655,7 +1744,7 @@ class CalendarPanel(QWidget):
             pass
         for cal in (self.prev_calendar, self.next_calendar):
             try:
-                cal.setMinimumWidth(min_w)
+                cal.setMinimumWidth(self._aux_calendar_min_width())
             except Exception:
                 pass
         try:
@@ -1665,6 +1754,10 @@ class CalendarPanel(QWidget):
                 self._calendar_container.setMinimumWidth(min_w)
         except Exception:
             pass
+
+    def _aux_calendar_min_width(self):
+        return max(200, self.prev_calendar.minimumSizeHint().width(),
+                   (self.prev_calendar.fontMetrics().horizontalAdvance("88") + 12) * 7 + 20)
 
     def ensure_splitter_visible(self, min_left: int = 180) -> None:
         if not getattr(self, "main_splitter", None):
@@ -1874,6 +1967,8 @@ class CalendarPanel(QWidget):
         overdue_on = "On" if self.overdue_checkbox.isChecked() else "Off"
         future_on = "On" if self.future_checkbox.isChecked() else "Off"
         due_filters = f"Overdue: {overdue_on} · Future: {future_on}"
+        tag_labels = self._task_tag_labels()
+        due_filters += " · Tags: " + (", ".join(tag_labels) if tag_labels else "All")
 
         extra_css = f"""
         .calendar-print {{
@@ -2181,6 +2276,7 @@ class CalendarPanel(QWidget):
         )
 
     def refresh_theme_visuals(self) -> None:
+        self._apply_toggle_button_style(self.tag_filter_btn, radius=6)
         if getattr(self, "overdue_checkbox", None):
             self.overdue_checkbox.setIcon(self._load_svg_icon("late.svg", QSize(18, 18)))
             self._apply_toggle_button_style(self.overdue_checkbox, radius=13)
@@ -2554,6 +2650,49 @@ class CalendarPanel(QWidget):
         # Recompute tasks immediately when overdue/future filters toggle.
         self._update_insights_for_selection()
 
+    def _task_tag_labels(self) -> list[str]:
+        labels = ["@" + tag for tag in sorted(self._task_tags, key=str.casefold)]
+        if self._task_untagged:
+            labels.append("Untagged")
+        return labels
+
+    def _update_task_tag_button(self) -> None:
+        labels = self._task_tag_labels()
+        label = labels[0] if len(labels) == 1 else f"Tags ({len(labels)})" if labels else "Tags"
+        self.tag_filter_btn.setText(self.tag_filter_btn.fontMetrics().elidedText(label, Qt.ElideRight, 96))
+        self.tag_filter_btn.setChecked(bool(labels))
+        description = ", ".join(labels) if labels else "All tasks"
+        self.tag_filter_btn.setToolTip("Filter calendar tasks by tag\n" + description + "\nMatch any selected tag")
+        self.tag_filter_btn.setAccessibleName("Filter calendar tasks by tag: " + description)
+
+    def _open_task_tag_filter(self) -> None:
+        self._update_task_tag_button()
+        tasks = self._fetch_tasks_api(include_done=False, include_ancestors=False, actionable_only=False)
+        tags = {tag for task in tasks for tag in normalized_tags(task.get("tags"))}
+        dialog = TaskTagFilterDialog(tags, self._task_tags, untagged=self._task_untagged,
+                                     vi_mode=config.load_vi_mode_enabled(), parent=self)
+        if not tags and self._api_task_inflight:
+            dialog.empty_label.setText("Loading task tags…")
+        self._task_tag_dialog = dialog
+        dialog.move(self.tag_filter_btn.mapToGlobal(QPoint(0, self.tag_filter_btn.height())))
+        try:
+            if dialog.exec() == QDialog.Accepted:
+                self._set_task_tag_filter(*dialog.selection())
+        finally:
+            self._task_tag_dialog = None
+            self._update_task_tag_button()
+            dialog.deleteLater()
+
+    def _set_task_tag_filter(self, tags, untagged: bool = False) -> None:
+        if self._task_tag_filter_vault != config.get_active_vault():
+            return
+        self._task_tags = normalized_tags(tags)
+        self._task_untagged = bool(untagged)
+        config.save_calendar_task_tag_filter(self._task_tags, self._task_untagged)
+        self._update_task_tag_button()
+        self._update_due_tasks(self._selected_dates_for_tasks())
+        self._set_insight_counts(self._insight_file_count)
+
     def _update_today_visibility(self) -> None:
         if not hasattr(self, "today_btn"):
             return
@@ -2570,6 +2709,7 @@ class CalendarPanel(QWidget):
         self.insight_tags.setVisible(bool(tags))
 
     def _set_insight_counts(self, files: int) -> None:
+        self._insight_file_count = files
         file_label = "journal file" if files == 1 else "journal files"
         task_label = "matching task" if self._due_task_count == 1 else "matching tasks"
         self.insight_counts.setText(f"{files} {file_label}  ·  {self._due_task_count} {task_label}")
@@ -2591,12 +2731,16 @@ class CalendarPanel(QWidget):
             return
         cal_min = self._calendar_min_width()
         spacing = self.calendar_row_layout.spacing()
-        needed = cal_min * 3 + spacing * 2 + 6
+        margins = self.calendar_row_layout.contentsMargins()
+        needed = (cal_min + 2 * (self._aux_calendar_min_width() + 8)
+                  + spacing * 4 + 4 + margins.left() + margins.right())
         show_three = available >= needed
         if show_three != self._show_three_calendars:
             self._show_three_calendars = show_three
             self.prev_calendar_container.setVisible(show_three)
             self.next_calendar_container.setVisible(show_three)
+            for separator in self.calendar_separators:
+                separator.setVisible(show_three)
         self._enforce_calendar_min_width()
         self._sync_aux_calendars()
         self.calendar.update()
@@ -2901,13 +3045,67 @@ class CalendarPanel(QWidget):
             if hasattr(parent, "_vi_enabled"):
                 return bool(parent._vi_enabled)
             parent = parent.parent()
-        return False
+        return bool(config.load_vi_mode_enabled())
+
+    def _reset_month_swipe(self):
+        self._month_swipe_x = 0.0
+        self._month_swipe_y = 0.0
+        self._month_swipe_axis = None
+        self._month_swipe_triggered = False
+        self._month_swipe_last_at = None
+
+    def _handle_month_swipe(self, event):
+        if event.modifiers() & ~Qt.KeypadModifier:
+            return False
+        pixels, angles = event.pixelDelta(), event.angleDelta()
+        phase = event.phase()
+        if pixels.isNull() and not angles.x() and not _is_precision_scroll(event):
+            return False  # Leave traditional vertical mouse-wheel ticks to Qt.
+        now = time.monotonic()
+        if phase == Qt.ScrollBegin or (
+            phase == Qt.NoScrollPhase and (
+                self._month_swipe_last_at is None or now - self._month_swipe_last_at > .25
+            )
+        ):
+            self._reset_month_swipe()
+        self._month_swipe_last_at = now
+        if phase == Qt.ScrollEnd:
+            self._reset_month_swipe()
+        elif phase != Qt.ScrollMomentum:
+            # Qt deltas already follow the user's system scrolling direction.
+            self._month_swipe_x += pixels.x() if not pixels.isNull() else angles.x() / 2.0
+            self._month_swipe_y += pixels.y() if not pixels.isNull() else angles.y() / 2.0
+            x, y = abs(self._month_swipe_x), abs(self._month_swipe_y)
+            if self._month_swipe_axis is None:
+                if x >= 8 and x > y * 1.25:
+                    self._month_swipe_axis = "horizontal"
+                elif y >= 8 and y > x * 1.25:
+                    self._month_swipe_axis = "vertical"
+            if (self._month_swipe_axis == "horizontal" and x >= 60
+                    and not self._month_swipe_triggered):
+                self._month_swipe_triggered = True
+                if self._month_swipe_x < 0:
+                    self.calendar.showNextMonth()
+                else:
+                    self.calendar.showPreviousMonth()
+        event.accept()
+        return True
 
     def eventFilter(self, obj, event):  # type: ignore[override]
         task_list = getattr(self, "tasks_due_list", None)
         task_viewport = task_list.viewport() if task_list else None
         if obj in (task_list, task_viewport) and event.type() == QEvent.KeyPress:
             mods = event.modifiers() & ~Qt.KeypadModifier
+            if self._handle_task_command_key(event):
+                return True
+            if event.text() == "?":
+                self._show_task_shortcuts()
+                return True
+            if event.text() in ("/", "@") and not (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)):
+                self._open_task_tag_filter()
+                return True
+            if mods == Qt.NoModifier and self._handle_task_nav_key(event):
+                return True
             if event.key() == Qt.Key_Escape and self._clear_multi_day_filter_selection():
                 event.accept()
                 return True
@@ -2974,6 +3172,8 @@ class CalendarPanel(QWidget):
             self.calendar_view,
             self.calendar_view.viewport() if self.calendar_view and Shiboken.isValid(self.calendar_view) and self.calendar_view.viewport() else None,
         ):
+            if event.type() == QEvent.Wheel and self._handle_month_swipe(event):
+                return True
             if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter):
                 mods = event.modifiers() & ~Qt.KeypadModifier
                 selected = self.calendar.selectedDate()
@@ -3366,6 +3566,7 @@ class CalendarPanel(QWidget):
         self._configure_task_columns()
         self.tasks_due_list.clear()
         self._due_task_count = 0
+        self._update_task_summary([])
         if message:
             row = QTreeWidgetItem([""] * self.tasks_due_list.columnCount())
             row.setText(0, message)
@@ -3769,6 +3970,7 @@ class CalendarPanel(QWidget):
         client = self.http
         args = dict(params)
         generation = self._task_cache_generation
+        results = self._api_task_result_queue
 
         def _worker() -> None:
             started = time.perf_counter()
@@ -3787,7 +3989,7 @@ class CalendarPanel(QWidget):
                 payload = resp.json()
                 items = payload.get("items", [])
                 latency_ms = (time.perf_counter() - started) * 1000.0
-                self._api_task_result_queue.put(("ok", cache_key, (generation, items, latency_ms)))
+                results.put(("ok", cache_key, (generation, items, latency_ms)))
             except Exception as exc:
                 latency_ms = (time.perf_counter() - started) * 1000.0
                 exc_name = exc.__class__.__name__.lower()
@@ -3797,7 +3999,7 @@ class CalendarPanel(QWidget):
                         "Client read timeout waiting for /api/tasks response "
                         "(request may not appear in server logs)"
                     )
-                self._api_task_result_queue.put(("error", cache_key, (error_text, latency_ms)))
+                results.put(("error", cache_key, (error_text, latency_ms)))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -3826,6 +4028,9 @@ class CalendarPanel(QWidget):
                 if generation == self._task_cache_generation:
                     safe_items = items if isinstance(items, list) else []
                     self._api_task_cache[cache_key] = (self._task_cache_generation, safe_items)
+                    if self._task_tag_dialog:
+                        tags = {tag for task in safe_items for tag in normalized_tags(task.get("tags"))}
+                        self._task_tag_dialog.add_available_tags(tags)
                 self._api_task_error_until.pop(cache_key, None)
                 self._api_tasks_global_error_until = 0.0
                 if self._remote_mode:
@@ -3848,6 +4053,8 @@ class CalendarPanel(QWidget):
             else:
                 error_text = str(payload or "")
             print(f"[CALENDAR] Failed to fetch tasks via API: {error_text}")
+            if self._task_tag_dialog and not self._task_tag_dialog.tag_list.count():
+                self._task_tag_dialog.empty_label.setText("Task tags unavailable. Close and retry.")
             if self._remote_mode:
                 if "504" in error_text:
                     error_text = "Task endpoint timed out (HTTP 504)"
@@ -3904,6 +4111,13 @@ class CalendarPanel(QWidget):
         start_tasks: list[dict] = []
         unscheduled_tasks: list[dict] = []
         for task in tasks:
+            if task.get("status") == "done":
+                continue
+            tags = normalized_tags(task.get("tags"))
+            if (self._task_tags or self._task_untagged) and not (
+                tags & self._task_tags or (self._task_untagged and not tags)
+            ):
+                continue
             path = task.get("path") or ""
             if not path:
                 continue
@@ -3929,8 +4143,10 @@ class CalendarPanel(QWidget):
                 continue
             if not due_dt and not start_dt_val:
                 unscheduled_tasks.append(task)
+        position = self._pending_task_position or self._capture_task_position()
         self.tasks_due_list.clear()
         total_count = 0
+        visible_tasks = []
         max_unscheduled = 50
         unscheduled_total = len(unscheduled_tasks)
         sort_key = lambda t: (
@@ -3953,6 +4169,9 @@ class CalendarPanel(QWidget):
         ]
         if not any(section for _, section in section_defs):
             self._clear_due_tasks("No tasks for selection")
+            if not self._api_task_inflight:
+                self._pending_task_position = None
+                self._advance_after_refresh = False
             return
         for title, items in section_defs:
             if not items:
@@ -3960,8 +4179,12 @@ class CalendarPanel(QWidget):
             section_item = self._add_task_section(title)
             for task in sorted(items, key=sort_key):
                 self._add_task_row(task, parent=section_item)
+                visible_tasks.append(task)
                 total_count += 1
         self._due_task_count = total_count
+        self._update_task_summary(visible_tasks)
+        self._restore_task_position(position)
+        self._pending_task_position = None
         if total_count:
             self._ensure_task_column_widths()
         if log_enabled("tasks_calendar"):
@@ -4053,7 +4276,7 @@ class CalendarPanel(QWidget):
         self._task_date_dialog.show()
 
     def _open_task_date_quick_menu(self, role: str, targets: list[dict], anchor: QPoint) -> None:
-        menu = QMenu(self)
+        menu = TaskDateQuickMenu(self, use_vi_keys=self._is_vi_mode())
         apply_menu_theme(menu, self.tasks_due_list)
         for label in ("Today", "Tomorrow", "Yesterday"):
             act = menu.addAction(label)
@@ -4220,7 +4443,10 @@ class CalendarPanel(QWidget):
 
     def _collect_task_date_targets(self) -> list[dict]:
         targets: list[dict] = []
-        for item in self.tasks_due_list.selectedItems():
+        items = self.tasks_due_list.selectedItems()
+        if not items and self.tasks_due_list.currentItem():
+            items = [self.tasks_due_list.currentItem()]
+        for item in items:
             path = item.data(0, PATH_ROLE)
             line = item.data(0, LINE_ROLE)
             task = item.data(0, Qt.UserRole) or {}
@@ -4298,211 +4524,36 @@ class CalendarPanel(QWidget):
         self._close_task_date_popup()
         self._single_shot_ui(200, self._update_insights_for_selection)
 
-    def _update_tasks_with_dates(
-        self,
-        targets: list[dict],
-        start_value: Optional[str],
-        due_value: Optional[str],
-        *,
-        apply_start: bool,
-        apply_due: bool,
-        clear_start: bool,
-        clear_due: bool,
-    ) -> None:
-        affected_paths = sorted(
-            {
-                "/" + str(t.get("path") or "").strip().lstrip("/")
-                for t in targets
-                if str(t.get("path") or "").strip()
-            }
-        )
-        if affected_paths:
-            self.taskDatesWillApply.emit(affected_paths)
-        if self.http:
-            payload = {
-                "targets": [
-                    {
-                        "path": (t.get("path") or ""),
-                        "line": int(t.get("line") or 1),
-                    }
-                    for t in targets
-                    if t.get("path")
-                ],
-                "start_value": start_value,
-                "due_value": due_value,
-                "apply_start": apply_start,
-                "apply_due": apply_due,
-                "clear_start": clear_start,
-                "clear_due": clear_due,
-            }
-            try:
-                resp = self.http.post("/api/tasks/update-dates", json=payload)
-                resp.raise_for_status()
-            except Exception as exc:
-                print(f"[CALENDAR] Failed to update task dates via API: {exc}")
-                return
-            if affected_paths:
-                self.taskDatesApplied.emit(affected_paths)
-            self._invalidate_task_cache()
-            self._single_shot_ui(200, self._update_insights_for_selection)
-            self.tasksUpdated.emit()
-            return
-        if not self.vault_root:
-            return
-        targets_by_path: dict[str, list[dict]] = {}
-        for target in targets:
-            path = target.get("path")
-            if not path:
-                continue
-            targets_by_path.setdefault(path, []).append(target)
-        for rel_path, items in targets_by_path.items():
-            file_path = Path(self.vault_root) / rel_path.lstrip("/")
-            if not file_path.exists():
-                continue
-            try:
-                lines = file_path.read_text(encoding="utf-8").splitlines(keepends=True)
-            except Exception:
-                try:
-                    lines = file_path.read_text(errors="ignore").splitlines(keepends=True)
-                except Exception:
-                    continue
-            changed = False
-            for target in items:
-                line_num = target.get("line") or 1
-                line_idx = line_num - 1
-                if line_idx < 0 or line_idx >= len(lines):
-                    continue
-                original = lines[line_idx]
-                updated = self._update_task_line_dates(
-                    original,
-                    start_value=start_value,
-                    due_value=due_value,
-                    apply_start=apply_start,
-                    apply_due=apply_due,
-                    clear_start=clear_start,
-                    clear_due=clear_due,
-                )
-                if updated != original:
-                    lines[line_idx] = updated
-                    changed = True
-            if changed:
-                try:
-                    new_content = "".join(lines)
-                    file_path.write_text(new_content, encoding="utf-8")
-                except Exception:
-                    pass
-                try:
-                    indexer.index_page(rel_path if rel_path.startswith("/") else f"/{rel_path}", new_content)
-                except Exception:
-                    pass
-        self._invalidate_task_cache()
-        self._single_shot_ui(200, self._update_insights_for_selection)
-        if affected_paths:
-            self.taskDatesApplied.emit(affected_paths)
-        self.tasksUpdated.emit()
-
-    def _update_task_line_dates(
-        self,
-        line: str,
-        *,
-        start_value: Optional[str],
-        due_value: Optional[str],
-        apply_start: bool,
-        apply_due: bool,
-        clear_start: bool,
-        clear_due: bool,
-    ) -> str:
-        newline = "\n" if line.endswith("\n") else ""
-        base = line.rstrip("\n")
-        existing_start = None
-        existing_due = None
-        start_match = START_TOKEN_PATTERN.search(base)
-        if start_match:
-            existing_start = start_match.group(1)
-        due_match = DUE_TOKEN_PATTERN.search(base)
-        if due_match:
-            existing_due = due_match.group(1)
-        final_start = existing_start
-        final_due = existing_due
+    def _update_tasks_with_dates(self, targets, start_value, due_value, *,
+                                 apply_start, apply_due, clear_start, clear_due):
+        changes = {}
         if apply_start or clear_start:
-            final_start = None if clear_start else start_value
+            changes["start"] = "" if clear_start else start_value
         if apply_due or clear_due:
-            final_due = None if clear_due else due_value
-        cleaned = re.sub(r"\s*[<>][0-9]{4}-[0-9]{2}-[0-9]{2}", "", base).rstrip()
-        if final_start:
-            cleaned += f" >{final_start}"
-        if final_due:
-            cleaned += f" <{final_due}"
-        return cleaned + newline
+            changes["due"] = "" if clear_due else due_value
+        if changes:
+            self._apply_task_mutation(self._tasks_for_targets(targets), **changes)
 
-    def _update_task_line_checkbox(self, line: str, done: bool) -> str:
-        newline = "\n" if line.endswith("\n") else ""
-        base = line.rstrip("\n")
-        symbol_match = re.match(r"^(?P<indent>\s*)(?P<box>[☐☑])", base)
-        if symbol_match:
-            indent = symbol_match.group("indent") or ""
-            new_box = "☑" if done else "☐"
-            return indent + new_box + base[len(indent) + 1:] + newline
-        md_match = re.match(r"^(?P<prefix>\s*[-*]\s*\[)(?P<state>[ xX])(?P<suffix>\])", base)
-        if md_match:
-            new_state = "x" if done else " "
-            prefix = md_match.group("prefix")
-            suffix = md_match.group("suffix")
-            rest = base[md_match.end():]
-            return prefix + new_state + suffix + rest + newline
-        return line
+
 
     def _set_tasks_completed(self, targets: list[dict], done: bool) -> None:
-        if not self.vault_root:
-            return
-        targets_by_path: dict[str, list[dict]] = {}
+        self._apply_task_mutation(self._tasks_for_targets(targets), status="done" if done else "todo")
+
+    def _tasks_for_targets(self, targets):
+        tasks = []
         for target in targets:
-            path = target.get("path")
-            if not path:
-                continue
-            rel_path = str(path)
-            if not rel_path.startswith("/"):
-                rel_path = "/" + rel_path.lstrip("/")
-            targets_by_path.setdefault(rel_path, []).append(target)
-        for rel_path, items in targets_by_path.items():
-            file_path = Path(self.vault_root) / rel_path.lstrip("/")
-            if not file_path.exists():
-                continue
-            try:
-                lines = file_path.read_text(encoding="utf-8").splitlines(keepends=True)
-            except Exception:
+            task = target.get("task")
+            if not task and not self.http and self.vault_root:
+                source = Path(self.vault_root) / str(target.get("path") or "").lstrip("/")
                 try:
-                    lines = file_path.read_text(errors="ignore").splitlines(keepends=True)
-                except Exception:
-                    continue
-            changed = False
-            for target in items:
-                line_num = target.get("line") or 1
-                try:
-                    line_idx = int(line_num) - 1
-                except (TypeError, ValueError):
-                    line_idx = 0
-                if line_idx < 0 or line_idx >= len(lines):
-                    continue
-                original = lines[line_idx]
-                updated = self._update_task_line_checkbox(original, done)
-                if updated != original:
-                    lines[line_idx] = updated
-                    changed = True
-            if not changed:
-                continue
-            try:
-                new_content = "".join(lines)
-                file_path.write_text(new_content, encoding="utf-8")
-            except Exception:
-                continue
-            try:
-                indexer.index_page(rel_path, new_content)
-            except Exception:
-                pass
-        self._invalidate_task_cache()
-        self._single_shot_ui(200, self._update_insights_for_selection)
-        self.tasksUpdated.emit()
+                    content = source.read_text(encoding="utf-8")
+                    task = next((row for row in indexer.extract_tasks(target["path"], content)
+                                 if row.get("line") == target.get("line")), None)
+                except OSError:
+                    pass
+            if task:
+                tasks.append(dict(task, path=target["path"], line=target["line"]))
+        return tasks
 
     def _update_insights(self, date: QDate, current_path: Optional[str] = None) -> None:
         self.open_journal_button.setEnabled(bool(self.vault_root) and date.isValid())
@@ -4932,6 +4983,7 @@ class CalendarPanel(QWidget):
         if not item.isSelected():
             self.tasks_due_list.clearSelection()
             item.setSelected(True)
+        self.tasks_due_list.setCurrentItem(item, 0, QItemSelectionModel.NoUpdate)
         if col == due_idx or (start_idx is not None and col == start_idx):
             targets = self._collect_task_date_targets()
             if not targets:
@@ -4946,20 +4998,163 @@ class CalendarPanel(QWidget):
         targets = self._collect_task_date_targets()
         if not targets:
             return
-        any_done = any((t.get("task") or {}).get("status") == "done" for t in targets)
-        any_open = any((t.get("task") or {}).get("status") != "done" for t in targets)
-        menu = QMenu(self)
-        apply_menu_theme(menu, self.tasks_due_list)
-        if any_open:
-            menu.addAction("Mark Complete").triggered.connect(
-                lambda: self._set_tasks_completed(targets, True)
-            )
-        if any_done:
-            menu.addAction("Reopen Task").triggered.connect(
-                lambda: self._set_tasks_completed(targets, False)
-            )
+        menu = self._build_task_context_menu(targets)
         if menu.actions():
             menu.exec(self.tasks_due_list.viewport().mapToGlobal(pos))
+
+    @property
+    def task_tree(self):
+        return self.tasks_due_list
+
+    @property
+    def _http_client(self):
+        return self.http
+
+    @property
+    def _available_tags(self):
+        return {tag for _, tasks in self._api_task_cache.values()
+                for task in tasks for tag in normalized_tags(task.get("tags"))}
+
+    def _collect_task_targets(self):
+        return self._collect_task_date_targets()
+
+    def _open_task_editor(self, *, focus_field=None):
+        position = self._capture_task_position() if self.tasks_due_list.hasFocus() else None
+        try:
+            super()._open_task_editor(focus_field=focus_field)
+        finally:
+            self._single_shot_ui(0, self._restore_task_list_focus)
+            self.taskEditorClosed.emit(position)
+
+    def _visible_items(self):
+        items = []
+        iterator = QTreeWidgetItemIterator(self.tasks_due_list)
+        while iterator.value():
+            item = iterator.value()
+            if item.data(0, PATH_ROLE) and not item.isHidden():
+                parent = item.parent()
+                if parent is None or (parent.isExpanded() and not parent.isHidden()):
+                    items.append(item)
+            iterator += 1
+        return items
+
+    def _capture_task_position(self):
+        items = self._visible_items()
+        current = self.tasks_due_list.currentItem()
+        def key(item):
+            task = item.data(0, Qt.UserRole) or {}
+            return str(task.get("id") or (str(task.get("path")) + ":" + str(task.get("line"))))
+        return dict(current=key(current) if current in items else None,
+                    selected={key(item) for item in self.tasks_due_list.selectedItems() if item in items},
+                    index=items.index(current) if current in items else 0,
+                    count=len(items),
+                    scroll=self.tasks_due_list.verticalScrollBar().value(),
+                    horizontal=self.tasks_due_list.horizontalScrollBar().value(),
+                    focused=self.tasks_due_list.hasFocus())
+
+    def _restore_task_position(self, position):
+        items = self._visible_items()
+        if not items or not position["current"]:
+            return
+        def key(item):
+            task = item.data(0, Qt.UserRole) or {}
+            return str(task.get("id") or (str(task.get("path")) + ":" + str(task.get("line"))))
+        current = next((item for item in items if key(item) == position["current"]), None)
+        index = items.index(current) if current else min(position["index"], len(items) - 1)
+        if self._advance_after_refresh and (current or len(items) >= position["count"]):
+            index = min(index + 1, len(items) - 1)
+        current = items[index]
+        self.tasks_due_list.setCurrentItem(current, 0, QItemSelectionModel.NoUpdate)
+        for item in items:
+            item.setSelected(key(item) in position["selected"])
+        if not self.tasks_due_list.selectedItems() or self._advance_after_refresh:
+            self.tasks_due_list.clearSelection()
+            current.setSelected(True)
+        self._advance_after_refresh = False
+        self.tasks_due_list.verticalScrollBar().setValue(position["scroll"])
+        self.tasks_due_list.horizontalScrollBar().setValue(position["horizontal"])
+        if position["focused"]:
+            self.tasks_due_list.setFocus(Qt.OtherFocusReason)
+
+    def _update_task_summary(self, tasks):
+        today = Date.today()
+        overdue = sum(1 for task in tasks if (due := self._parse_date(task.get("due") or "")) and due < today)
+        self.task_summary_label.setText(f"Tasks - open {len(tasks)} • overdue {overdue}")
+        self.task_summary_label.setToolTip("Counts for the tasks shown, with overdue dates relative to today")
+
+    def _show_mutation_error(self, exc):
+        QMessageBox.warning(self, "Task update blocked", str(exc))
+
+    def _apply_task_mutation(self, tasks, *, restore_list_focus=True, **changes):
+        if not tasks:
+            return False
+        vault = self.vault_root or config.get_active_vault()
+        if not vault:
+            return False
+        paths = sorted({"/" + str(task.get("path") or "").lstrip("/") for task in tasks})
+        self.taskDatesWillApply.emit(paths)
+        position = self._capture_task_position()
+        position["focused"] = restore_list_focus
+        try:
+            if self.http:
+                response = self.http.post("/api/tasks/mutate", json={
+                    "targets": [self._mutation_target_payload(task) for task in tasks], **changes})
+                response.raise_for_status()
+                result = response.json()
+                paths = list(result.get("paths") or ([] if result.get("removed_stale") else paths))
+                self._last_undo_id = result.get("undo_id")
+                self._last_undo_receipt = None
+            else:
+                receipt = {"before": {}, "after": {}}
+                paths = []
+                selected_ids = {task.get("id") for task in tasks if task.get("id")}
+                for task in tasks:
+                    if changes.get("delete") and task.get("parent") in selected_ids:
+                        continue
+                    result = mutate_task(Path(vault), TaskMutationTarget(**self._mutation_target_payload(task)), **changes)
+                    paths.extend(result.get("paths") or [])
+                    for path, content in (result.get("before") or {}).items():
+                        receipt["before"].setdefault(path, content)
+                    receipt["after"].update(result.get("after") or {})
+                self._last_undo_receipt = receipt if receipt["before"] else None
+                self._last_undo_id = None
+            self._pending_task_position = position
+            if paths:
+                self.taskDatesApplied.emit(list(dict.fromkeys(paths)))
+            self.refresh_tasks()
+            self.tasksUpdated.emit()
+            if restore_list_focus:
+                self.tasks_due_list.setFocus(Qt.OtherFocusReason)
+                self._single_shot_ui(0, self._restore_task_list_focus)
+            return True
+        except Exception as exc:
+            self._show_mutation_error(exc)
+            return False
+
+    def _restore_task_list_focus(self):
+        # Popup dismissal settles after exec() returns; restore the list then.
+        if QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
+            self.window().activateWindow()
+            self.tasks_due_list.setFocus(Qt.OtherFocusReason)
+
+    def _undo_last_mutation(self):
+        if not self._last_undo_id and not self._last_undo_receipt:
+            return
+        try:
+            if self.http and self._last_undo_id:
+                response = self.http.post(f"/api/tasks/undo/{self._last_undo_id}")
+                response.raise_for_status()
+                result = response.json()
+            else:
+                result = undo_file_mutation(Path(self.vault_root), self._last_undo_receipt)
+            self._last_undo_id = None
+            self._last_undo_receipt = None
+            self._pending_task_position = self._capture_task_position()
+            self.taskDatesApplied.emit(result.get("paths") or [])
+            self.refresh_tasks()
+            self.tasksUpdated.emit()
+        except Exception as exc:
+            self._show_mutation_error(exc)
 
     def _restore_expanded_paths(self, root: QTreeWidgetItem, expanded_paths: set[str]) -> None:
         def _walk(item: QTreeWidgetItem) -> None:

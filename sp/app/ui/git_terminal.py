@@ -18,6 +18,7 @@ class GitTerminalWriter:
     def __init__(self, output):
         self.output = output
         self.pending = ""
+        self.carriage_return_pending = False
         self.format = self._default_format()
 
     @staticmethod
@@ -76,6 +77,22 @@ class GitTerminalWriter:
                         self.format.setBackground(color)
             index += 1
 
+    def _insert_text(self, cursor, text):
+        for part in re.split(r"(\r|\n)", text):
+            if part == "\r":
+                self.carriage_return_pending = True
+            elif part == "\n":
+                self.carriage_return_pending = False
+                cursor.movePosition(QTextCursor.EndOfBlock)
+                cursor.insertText("\n", self.format)
+            elif part:
+                if self.carriage_return_pending:
+                    cursor.movePosition(QTextCursor.StartOfBlock)
+                    cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+                    cursor.removeSelectedText()
+                    self.carriage_return_pending = False
+                cursor.insertText(part, self.format)
+
     def append(self, text):
         text = self.pending + text
         self.pending = ""
@@ -88,7 +105,7 @@ class GitTerminalWriter:
             end = len(text) if escape < 0 else escape
             if end > position:
                 chunk = text[position:end]
-                cursor.insertText(chunk, self.format)
+                self._insert_text(cursor, chunk)
                 plain.append(chunk)
             if escape < 0:
                 break

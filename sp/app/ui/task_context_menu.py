@@ -3,6 +3,7 @@
 from PySide6.QtWidgets import QMenu
 
 from .theme import apply_menu_theme
+from .keyboard_shortcuts import shortcut_hint
 
 
 def build_task_context_menu(parent, targets, dispatch, *, undo_available=False, theme_anchor=None):

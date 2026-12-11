@@ -2745,6 +2745,37 @@ def _save_vault_int_setting(key: str, value: int) -> None:
         return
 
 
+def load_calendar_task_tag_filter() -> tuple[set[str], bool]:
+    """Return the calendar's tag selection for the active vault."""
+    conn = _get_conn()
+    if not conn:
+        return set(), False
+    try:
+        row = conn.execute("SELECT value FROM kv WHERE key = 'calendar_task_tag_filter'").fetchone()
+        state = json.loads(row[0]) if row else {}
+        tags = state.get("tags", [])
+        selected = {tag.strip().lstrip("@") for tag in tags
+                    if isinstance(tag, str) and tag.strip().lstrip("@")} if isinstance(tags, list) else set()
+        return selected, bool(state.get("untagged", False))
+    except (sqlite3.OperationalError, ValueError, TypeError, AttributeError):
+        return set(), False
+
+
+def save_calendar_task_tag_filter(tags: Iterable[str], untagged: bool) -> None:
+    """Persist calendar filters independently of the Tasks panel."""
+    conn = _get_conn()
+    if not conn:
+        return
+    state = {"tags": sorted({tag.strip().lstrip("@") for tag in tags if tag.strip().lstrip("@")}),
+             "untagged": bool(untagged)}
+    try:
+        conn.execute("REPLACE INTO kv(key, value) VALUES(?, ?)",
+                     ("calendar_task_tag_filter", json.dumps(state)))
+        conn.commit()
+    except sqlite3.OperationalError:
+        return
+
+
 def load_homebase_auto_sync(default: bool = True) -> bool:
     """Return Homebase auto-sync setting for the active vault."""
     conn = _get_conn()

@@ -361,7 +361,10 @@ def test_image_keyboard_zoom(qtbot, image_path, target_name, modifier):
     assert window.canvas.annotations == []
 
 
-def test_open_image_editor_focuses_image_for_immediate_navigation(qtbot, qapp, image_path):
+def test_open_image_editor_focuses_image_for_immediate_navigation(qtbot, qapp, image_path, monkeypatch):
+    # Exercise the in-process widget here; native macOS process activation has
+    # its own integration test and cannot expose a QWidget in this process.
+    monkeypatch.setattr(module.sys, "platform", "linux")
     window = module.open_image_editor(image_path)
     qtbot.addWidget(window)
     qapp.setActiveWindow(window)
@@ -369,6 +372,56 @@ def test_open_image_editor_focuses_image_for_immediate_navigation(qtbot, qapp, i
     assert qapp.focusWidget() in (window.scroll, window.scroll.viewport(), window.canvas)
     QTest.keyClick(qapp.focusWidget(), Qt.Key_K, Qt.ControlModifier | Qt.ShiftModifier)
     assert window.zoom == pytest.approx(1.2)
+
+
+@pytest.mark.parametrize("tool", ["Line", "Arrow", "Highlight", "Pixelate"])
+@pytest.mark.parametrize("end", [QPoint(140, 70), QPoint(70, 140)])
+@pytest.mark.parametrize("straight", [False, True])
+def test_shift_drag_constrains_annotations_and_keeps_freehand_optional(qtbot, qapp, image_path, tool, end, straight):
+    from PySide6.QtCore import QEvent
+
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    canvas = window.canvas
+    canvas._set_tool(tool)
+    modifiers = Qt.ShiftModifier if straight else Qt.NoModifier
+    QTest.mousePress(canvas, Qt.LeftButton, modifiers, pos=QPoint(50, 50))
+    middle = QPointF(85, 95)
+    qapp.sendEvent(canvas, QMouseEvent(QEvent.MouseMove, middle, middle,
+                                      Qt.NoButton, Qt.LeftButton, modifiers))
+    QTest.mouseRelease(canvas, Qt.LeftButton, modifiers, pos=end)
+    annotation = canvas.annotations[-1]
+    expected = QPointF(end)
+    if straight:
+        expected = QPointF(end.x(), 50) if end.x() > end.y() else QPointF(50, end.y())
+    assert annotation[1] == QPointF(50, 50)
+    assert annotation[2] == expected
+    if tool in ("Highlight", "Pixelate"):
+        points = annotation[4].points
+        assert points == ((QPointF(50, 50), expected) if straight
+                          else (QPointF(50, 50), middle, QPointF(end)))
+    canvas.undo()
+    assert canvas.annotations == []
+
+
+def test_pressing_and_releasing_shift_during_highlight_restores_freehand(qtbot, qapp, image_path):
+    from PySide6.QtCore import QEvent
+
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    canvas = window.canvas
+    canvas._set_tool("Highlight")
+    QTest.mousePress(canvas, Qt.LeftButton, pos=QPoint(50, 50))
+    for point in (QPointF(85, 95), QPointF(140, 70)):
+        qapp.sendEvent(canvas, QMouseEvent(QEvent.MouseMove, point, point,
+                                          Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+    QTest.keyPress(canvas, Qt.Key_Shift)
+    assert canvas._stroke_payload().points == (QPointF(50, 50), QPointF(140, 50))
+    QTest.keyRelease(canvas, Qt.Key_Shift)
+    assert canvas._stroke_payload().points == (QPointF(50, 50), QPointF(85, 95), QPointF(140, 70))
+    QTest.mouseRelease(canvas, Qt.LeftButton, pos=QPoint(140, 70))
+    assert canvas.annotations[-1][2] == QPointF(140, 70)
+    canvas.undo()
 
 
 def test_image_focus_is_only_set_on_first_show(qtbot, qapp, image_path):

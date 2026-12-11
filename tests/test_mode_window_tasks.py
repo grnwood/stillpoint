@@ -24,7 +24,10 @@ def task_mode(qtbot, monkeypatch, request):
     panel = TaskPanel()
     qtbot.addWidget(panel)
     monkeypatch.setattr(panel, "_schedule_mutation_refresh", lambda **kwargs: None)
-    owner.right_panel = SimpleNamespace(task_panel=panel)
+    owner._calendar_refreshes = []
+    owner.right_panel = SimpleNamespace(task_panel=panel,
+        refresh_calendar_tasks=lambda: owner._calendar_refreshes.append("tab"))
+    owner._refresh_detached_calendar_panels = lambda: owner._calendar_refreshes.append("detached")
     owner.current_path = "/Page/Page.md"
     owner._dirty_flag = False
     owner._suspend_autosave = False
@@ -151,6 +154,7 @@ def test_main_task_status_changes_do_not_reload_or_reset_buffer(task_mode, monke
         assert owner.editor.textCursor().position() == position
         assert owner.editor.verticalScrollBar().value() == scroll
     assert owner.editor.to_markdown().startswith("Introduction\n- [ ] Main task\n")
+    assert owner._calendar_refreshes == ["tab", "detached"] * 2
     assert not owner._pending_task_editor_reload_paths
     assert [call[0] for call in calls if isinstance(call, tuple)] == ["/api/tasks/mutate"] * 2
 

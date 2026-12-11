@@ -31,6 +31,7 @@ from sp.server.adapters.files import PAGE_SUFFIX
 from .task_style import contrast_text_color
 from .picker_dialog import PickerDialog
 from .theme import theme_value
+from .date_input import DateInputCompletion
 
 WEEKDAY_MAP = {
     "mon": 0, "monday": 0,
@@ -506,6 +507,7 @@ class DateInsertDialog(PickerDialog):
         self.calendar.selectionChanged.connect(self._on_calendar_changed)
         self.calendar.activated.connect(self._on_calendar_activated)
         self.date_edit.textChanged.connect(self._on_text_changed)
+        self._date_completion = DateInputCompletion(self.date_edit, self._resolve_date_input)
         self.date_edit.returnPressed.connect(self._try_accept)
         self.weekdays_only.toggled.connect(self._on_constraints_changed)
         self.date_edit.installEventFilter(self)
@@ -569,16 +571,30 @@ class DateInsertDialog(PickerDialog):
         self.accept()
 
     def _on_text_changed(self, text: str) -> None:
-        parsed = parse_human_date(text, date.today(), self.weekdays_only.isChecked())
+        try:
+            parsed = parse_human_date(text, date.today(), self.weekdays_only.isChecked())
+        except (ValueError, OverflowError):
+            parsed = None
         if parsed:
-            self._apply_date(parsed)
+            # Preview immediately, but allow the user to finish longer words
+            # such as "monday" before replacing a recognized "mon" prefix.
+            self._valid_date = parsed
+            self.calendar.blockSignals(True)
+            self.calendar.setSelectedDate(QDate(parsed.year, parsed.month, parsed.day))
+            self.calendar.blockSignals(False)
         else:
             self._set_invalid()
+
+    def _resolve_date_input(self, text):
+        parsed = parse_human_date(text, date.today(), self.weekdays_only.isChecked())
+        return parsed.isoformat() if parsed else None
 
     def _on_constraints_changed(self) -> None:
         current_text = self.date_edit.text()
         if current_text:
             self._on_text_changed(current_text)
+            if self._valid_date:
+                self._apply_date(self._valid_date)
         else:
             self._set_invalid()
 
@@ -608,6 +624,7 @@ class DateInsertDialog(PickerDialog):
         self.date_edit.blockSignals(False)
         self.date_edit.setStyleSheet(self._default_style)
         self._restore_edit_focus()
+        self.date_edit.selectAll()
 
         if update_calendar:
             self.calendar.blockSignals(True)

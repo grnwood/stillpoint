@@ -189,7 +189,7 @@ class QuickCaptureHost(QObject):
             result.update(received=True, value=unpack(message.get("result")))
             loop.quit()
 
-    def request(self, action, *args):
+    def request(self, action, *args, disable_window=True):
         identifier = uuid.uuid4().hex
         result, loop = {}, QEventLoop(self)
         self.pending[identifier] = (result, loop)
@@ -197,7 +197,8 @@ class QuickCaptureHost(QObject):
         timer.setSingleShot(True)
         timer.timeout.connect(loop.quit)
         self.channel.socket.disconnected.connect(loop.quit)
-        self.window.setEnabled(False)
+        if disable_window:
+            self.window.setEnabled(False)
         try:
             self.channel.send(dict(type="request", id=identifier, action=action, args=pack(args)))
             timer.start(30000)
@@ -206,7 +207,8 @@ class QuickCaptureHost(QObject):
             return result.get("value") if result.get("received") else {"ok": False, "error": "Capture did not receive a reply. Check the destination before retrying."}
         finally:
             self.pending.pop(identifier, None)
-            self.window.setEnabled(True)
+            if disable_window:
+                self.window.setEnabled(True)
             self.channel.socket.disconnected.disconnect(loop.quit)
             loop.deleteLater()
 

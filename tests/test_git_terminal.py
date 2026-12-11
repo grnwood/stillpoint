@@ -31,3 +31,24 @@ def test_terminal_supports_git_custom_extended_colors_and_ignores_cursor_codes(q
     assert output.toPlainText() == "indexed rgb"
     assert output.document().find("indexed").charFormat().foreground().color().name() == "#ff0000"
     assert output.document().find("rgb").charFormat().foreground().color().name() == "#0c2238"
+
+
+def test_transfer_progress_replaces_current_line_across_chunks(qtbot):
+    output = QPlainTextEdit()
+    qtbot.addWidget(output)
+    writer = GitTerminalWriter(output)
+    plain = writer.append("Pushing…\nWriting objects: 10%\r")
+    assert output.toPlainText().endswith("Writing objects: 10%")
+    plain += writer.append("\x1b[32mWriting objects: 100%\x1b[0m\r")
+    plain += writer.append("\nDone\n")
+    assert output.toPlainText() == "Pushing…\nWriting objects: 100%\nDone\n"
+    assert plain == "Pushing…\nWriting objects: 10%\rWriting objects: 100%\r\nDone\n"
+    assert output.document().find("Writing objects").charFormat().foreground().color().name() == "#98c379"
+
+
+def test_terminal_replaces_shorter_progress_and_preserves_crlf(qtbot):
+    output = QPlainTextEdit()
+    qtbot.addWidget(output)
+    writer = GitTerminalWriter(output)
+    writer.append("a long progress message\rdone\r\nnext\r\n")
+    assert output.toPlainText() == "done\nnext\n"

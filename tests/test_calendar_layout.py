@@ -39,6 +39,24 @@ def test_narrow_calendar_stacks_content_without_hiding_tasks(panel):
     assert panel.journal_tabs.isVisible()
 
 
+def test_reference_months_are_smaller_separated_and_hide_when_narrow(panel):
+    panel.resize(1400, 900)
+    QTest.qWait(50)
+    panel.update_calendar_layout()
+    assert panel._show_three_calendars
+    assert all(separator.isVisible() for separator in panel.calendar_separators)
+    assert panel.prev_calendar.font().pointSize() < panel.calendar.font().pointSize()
+    assert panel.next_calendar.font().pointSize() < panel.calendar.font().pointSize()
+    assert not panel.prev_calendar.isEnabled()
+    assert not panel.next_calendar.isEnabled()
+    assert panel.prev_calendar_hint.text() == "Reference only"
+    assert panel.next_calendar_hint.text() == "Reference only"
+    panel.resize(408, 900)
+    QTest.qWait(50)
+    assert not panel._show_three_calendars
+    assert all(not separator.isVisible() for separator in panel.calendar_separators)
+
+
 def test_month_controls_navigate_and_today_resets_selection(panel):
     panel.set_calendar_date(2026, 11, 20)
     panel.next_month_button.click()

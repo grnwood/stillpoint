@@ -1925,6 +1925,7 @@ class MarkdownEditor(QTextEdit):
         # text repaint.  The tuple contains only immutable Python data and a
         # generation token; no Qt object crosses an asynchronous boundary.
         self._pending_image_hydration: Optional[tuple[str, float, int]] = None
+        self._pressed_image = None
         self._hr_refresh_retry_pending = False
         self.destroyed.connect(self._on_editor_destroyed)
         self._connect_document_signals(self.document())
@@ -7085,10 +7086,15 @@ class MarkdownEditor(QTextEdit):
 
         # Single click on links to activate them
         if event.button() == Qt.LeftButton:
+            image_hit = self._image_at_position(event.pos())
+            self._pressed_image = (
+                QTextImageFormat(image_hit[1]), QPoint(event.pos()), time.monotonic(),
+                self.document().revision(), self.current_load_token(),
+            ) if image_hit else None
             cursor = self.cursorForPosition(event.pos())
             md_info = self._markdown_link_at_cursor(cursor)
             link = md_info[3] if md_info else self._link_under_cursor(cursor)
-            if link and self._page_navigation_enabled:
+            if not image_hit and link and self._page_navigation_enabled:
                 self._activate_link(link)
                 event.accept()
                 return
@@ -7106,13 +7112,31 @@ class MarkdownEditor(QTextEdit):
             self._animate_cursor_scroll(start_scroll_value, target)
 
     def mouseDoubleClickEvent(self, event):  # type: ignore[override]
+        if event.button() != Qt.LeftButton:
+            super().mouseDoubleClickEvent(event)
+            return
         hit = self._image_at_position(event.pos())
+        pressed = self._pressed_image
+        self._pressed_image = None
+        if pressed is not None:
+            fmt, point, started, revision, load_token = pressed
+            # The first click smoothly centers an image row. Keep its target
+            # even when that animation moves the image before the second click.
+            if (time.monotonic() - started <= QApplication.doubleClickInterval() / 1000
+                    and (event.pos() - point).manhattanLength() <= QApplication.startDragDistance()
+                    and revision == self.document().revision()
+                    and load_token == self.current_load_token()):
+                hit = (None, fmt)
         if hit:
+            self._stop_cursor_scroll_animation()
             _, fmt = hit
             original = fmt.property(IMAGE_PROP_ORIGINAL) or fmt.name()
             resolved = self._resolve_image_path(str(original))
             if resolved and resolved.exists():
                 self._open_image_editor(resolved, str(original))
+            else:
+                self._status_message("Image file is unavailable.")
+            event.accept()
             return
         
         # Check if double-clicking on a checkbox and toggle it
@@ -11225,83 +11249,36 @@ class MarkdownEditor(QTextEdit):
 
     def _image_at_position(self, pos: Optional[QPoint]) -> Optional[tuple[QTextCursor, QTextImageFormat]]:
         """Return the image under the given viewport position, if any."""
-        if pos is None:
-            cursor = self.textCursor()
-        else:
-            cursor = self.cursorForPosition(pos)
-
-        def _scan_block(block) -> Optional[tuple[QTextCursor, QTextImageFormat]]:
-            if not block or not block.isValid():
-                return None
-            layout = block.layout()
-            doc_layout = self.document().documentLayout()
-            block_rect = QRectF()
-            if doc_layout is not None:
-                try:
-                    block_rect = doc_layout.blockBoundingRect(block)
-                except Exception:
-                    block_rect = QRectF()
-            h_scroll = self.horizontalScrollBar().value() if self.horizontalScrollBar() else 0
-            v_scroll = self.verticalScrollBar().value() if self.verticalScrollBar() else 0
-            content_offset = QPointF(h_scroll, v_scroll)
-            it = block.begin()
-            while not it.atEnd():
-                fragment = it.fragment()
-                if fragment.isValid():
-                    fmt = fragment.charFormat()
-                    if fmt.isImageFormat():
-                        img_fmt = fmt.toImageFormat()
-                        img_cursor = QTextCursor(self.document())
-                        img_cursor.setPosition(fragment.position())
-                        width = float(img_fmt.width() or 0)
-                        height = float(img_fmt.height() or 0)
-                        rect = QRectF()
-                        if layout is not None and width > 0 and height > 0:
-                            try:
-                                pos_in_block = max(0, fragment.position() - block.position())
-                                line = layout.lineForTextPosition(pos_in_block)
-                                if line.isValid():
-                                    x = line.cursorToX(pos_in_block)
-                                    y = line.y()
-                                    rect = QRectF(
-                                        block_rect.left() + x,
-                                        block_rect.top() + y,
-                                        width,
-                                        height,
-                                    )
-                            except Exception:
-                                rect = QRectF()
-                        if rect.isNull() or rect.isEmpty():
-                            rect = QRectF(self.cursorRect(img_cursor))
-                        rect = rect.translated(-content_offset)
-                        if pos is None or rect.contains(QPointF(pos)):
-                            return img_cursor, img_fmt
-                it += 1
-            return None
-
-        block = cursor.block()
-        hit = _scan_block(block)
-        if hit:
-            return hit
-        # Check neighboring blocks to avoid mis-targeting stacked images.
+        document = self.document()
         if pos is not None:
-            hit = _scan_block(block.previous())
-            if hit:
-                return hit
-            hit = _scan_block(block.next())
-            if hit:
-                return hit
+            # cursorForPosition() snaps to nearby text, including the image
+            # when the pointer is in blank space beside it. Ask the layout for
+            # an exact hit, using document coordinates only once.
+            layout = document.documentLayout()
+            if layout is None:
+                return None
+            position = QPointF(pos) + QPointF(
+                self.horizontalScrollBar().value(), self.verticalScrollBar().value()
+            )
+            hit = layout.hitTest(position, Qt.ExactHit)
+            if hit < 0:
+                return None
+            cursor = QTextCursor(document)
+            cursor.setPosition(hit)
+            cursor.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor)
+            fmt = cursor.charFormat()
+            cursor.setPosition(hit)
+            return (cursor, fmt.toImageFormat()) if fmt.isImageFormat() else None
 
-        # Fallback to character format checks.
-        fmt = cursor.charFormat()
-        if fmt.isImageFormat():
-            return cursor, fmt.toImageFormat()
-        if cursor.position() > 0:
-            probe = QTextCursor(cursor)
-            probe.movePosition(QTextCursor.Left, QTextCursor.MoveAnchor, 1)
-            fmt = probe.charFormat()
-            if fmt.isImageFormat():
-                return probe, fmt.toImageFormat()
+        cursor = self.textCursor()
+        iterator = cursor.block().begin()
+        while not iterator.atEnd():
+            fragment = iterator.fragment()
+            if fragment.isValid() and fragment.charFormat().isImageFormat():
+                image_cursor = QTextCursor(document)
+                image_cursor.setPosition(fragment.position())
+                return image_cursor, fragment.charFormat().toImageFormat()
+            iterator += 1
         return None
 
     def _find_image_by_name(self, image_name: str) -> Optional[tuple[QTextCursor, QTextImageFormat]]:
