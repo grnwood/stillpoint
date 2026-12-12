@@ -189,6 +189,20 @@ def test_focus_border_follows_mouse_focus_and_vault_color_without_layout_changes
     assert panel.main_splitter.sizes() == size
 
 
+def test_clicking_date_restores_keyboard_focus_after_journal_opens(panel):
+    panel.headings_list.setFocus()
+    panel.dateActivated.connect(lambda *_: panel.subpage_list.setFocus())
+    view = panel.calendar_view
+    position = view.visualRect(view.currentIndex()).center()
+    clicked_date = panel._date_from_pos(position)
+    assert clicked_date.isValid()
+
+    QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=position)
+    assert view.hasFocus()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_L)
+    assert panel.calendar.selectedDate() == clicked_date.addDays(1)
+
+
 def test_calendar_navigation_overrides_conflicting_window_shortcut(panel):
     calls = []
     shortcut = QShortcut(QKeySequence("J"), panel)

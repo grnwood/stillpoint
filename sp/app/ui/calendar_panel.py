@@ -338,7 +338,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         self._page_text_provider: Optional[Callable[[Optional[str]], str]] = None
         self._ai_last_markdown: str = ""
         self._recent_fetch_guard: int = 0
-        self._recent_pending_params: Optional[tuple[list[QDate], Optional[str], bool]] = None
+        self._recent_pending_dates: list[QDate] = []
         self._recent_fetching: bool = False
         self._recent_data_loaded: bool = False
         self._activity_last_markdown: str = ""
@@ -2269,6 +2269,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         self.activity_scope_combo.addItem("Edited + Created", "both")
         self.activity_scope_combo.addItem("Edited only", "edited")
         self.activity_scope_combo.addItem("Created only", "created")
+        self.activity_scope_combo.addItem("Viewed only", "viewed")
         self.activity_scope_combo.currentIndexChanged.connect(lambda _: self._on_activity_filter_changed())
         self.activity_print_btn = QToolButton()
         self.activity_print_btn.setIcon(self._load_svg_icon("print.svg", QSize(20, 20)))
@@ -2781,6 +2782,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
 
         if not is_shift:
             self.dateActivated.emit(date.year(), date.month(), date.day())
+        self.focus_calendar_input()
         self._schedule_selection_detail_refresh(date)
 
     def _selected_dates_for_tasks(self) -> list[QDate]:
@@ -3422,6 +3424,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
                     self._suppress_next_click = True
                     if not is_shift:
                         self.dateActivated.emit(date.year(), date.month(), date.day())
+                    self.focus_calendar_input()
                     self._schedule_selection_detail_refresh(date)
                     return True
             # Double-click: open/create day's page and remove any multi-day filter
@@ -3617,6 +3620,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
     def _update_insights_for_selection(self, current_path: Optional[str] = None) -> None:
         """Update insights based on the current multi-selection."""
         dates_for_tasks = self._selected_dates_for_tasks()
+        self._populate_recent_modified(dates_for_tasks)
         # Update the due-tasks list first so insight counts reflect the visible rows
         self._update_due_tasks(dates_for_tasks)
         if self._ai_enabled:
@@ -3717,8 +3721,6 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
             pass
         self._set_insight_counts(entries_count)
         self._set_insight_tags(unique_tags)
-        # Populate recently edited for selected dates
-        self._populate_recent_modified(dates, current_path=current_path, expand_single=False)
         if current_path:
             for idx in range(self.subpage_list.count()):
                 it = self.subpage_list.item(idx)
@@ -3894,7 +3896,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         if combo is None:
             return "both"
         mode = str(combo.currentData() or "both").strip().lower()
-        return mode if mode in {"both", "edited", "created"} else "both"
+        return mode if mode in {"both", "edited", "created", "viewed"} else "both"
 
     def _activity_scope_label(self) -> str:
         mode = self._activity_scope_mode()
@@ -3902,6 +3904,8 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
             return "edited pages"
         if mode == "created":
             return "created pages"
+        if mode == "viewed":
+            return "viewed pages"
         return "edited and created pages"
 
     def _on_activity_filter_changed(self) -> None:
@@ -3957,7 +3961,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
                 label = str(row.get("label") or Path(path).stem or path)
                 friendly_time = str(row.get("friendly_time") or "time unknown")
                 event = str(row.get("event") or "updated").lower()
-                event_label = "Created" if event == "created" else "Updated"
+                event_label = {"created": "Created", "viewed": "Viewed"}.get(event, "Edited")
                 safe_href = html.escape(path, quote=True)
                 html_items.append(
                     f"<li><a href=\"{safe_href}\">{html.escape(label)}</a> "
@@ -4024,11 +4028,12 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
             path = "/" + path.lstrip("/")
         self.pageActivated.emit(path)
 
-    def _populate_recent_modified(self, dates: list[QDate], *, current_path: Optional[str], expand_single: bool) -> None:
+    def _populate_recent_modified(self, dates: list[QDate]) -> None:
         """Populate recent_list using the activity API."""
         self.recent_list.clear()
         selection_key = (self._activity_scope_mode(),) + self._selection_key(dates)
         if not self.vault_root or not dates:
+            self._recent_pending_dates = []
             self._activity_selection_label = ""
             self._activity_selection_key = ()
             self._activity_entries = []
@@ -4041,7 +4046,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
             self._activity_entries = []
             self._recent_data_loaded = False
         # Store parameters for explicit loading action.
-        self._recent_pending_params = (dates, current_path, expand_single)
+        self._recent_pending_dates = dates
         if not self._recent_data_loaded:
             self._render_activity_prompt()
 
@@ -4870,8 +4875,6 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
             item.setData(PATH_ROLE, rel)
             item.setToolTip(f"{short}\n{rel}")
             self.subpage_list.addItem(item)
-        # Recently edited pages for the selected day (±1 day window)
-        self._populate_recent_modified([date], current_path=current_path, expand_single=True)
         # Highlight current page if provided
         if current_path:
             # Try headings first
@@ -4912,20 +4915,20 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
     
     def _load_recent_data(self) -> None:
         """Load activity pages data."""
-        if self._recent_fetching or not self._recent_pending_params:
+        if self._recent_fetching or not self._recent_pending_dates:
             return
 
         # Mark as loading and show "Fetching data..."
         self._recent_fetching = True
         self._recent_data_loaded = True
-        dates, current_path, expand_single = self._recent_pending_params
+        dates = self._recent_pending_dates
         self.recent_list.clear()
         self._render_activity_prompt("Fetching activity…")
         
         # Use QTimer to allow UI to update before blocking call
-        self._single_shot_ui(0, lambda: self._do_fetch_recent(dates, current_path, expand_single))
+        self._single_shot_ui(0, lambda: self._do_fetch_recent(dates))
     
-    def _do_fetch_recent(self, dates: list[QDate], current_path: Optional[str], expand_single: bool) -> None:
+    def _do_fetch_recent(self, dates: list[QDate]) -> None:
         """Actually fetch the recent data (called via timer to avoid blocking UI)."""
         self.recent_list.clear()
         self._activity_entries = []
@@ -4933,11 +4936,6 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         if not self.vault_root or not dates:
             self._recent_fetching = False
             return
-        
-        if expand_single and len(dates) == 1:
-            d = dates[0]
-            span = [d.addDays(-1), d, d.addDays(1)]
-            dates = span
         
         # Derive min/max ISO date strings
         try:
@@ -4951,23 +4949,12 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         
         try:
             mode = self._activity_scope_mode()
-            try:
-                resp = self.http.post(
-                    f"{self.api_base}/api/files/activity",
-                    json={"start_date": start_str, "end_date": end_str, "mode": mode},
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                items = data.get("items", [])
-            except Exception:
-                # Backward compatibility with older servers.
-                resp = self.http.post(
-                    f"{self.api_base}/api/files/modified",
-                    json={"start_date": start_str, "end_date": end_str},
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                items = data.get("items", [])
+            resp = self.http.post(
+                f"{self.api_base}/api/files/activity",
+                json={"start_date": start_str, "end_date": end_str, "mode": mode},
+            )
+            resp.raise_for_status()
+            items = resp.json().get("items", [])
         except Exception:
             self._recent_fetching = False
             self._render_activity_prompt("Failed to load activity.")
@@ -4976,7 +4963,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         filtered: list[dict] = []
         for entry in items:
             rel = entry.get("path", "")
-            if not rel or (current_path and rel == current_path):
+            if not rel:
                 continue
             if not self.recent_journal_checkbox.isChecked() and rel.startswith("/Journal/"):
                 continue

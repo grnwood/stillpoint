@@ -7,6 +7,7 @@ from typing import List, Set, Optional, Dict
 
 from sp.app import config
 from sp.app.ui.path_utils import colon_to_path, normalize_link_target
+from sp.server.adapters import files
 from sp.server.adapters.files import PAGE_SUFFIX, PAGE_SUFFIXES
 
 # Bump this when parsing logic changes to force re-index even if file hash is unchanged.
@@ -104,7 +105,7 @@ def extract_page_tags(content: str) -> list[str]:
     return sorted(set(_extract_page_tags(content)))
 
 
-def index_page(path: str, content: str) -> bool:
+def index_page(path: str, content: str, *, created_at: float | None = None) -> bool:
     """Index page metadata into the per-vault database.
 
     Returns True if the index was updated (content changed), False if skipped.
@@ -149,7 +150,11 @@ def index_page(path: str, content: str) -> bool:
     links = sorted(link_targets)
     tasks = extract_tasks(path, content)
     title = derive_title(path, content)
-    config.update_page_index(path, title, tags, links, tasks)
+    if created_at is None:
+        root = config.get_active_vault()
+        if root:
+            created_at = files.page_creation_baseline(Path(root), path)
+    config.update_page_index(path, title, tags, links, tasks, created_at=created_at)
     config.set_page_hash(path, digest)
     return True
 

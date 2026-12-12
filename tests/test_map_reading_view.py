@@ -1,10 +1,11 @@
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QTextTable
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QSizeGrip
 
 from sp.app import config
-from sp.app.ui.map_panel import MapPanel
+from sp.app.ui.map_panel import MapPanel, _map_popup_position
 
 
 @pytest.fixture
@@ -201,32 +202,184 @@ def test_body_popup_save_shortcut(panel, reading, key, modifier, keypad):
     assert len(saves) == 1
 
 
-def test_enter_from_reader_starts_vi_insert_mode(panel, monkeypatch):
+@pytest.mark.parametrize("edit_key", [Qt.Key_I, Qt.Key_O])
+def test_enter_opens_reader_then_focused_vi_navigation(panel, monkeypatch, edit_key):
     monkeypatch.setattr(config, "load_vi_mode_enabled", lambda: True)
-    panel._show_selected_node_note_popup()
+    panel.set_content("/Page.md", "# Root\n\n## Details\nbody text\n")
+    original = panel._current_markdown
+    QTest.keyClick(panel.preview_label, Qt.Key_Return)
+    assert panel._content_tooltip.isVisible()
+    assert panel._body_editor is None
     QTest.keyClick(panel._content_tooltip._editor, Qt.Key_Return)
     popup = panel._body_editor
+    assert popup.focusWidget() is popup.editor
+    QApplication.processEvents()
+    assert QApplication.focusWidget() is popup.editor
+    assert not popup.editor._vi_insert_mode
+
+    initial_position = popup.editor.textCursor().position()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_L)
+    assert popup.editor.textCursor().position() == initial_position + 1
+    assert popup.editor.toPlainText() == "body text\n"
+
+    QTest.keyClick(QApplication.focusWidget(), edit_key)
     assert popup.editor._vi_insert_mode
-    QTest.keyClicks(popup.editor, "Added ")
-    assert "Added " in popup.editor.toPlainText()
+    QTest.qWait(60)
+    assert QApplication.focusWidget() is popup.editor
+    QTest.keyClicks(QApplication.focusWidget(), "a")
+    assert popup.editor.toPlainText() == ("baody text\n" if edit_key == Qt.Key_I else "body text\na\n")
+    assert popup.editor._vi_insert_mode
+
+    QTest.keyClick(popup.editor, Qt.Key_Escape)
+    assert panel._body_editor is popup
+    assert not popup._reading_view_enabled
+    assert popup.editor._vi_mode_active
+    assert not popup.editor._vi_insert_mode
+    assert panel._current_markdown == original
+    popup.reject()
 
 
 @pytest.mark.parametrize("bounds", [QRect(0, 0, 1200, 800), QRect(0, 0, 480, 260)])
-def test_read_and_edit_popups_keep_same_geometry_and_border(panel, monkeypatch, bounds):
+def test_read_and_edit_popups_fit_on_screen_and_share_border(panel, monkeypatch, bounds):
     monkeypatch.setattr("sp.app.ui.map_panel.popup_available_geometry", lambda **kwargs: bounds)
     panel._show_selected_node_note_popup()
     reader = panel._content_tooltip
     QTest.qWait(20)
-    geometry = reader.geometry()
+    reader_size = reader.size()
+    reader_position = reader.pos()
     assert bounds.contains(reader.frameGeometry())
     QTest.keyClick(reader._editor, Qt.Key_Return)
     popup = panel._body_editor
-    assert popup.geometry() == geometry
+    assert popup.size() == reader_size
+    assert popup.pos() == reader_position
+    assert bounds.contains(popup.frameGeometry())
     assert popup.windowFlags() & Qt.FramelessWindowHint
     assert popup.layout().contentsMargins() == reader.layout().contentsMargins()
     assert popup.styleSheet() == reader.styleSheet().replace("mapContentTooltip", "mapBodyEditor")
     assert popup.font_smaller_button.isVisible()
     assert popup.font_larger_button.isVisible()
+
+
+@pytest.mark.parametrize(("reader_position", "expected_position"), [
+    (QPoint(120, 90), QPoint(120, 90)),
+    (QPoint(450, 550), QPoint(272, 432)),
+])
+@pytest.mark.parametrize("modifiers", [Qt.NoModifier, Qt.ControlModifier])
+def test_switching_from_reader_to_larger_editor_only_moves_it_to_fit(
+    panel, monkeypatch, reader_position, expected_position, modifiers,
+):
+    bounds = QRect(0, 0, 900, 800)
+    monkeypatch.setattr("sp.app.ui.map_panel.popup_available_geometry", lambda **kwargs: bounds)
+    sizes = {"read": (400, 220), "edit": (620, 360)}
+    monkeypatch.setattr(config, "load_map_popup_size", sizes.get)
+    assert panel._show_selected_node_note_popup()
+    reader = panel._content_tooltip
+    reader.move(reader_position)
+
+    QTest.keyClick(reader._editor, Qt.Key_Return, modifiers)
+
+    editor = panel._body_editor
+    assert editor.size() == QSize(*sizes["edit"])
+    assert editor.pos() == expected_position
+    assert bounds.contains(editor.frameGeometry())
+
+
+@pytest.mark.parametrize(("anchor", "side"), [
+    (QRect(-888, 300, 35, 30), "right"),
+    (QRect(-47, 300, 35, 30), "left"),
+    (QRect(-470, 52, 35, 30), "below"),
+    (QRect(-470, 635, 35, 30), "above"),
+])
+def test_map_popup_uses_free_space_around_each_screen_edge(anchor, side):
+    bounds = QRect(-900, 40, 900, 640)
+    size = QSize(520, 250)
+    popup = QRect(_map_popup_position(anchor, size, bounds), size)
+    assert bounds.contains(popup)
+    assert {
+        "right": popup.left() > anchor.right(),
+        "left": popup.right() < anchor.left(),
+        "below": popup.top() > anchor.bottom(),
+        "above": popup.bottom() < anchor.top(),
+    }[side]
+
+
+def test_map_popup_sizes_persist_globally_without_positions(panel, qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    bounds = QRect(0, 0, 800, 800)
+    monkeypatch.setattr("sp.app.ui.map_panel.popup_available_geometry", lambda **kwargs: bounds)
+
+    def resize_by_drag(popup, delta):
+        grip = popup.findChild(QSizeGrip)
+        start_size = popup.size()
+        start = grip.rect().center()
+        QTest.mousePress(grip, Qt.LeftButton, pos=start)
+        QTest.mouseMove(grip, start + delta)
+        QTest.mouseRelease(grip, Qt.LeftButton, pos=grip.rect().center())
+        assert popup.size() == QSize(start_size.width() + delta.x(), start_size.height() + delta.y())
+
+    assert panel._show_selected_node_note_popup()
+    reader = panel._content_tooltip
+    reader.move(60, 70)
+    header = reader.header
+    start = QPoint(4, 4)
+    QTest.mousePress(header, Qt.LeftButton, pos=start)
+    QTest.mouseMove(header, start + QPoint(20, 15))
+    QTest.mouseRelease(header, Qt.LeftButton, pos=start)
+    assert reader.pos() == QPoint(80, 85)
+    resize_by_drag(reader, QPoint(80, 50))
+    saved_reader = reader.size()
+
+    assert panel._edit_selected_body()
+    editor = panel._body_editor
+    editor.move(40, 55)
+    resize_by_drag(editor, QPoint(30, 25))
+    saved_editor = editor.size()
+    editor.reject()
+    assert saved_reader != saved_editor
+
+    reopened = MapPanel()
+    qtbot.addWidget(reopened)
+    reopened.set_window_mode_control(visible=True)
+    reopened.set_content("/Another.md", "# Another\n\n## Different node\nBody text\n")
+    reopened._set_selected_node(reopened._latest_root.children[0])
+    anchor = QRect(735, 350, 48, 24)
+    monkeypatch.setattr(reopened, "_node_popup_anchor", lambda _node: anchor)
+    assert reopened._show_selected_node_note_popup()
+    assert reopened._content_tooltip.size() == saved_reader
+    assert reopened._content_tooltip.geometry().right() < anchor.left()
+    reader_position = reopened._content_tooltip.pos()
+    assert reopened._edit_selected_body()
+    assert reopened._body_editor.size() == saved_editor
+    assert reopened._body_editor.pos() == reader_position
+    reopened._body_editor.reject()
+
+    assert reopened._edit_selected_body()
+    assert reopened._body_editor.geometry().right() < anchor.left()
+    reopened._body_editor.reject()
+
+    bounds.setSize(QSize(480, 260))
+    anchor.moveTo(410, 215)
+    assert reopened._show_selected_node_note_popup()
+    assert bounds.contains(reopened._content_tooltip.frameGeometry())
+    reopened._content_tooltip.hide()
+    bounds.setSize(QSize(800, 800))
+    anchor.moveTo(15, 100)
+    assert reopened._show_selected_node_note_popup()
+    assert reopened._content_tooltip.size() == saved_reader
+    assert reopened._content_tooltip.geometry().left() > anchor.right()
+
+
+def test_map_popup_uses_size_from_previous_geometry_preference(panel, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    monkeypatch.setattr("sp.app.ui.map_panel.popup_available_geometry", lambda **kwargs: QRect(0, 0, 800, 800))
+    anchor = QRect(725, 400, 48, 24)
+    monkeypatch.setattr(panel, "_node_popup_anchor", lambda _node: anchor)
+    reader = panel._content_tooltip
+    reader.setGeometry(30, 40, 590, 355)
+    config._update_global_config({"map_read_popup_geometry": bytes(reader.saveGeometry().toBase64()).decode("ascii")})
+    assert panel._show_selected_node_note_popup()
+    assert reader.size() == QSize(590, 355)
+    assert reader.geometry().right() < anchor.left()
 
 
 def test_read_and_edit_font_buttons_persist_separate_sizes(qtbot, monkeypatch):
@@ -296,7 +449,7 @@ def test_map_content_font_size_preferences_validate_and_clamp(monkeypatch):
 def test_hover_preview_and_clicked_preview_reuse_content_controls_and_position(panel, monkeypatch):
     node = panel._selected_node()
     panel._content_preview_enabled = True
-    panel._schedule_hover_tooltip(node, panel._selected_node_popup_anchor())
+    panel._schedule_hover_tooltip(node, panel._node_popup_anchor(node).center())
     panel._show_hover_tooltip()
     reader = panel._content_tooltip
     geometry = reader.geometry()
@@ -346,7 +499,7 @@ def test_sidebar_navigates_without_hover_or_click_popups(panel, trigger, hover_e
     node = panel._selected_node()
     activations = []
     panel.headingActivated.connect(lambda *args: activations.append(args))
-    panel._schedule_hover_tooltip(node, panel._selected_node_popup_anchor())
+    panel._schedule_hover_tooltip(node, panel._node_popup_anchor(node).center())
     assert not panel._tooltip_timer.isActive()
     panel._hovered_node_id = node.node_id
     panel._show_hover_tooltip()

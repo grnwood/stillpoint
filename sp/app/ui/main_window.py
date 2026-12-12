@@ -3549,6 +3549,12 @@ class MainWindow(QMainWindow):
         view_menu = self.menuBar().addMenu("&View")
         from .page_location_dialog import add_where_am_i_action
         add_where_am_i_action(view_menu, self.editor)
+        self._action_full_screen = QAction("Full Screen", self)
+        self._action_full_screen.setCheckable(True)
+        self._action_full_screen.setChecked(self.isFullScreen())
+        self._action_full_screen.setToolTip("Toggle full screen (Shift+F in Reading View or Vi navigation mode)")
+        self._action_full_screen.triggered.connect(self._toggle_full_screen)
+        view_menu.addAction(self._action_full_screen)
         view_mode_menu = view_menu.addMenu("View...")
         self._action_focus_mode = QAction("Focus Mode", self)
         self._action_focus_mode.setToolTip("Open in Focus Mode")
@@ -12713,6 +12719,7 @@ class MainWindow(QMainWindow):
         # Save window geometry (size and position)
         geometry = self.saveGeometry().toBase64().data().decode('ascii')
         config.save_window_geometry(geometry)
+        config.save_window_full_screen(self.isFullScreen())
         if _DETAILED_LOGGING:
             print(f"[Geometry] Saved window geometry: {len(geometry)} chars")
         # Persist history on close/resize save
@@ -12753,18 +12760,24 @@ class MainWindow(QMainWindow):
             return
         
         # Restore window geometry
+        full_screen = config.load_window_full_screen()
         geometry_str = config.load_window_geometry()
+        geometry_restored = False
         if geometry_str:
             if _DETAILED_LOGGING:
                 print(f"[Geometry] Restoring window geometry: {len(geometry_str)} chars")
             from PySide6.QtCore import QByteArray
             geometry = QByteArray.fromBase64(geometry_str.encode('ascii'))
-            result = self.restoreGeometry(geometry)
+            geometry_restored = self.restoreGeometry(geometry)
             if _DETAILED_LOGGING:
-                print(f"[Geometry] Window geometry restore result: {result}")
+                print(f"[Geometry] Window geometry restore result: {geometry_restored}")
         else:
             if _DETAILED_LOGGING:
                 print("[Geometry] No saved window geometry found")
+        if full_screen is None:
+            full_screen = geometry_restored and self.isFullScreen()
+        if self.isFullScreen() != full_screen:
+            self._toggle_full_screen()
         
         # Restore main splitter state
         splitter_state_str = config.load_splitter_state()
@@ -12819,13 +12832,16 @@ class MainWindow(QMainWindow):
             self.main_splitter.setHandleWidth(12)
             self.editor_split.setHandleWidth(12)
 
+    def _toggle_full_screen(self) -> None:
+        self.setWindowState(self.windowState() ^ Qt.WindowFullScreen)
+
     def _reset_view_layout(self) -> None:
         """Reset window geometry and splitter positions to defaults."""
         try:
             conn = config._get_conn()
             if conn:
                 conn.execute(
-                    "DELETE FROM kv WHERE key IN ('window_geometry','splitter_state','editor_splitter_state','panel_visibility')"
+                    "DELETE FROM kv WHERE key IN ('window_geometry','window_full_screen','splitter_state','editor_splitter_state','panel_visibility')"
                 )
                 conn.commit()
         except Exception:
@@ -15309,7 +15325,7 @@ class MainWindow(QMainWindow):
             tracer.mark("api read start")
         
         try:
-            resp = self.http.post("/api/file/read", json={"path": path})
+            resp = self.http.post("/api/file/read", json={"path": path, "viewed": True})
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
             print(f"[UI] Failed to read page {path}: status={exc.response.status_code if exc.response else 'unknown'} body={exc.response.text if exc.response else ''}", file=sys.stderr)
@@ -27681,7 +27697,23 @@ class MainWindow(QMainWindow):
         ):
             QTimer.singleShot(0, self._flush_pending_homebase_tree_refresh)
         if event.type() == QEvent.KeyPress:
-            if event.key() == Qt.Key_G and (event.modifiers() & Qt.AltModifier):
+            key, modifiers = event.key(), event.modifiers()
+            vi_navigation = (
+                obj is self.editor and self.editor._vi_feature_enabled and not self.editor._vi_insert_mode
+            )
+            if key == Qt.Key_F and modifiers == Qt.ShiftModifier:
+                reader = self.reading_view.browser
+                if vi_navigation or (self._reading_view_enabled and obj in (reader, reader.viewport())):
+                    if not event.isAutoRepeat():
+                        self._toggle_full_screen()
+                    event.accept()
+                    return True
+            if vi_navigation and key == Qt.Key_Question and modifiers in (Qt.NoModifier, Qt.ShiftModifier):
+                if not event.isAutoRepeat():
+                    self._open_help_keyboard_shortcuts()
+                event.accept()
+                return True
+            if key == Qt.Key_G and (modifiers & Qt.AltModifier):
                 self._show_command_bar()
                 return True
             # Recent-page cycling (Ctrl+Tab/Ctrl+Shift+Tab) is handled by the
@@ -27898,6 +27930,14 @@ class MainWindow(QMainWindow):
         if self._initial_theme_pending:
             self._apply_vault_accent_visuals()
         super().showEvent(event)
+
+    def changeEvent(self, event) -> None:  # type: ignore[override]
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange and hasattr(self, "_action_full_screen"):
+            self._action_full_screen.setChecked(self.isFullScreen())
+            was_full_screen = bool(event.oldState() & Qt.WindowFullScreen)
+            if not getattr(self, "_vault_switch_in_progress", False) and self.isFullScreen() != was_full_screen:
+                config.save_window_full_screen(self.isFullScreen())
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         """Handle window resize: reposition TOC and save geometry."""

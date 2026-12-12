@@ -60,7 +60,8 @@ def _folder_page(folder):
 def local_page_location(root, path, source=None):
     root, path = Path(root).resolve(), Path(path).resolve()
     relative = path.relative_to(root)
-    canonical = path.stem.casefold() == path.parent.name.casefold()
+    directory = path.is_dir()
+    canonical = not directory and path.stem.casefold() == path.parent.name.casefold()
     root_page = canonical and relative.parts == (root.name, path.name)
     parent_parts = relative.parts[:-2] if canonical else relative.parts[:-1]
     parents, parent_paths = [], []
@@ -70,7 +71,9 @@ def local_page_location(root, path, source=None):
         page = _folder_page(folder)
         parents.append(_file_title(page) if page else _clean(part))
         parent_paths.append("/" + (page or folder).relative_to(root).as_posix())
-    child_folder = root if root_page else path.parent if canonical else path.with_suffix("")
+    child_folder = path
+    if not directory:
+        child_folder = root if root_page else path.parent if canonical else path.with_suffix("")
     children, child_paths = [], []
     note = ""
     try:
@@ -82,12 +85,20 @@ def local_page_location(root, path, source=None):
                     page = _folder_page(entry)
                     children.append(_file_title(page) if page else _clean(entry.name) + " /")
                     child_paths.append("/" + (page or entry).relative_to(root).as_posix())
-                elif entry != path and entry.suffix.casefold() in {".md", ".txt"}:
-                    children.append(_file_title(entry))
+                elif entry != path and entry.is_file():
+                    if entry.suffix.casefold() in {".md", ".txt"}:
+                        children.append(_file_title(entry))
+                    elif directory:
+                        children.append(entry.name)
+                    else:
+                        continue
                     child_paths.append("/" + entry.relative_to(root).as_posix())
     except OSError:
         note = "Some child pages could not be read."
-    current = _title(source, path.stem) if source is not None else _file_title(path)
+    if directory:
+        current = path.name
+    else:
+        current = _title(source, path.stem) if source is not None else _file_title(path)
     root_file = _folder_page(root) or _folder_page(root / root.name)
     root_path = "/" + root_file.relative_to(root).as_posix() if root_file else "/"
     return PageLocation(root.name, relative.as_posix(), parents, current, children, note,
@@ -369,18 +380,22 @@ def show_editor_location(editor):
         location = None
     if location is not None:
         window = editor.window()
-        dialog = PageLocationDialog(location, window)
         anchor_widget = editor if editor.isVisible() else window
-        center = anchor_widget.mapToGlobal(anchor_widget.rect().center())
-        available = popup_available_geometry(anchor=center, parent=anchor_widget)
-        dialog.resize(min(dialog.width(), available.width()), min(dialog.height(), available.height()))
-        desired = center - dialog.rect().center()
-        dialog.move(clamp_popup_top_left(desired, dialog.size(), available))
-        dialog.exec()
-        selected_path = dialog.selected_path
-        dialog.deleteLater()
-        if selected_path is not None:
-            open_location_page(window, selected_path)
+        show_page_location(location, window, anchor_widget)
+
+
+def show_page_location(location, window, anchor_widget):
+    dialog = PageLocationDialog(location, window)
+    center = anchor_widget.mapToGlobal(anchor_widget.rect().center())
+    available = popup_available_geometry(anchor=center, parent=anchor_widget)
+    dialog.resize(min(dialog.width(), available.width()), min(dialog.height(), available.height()))
+    desired = center - dialog.rect().center()
+    dialog.move(clamp_popup_top_left(desired, dialog.size(), available))
+    dialog.exec()
+    selected_path = dialog.selected_path
+    dialog.deleteLater()
+    if selected_path is not None:
+        open_location_page(window, selected_path)
 
 
 def open_location_page(window, target):

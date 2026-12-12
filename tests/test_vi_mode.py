@@ -65,6 +65,21 @@ def test_vi_mode_defers_until_widget_paints(qapp: QApplication) -> None:
     editor.close()
 
 
+def test_vi_insert_command_survives_deferred_navigation_startup(qtbot, qapp):
+    editor = MarkdownEditor()
+    editor.setPlainText("sample")
+    editor.set_vi_mode_enabled(True)
+    assert editor._vi_pending_activation
+
+    QTest.keyClick(editor, Qt.Key_I)
+    qtbot.addWidget(editor)
+    _force_initial_paint(editor, qapp)
+    QTest.keyClicks(editor, "a")
+
+    assert editor._vi_insert_mode
+    assert editor.toPlainText() == "asample"
+
+
 def test_vi_clipboard_cycle_tracks_selection(qapp: QApplication) -> None:
     editor = MarkdownEditor()
     _force_initial_paint(editor, qapp)

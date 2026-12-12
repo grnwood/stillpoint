@@ -173,11 +173,24 @@ class FolderCatalog:
             )
         return len(rows)
 
-    def forget_path(self, path: Path) -> None:
-        """Remove a renamed or trashed file from the Quick Open cache."""
+    def forget_path(self, path: Path, *, directory: bool = False) -> None:
+        """Remove a file or directory subtree from the Quick Open cache."""
         relative = path.relative_to(self.root).as_posix()
         with self._connect() as connection:
-            connection.execute("DELETE FROM files WHERE relative_path = ?", (relative,))
+            if directory:
+                prefix = relative + "/"
+                descendants = (len(prefix), prefix)
+                connection.execute(
+                    "DELETE FROM files WHERE substr(relative_path, 1, ?) = ?",
+                    descendants,
+                )
+                connection.execute(
+                    "DELETE FROM skipped_directories "
+                    "WHERE relative_path = ? OR substr(relative_path, 1, ?) = ?",
+                    (relative, *descendants),
+                )
+            else:
+                connection.execute("DELETE FROM files WHERE relative_path = ?", (relative,))
 
     def relocate_path(self, old_path: Path, new_path: Path, *, directory: bool) -> None:
         """Update indexed paths immediately after a move within the root."""

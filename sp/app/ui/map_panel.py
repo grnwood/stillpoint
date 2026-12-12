@@ -8,7 +8,7 @@ import textwrap
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QPoint, QPointF, QPropertyAnimation, QSize, Qt, Signal, QMimeData, QTimer
+from PySide6.QtCore import QByteArray, QBuffer, QEasingCurve, QEvent, QIODevice, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, Signal, QMimeData, QTimer
 from PySide6.QtGui import QAction, QColor, QCursor, QFontMetrics, QGuiApplication, QIcon, QImage, QKeyEvent, QKeySequence, QMouseEvent, QNativeGestureEvent, QPainter, QPalette, QPixmap, QShortcut, QTextCharFormat, QTextCursor, QTextDocument, QTextDocumentFragment
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QSizeGrip,
     QToolButton,
     QTextBrowser,
     QVBoxLayout,
@@ -34,12 +35,63 @@ from .markdown_editor import HEADING_MARK_PATTERN, HEADING_MAX_LEVEL, MarkdownEd
 from .markdown_preview import MarkdownReadingView
 from .keyboard_shortcuts import is_vi_navigation_chord, shortcut_hint
 from .canvas_navigation import native_zoom_steps, wheel_action, zoom_factor, install_primary_wheel_zoom
-from .screen_positioning import popup_available_geometry, clamp_popup_top_left
+from .screen_positioning import popup_available_geometry, clamp_popup_top_left, fit_size_to_bounds
+from .shortcut_reference import shortcut_table_html
 from .theme import apply_menu_theme, theme_color, theme_value
 
 
-def _map_note_popup_size(available) -> QSize:
-    return QSize(min(520, max(1, available.width() - 16)), min(320, max(1, available.height() - 16)))
+class _MapPopupGeometry:
+    def __init__(self, popup: QWidget, view: str) -> None:
+        self.popup = popup
+        self.view = view
+        self._placed_size: QSize | None = None
+
+    def place(self, anchor: QRect, *, replacing: QRect | None = None) -> None:
+        popup = self.popup
+        screen_anchor = replacing.center() if replacing is not None else anchor.center()
+        bounds = popup_available_geometry(anchor=screen_anchor, parent=popup.parentWidget())
+        popup.setMaximumSize(fit_size_to_bounds(bounds.size(), bounds, margin=8))
+        preferred = replacing.size() if replacing is not None else QSize(520, 320)
+        saved_size = config.load_map_popup_size(self.view)
+        if saved_size:
+            preferred = QSize(*saved_size)
+        else:
+            legacy = config.load_map_popup_geometry(self.view)
+            if legacy and popup.restoreGeometry(QByteArray.fromBase64(legacy.encode("ascii", errors="ignore"))):
+                preferred = popup.size()
+        popup.resize(fit_size_to_bounds(preferred, bounds, margin=8))
+        if replacing is not None:
+            position = clamp_popup_top_left(replacing.topLeft(), popup.size(), bounds, margin=8)
+        else:
+            position = _map_popup_position(anchor, popup.size(), bounds)
+        popup.move(position)
+        self._placed_size = popup.size()
+
+    def save_if_changed(self) -> None:
+        size = self.popup.size()
+        if self._placed_size is not None and size != self._placed_size:
+            config.save_map_popup_size(self.view, size.width(), size.height())
+            self._placed_size = size
+
+
+def _map_popup_position(anchor: QRect, size: QSize, bounds: QRect) -> QPoint:
+    gap = 16
+    clear_area = anchor.adjusted(-gap, -gap, gap, gap)
+    x = anchor.center().x() - size.width() // 2
+    y = anchor.center().y() - size.height() // 2
+    candidates = (
+        QPoint(clear_area.right() + 1, y),
+        QPoint(clear_area.left() - size.width(), y),
+        QPoint(x, clear_area.bottom() + 1),
+        QPoint(x, clear_area.top() - size.height()),
+    )
+
+    def overlap(position: QPoint) -> int:
+        covered = QRect(position, size).intersected(clear_area)
+        return covered.width() * covered.height()
+
+    positions = (clamp_popup_top_left(point, size, bounds, margin=8) for point in candidates)
+    return min(positions, key=overlap)
 
 
 def _map_note_popup_style(name: str, palette: QPalette) -> str:
@@ -78,6 +130,8 @@ class _MapPopupTitle(QLabel):
 
 
 class _MapPopupHeader(QFrame):
+    dragStarted = Signal()
+
     def __init__(self, parent, title, mode):
         super().__init__(parent)
         self.setObjectName("mapNoteHeader")
@@ -93,6 +147,29 @@ class _MapPopupHeader(QFrame):
         self.mode = QLabel(mode, self)
         self.mode.setObjectName("mapNoteMode")
         self.row.addWidget(self.mode)
+        self._drag_offset: QPoint | None = None
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.LeftButton:
+            self.dragStarted.emit()
+            window = self.window()
+            handle = window.windowHandle()
+            if handle is None or not handle.startSystemMove():
+                self._drag_offset = event.globalPosition().toPoint() - window.pos()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._drag_offset is not None and event.buttons() & Qt.LeftButton:
+            self.window().move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
 
 
 def _map_font_button(parent, direction: int) -> QToolButton:
@@ -246,6 +323,7 @@ class _MapContentTooltip(QFrame):
         self.setObjectName("mapContentTooltip")
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setFocusPolicy(Qt.NoFocus)
+        self._popup_geometry = _MapPopupGeometry(self, "read")
         self._is_pinned = False
         self.node_id = None
         self._source_editor = MarkdownEditor(self)
@@ -266,6 +344,7 @@ class _MapContentTooltip(QFrame):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
         self.header = _MapPopupHeader(self, "", "Reading")
+        self.header.dragStarted.connect(self.pinRequested.emit)
         header_row = self.header.row
         self._edit_hint = QLabel("Enter / double-click to edit · Esc to close", self)
         self._edit_hint.setObjectName("mapNoteHint")
@@ -282,7 +361,12 @@ class _MapContentTooltip(QFrame):
         header_row.addWidget(self._close_btn)
         layout.addWidget(self.header)
         layout.addWidget(self.reading_view, 1)
-        layout.addWidget(self._edit_hint)
+        footer = QHBoxLayout()
+        footer.addWidget(self._edit_hint, 1)
+        grip = QSizeGrip(self)
+        grip.setToolTip("Drag to resize")
+        footer.addWidget(grip, 0, Qt.AlignBottom)
+        layout.addLayout(footer)
         self.closeRequested.connect(self._handle_close_requested)
         self.resize(520, 320)
         self.setStyleSheet(
@@ -325,6 +409,8 @@ class _MapContentTooltip(QFrame):
         self.reading_view.refresh_editor_layout(self._source_editor)
 
     def focus_reader(self) -> None:
+        if not self.isVisible() or not self._is_pinned:
+            return
         self.setFocus(Qt.OtherFocusReason)
         self._editor.setFocus(Qt.OtherFocusReason)
 
@@ -399,11 +485,13 @@ class _MapContentTooltip(QFrame):
         scrollbar.setValue(max(scrollbar.minimum(), old_value - step))
         return scrollbar.value() != old_value
 
-    def show_markdown(self, markdown_text: str, page_path: Optional[str], cursor_pos: QPoint, *, heading="", node_id=None) -> None:
+    def show_markdown(self, markdown_text: str, page_path: Optional[str], anchor: QRect, *, heading="", node_id=None) -> None:
+        if self.isVisible():
+            self._popup_geometry.save_if_changed()
         if log_enabled("ui_state"):
             print(
                 f"[MAP_TOOLTIP] show_markdown len={len(markdown_text or '')} page={page_path!r} "
-                f"cursor=({cursor_pos.x()},{cursor_pos.y()}) pinned={self._is_pinned}"
+                f"anchor={anchor} pinned={self._is_pinned}"
             )
         self.node_id = node_id
         self.header.title.set_title(heading)
@@ -416,26 +504,13 @@ class _MapContentTooltip(QFrame):
             self._editor.document().setModified(False)
         except Exception:
             pass
-        self.move(cursor_pos)  # temporary placement so sizeHint() is valid
+        self._popup_geometry.place(anchor)
         self.show()
         self.raise_()
-        # Smart placement: keep the popup fully within the screen.
-        gap = 16
-        avail = popup_available_geometry(anchor=cursor_pos, parent=self)
-        self.resize(_map_note_popup_size(avail))
-        tip_w, tip_h = self.width(), self.height()
-        # Prefer right of cursor, flip left if it would be clipped.
-        if cursor_pos.x() + gap + tip_w <= avail.right():
-            x = cursor_pos.x() + gap
-        else:
-            x = cursor_pos.x() - gap - tip_w
-        # Prefer below cursor, flip above if it would be clipped.
-        if cursor_pos.y() + gap + tip_h <= avail.bottom():
-            y = cursor_pos.y() + gap
-        else:
-            y = cursor_pos.y() - gap - tip_h
-        # Final clamp so we never go off-screen on any edge.
-        self.move(clamp_popup_top_left(QPoint(x, y), QSize(tip_w, tip_h), avail, margin=8))
+
+    def hideEvent(self, event) -> None:
+        self._popup_geometry.save_if_changed()
+        super().hideEvent(event)
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         if event.button() == Qt.LeftButton:
@@ -460,7 +535,7 @@ class _MapContentTooltip(QFrame):
                 and event.button() == Qt.LeftButton):
             parent = self.parentWidget()
             if isinstance(parent, MapPanel):
-                parent._edit_selected_body(start_insert=True)
+                parent._edit_selected_body()
                 event.accept()
                 return True
         if obj is self._editor and event.type() == QEvent.ShortcutOverride:
@@ -662,6 +737,7 @@ class _MapBodyEditDialog(QDialog):
     def __init__(self, parent: QWidget, heading: str, body: str, *, heading_markdown: str = "") -> None:
         super().__init__(parent, Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setObjectName("mapBodyEditor")
+        self._popup_geometry = _MapPopupGeometry(self, "edit")
         palette = parent._content_tooltip.palette()
         self.setPalette(palette)
         self.setStyleSheet(_map_note_popup_style(self.objectName(), palette))
@@ -677,7 +753,8 @@ class _MapBodyEditDialog(QDialog):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
         vi = config.load_vi_mode_enabled()
-        self._edit_hint = shortcut_hint("Ctrl+Space previews · Ctrl+Enter saves · " + ("Vi: i edits · Esc: navigation, line start, cancel" if vi else "Esc cancels") + " · Click outside cancels")
+        escape_hint = "Vi: i edits · Esc: navigation, line start, cancel" if vi else "Esc cancels"
+        self._edit_hint = shortcut_hint(f"Ctrl+Space previews · Ctrl+Enter saves · {escape_hint} · Click outside cancels")
         self.hint = QLabel(self._edit_hint)
         self.hint.setObjectName("mapNoteHint")
         self.hint.setWordWrap(True)
@@ -738,6 +815,9 @@ class _MapBodyEditDialog(QDialog):
         save.setAutoDefault(False)
         save.clicked.connect(self.saveRequested.emit)
         buttons.addWidget(save)
+        grip = QSizeGrip(self)
+        grip.setToolTip("Drag to resize")
+        buttons.addWidget(grip, 0, Qt.AlignBottom)
         layout.addLayout(buttons)
         for sequence in ("Ctrl+Return", "Ctrl+Enter", "Meta+Return", "Meta+Enter"):
             shortcut = QShortcut(QKeySequence(sequence), self)
@@ -773,8 +853,6 @@ class _MapBodyEditDialog(QDialog):
         self.reading_toggle.setChecked(enabled)
         self.reading_toggle.blockSignals(False)
         self.hint.setText(shortcut_hint("Enter or double-click edits · Ctrl+Space toggles editing · Esc cancels" if enabled else self._edit_hint))
-        if not enabled and self.editor._vi_feature_enabled:
-            self.editor._enter_vi_insert_mode()
         (self.reading_view.browser if enabled else self.editor).setFocus(Qt.OtherFocusReason)
 
     def _change_font_size(self, delta: int) -> None:
@@ -837,7 +915,7 @@ class _MapBodyEditDialog(QDialog):
             # Qt swaps Control and Meta on macOS; accept either physical key,
             # including the keypad Enter variant normalized above.
             save = event.key() in (Qt.Key_Return, Qt.Key_Enter) and mods in (Qt.ControlModifier, Qt.MetaModifier)
-            cancel = event.key() == Qt.Key_Escape and not event.modifiers()
+            cancel = event.key() == Qt.Key_Escape and not mods
             if save or cancel:
                 event.accept()
                 if event.type() == QEvent.KeyPress:
@@ -857,6 +935,7 @@ class _MapBodyEditDialog(QDialog):
         QApplication.instance().installEventFilter(self)
 
     def hideEvent(self, event) -> None:
+        self._popup_geometry.save_if_changed()
         QApplication.instance().removeEventFilter(self)
         super().hideEvent(event)
 
@@ -1107,7 +1186,6 @@ class MapPanel(QWidget):
         self.window_mode_btn.setAutoRaise(True)
         self.window_mode_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self.window_mode_btn.setIconSize(QSize(18, 18))
-        self.window_mode_btn.setToolTip("Switch to windowed mode")
         self.window_mode_btn.clicked.connect(self.windowModeToggleRequested.emit)
         self.window_mode_btn.hide()
         toolbar.addWidget(self.window_mode_btn)
@@ -1308,7 +1386,7 @@ class MapPanel(QWidget):
         self.close_window_btn.setVisible(visible)
         self.window_mode_btn.setProperty("windowed", windowed)
         self.window_mode_btn.setToolTip(
-            "Switch to full screen" if windowed else "Switch to windowed mode"
+            "Switch to full screen (Shift+F)" if windowed else "Switch to windowed mode (Shift+F)"
         )
         self.window_mode_btn.setIcon(
             self._load_svg_icon(
@@ -1508,9 +1586,11 @@ class MapPanel(QWidget):
         max_depth = self._max_scope_depth(scope)
         if current_depth >= max_depth:
             return
+        visible_before = set(self._node_hitboxes)
         self._scope_expansion_depths[scope.node_id] = current_depth + 1
         self._update_level_controls()
         self.refresh()
+        self._scroll_revealed_nodes_into_view(scope.node_id, visible_before)
 
     def decrease_heading_level(self) -> None:
         scope = self._selected_scope_node()
@@ -1685,12 +1765,19 @@ class MapPanel(QWidget):
         }
         if self._filter_node_id and self._filter_node_id not in valid_scope_ids:
             self._filter_node_id = None
+        follow_selection = (
+            self._draft_heading is not None
+            or self._inline_rename_node_id is not None
+            or self._pending_selected_line is not None
+        )
         self._update_level_controls()
         self._sync_selected_node(root)
         self._svg_content = self._build_map_svg(root, reset_canvas=reset_canvas)
         if reset_zoom:
             self._zoom_factor = 1.0
         self._update_preview(fit=reset_zoom or reset_canvas)
+        if follow_selection:
+            self._scroll_selected_into_view(immediate=True)
         if reset_zoom:
             self._apply_initial_view()
         self._update_detached_mode_controls()
@@ -1952,6 +2039,7 @@ class MapPanel(QWidget):
         self._draft_runtime_node = None
         self._selected_node_id = anchor_id
         self.refresh()
+        self._scroll_selected_into_view(immediate=True)
         return True
 
     def _commit_draft_heading(self) -> bool:
@@ -2083,6 +2171,7 @@ class MapPanel(QWidget):
             return False
         self._inline_rename_edit.show()
         self._inline_rename_edit.raise_()
+        self._scroll_selected_into_view(immediate=True)
         self._inline_rename_edit.setFocus(Qt.ShortcutFocusReason)
         self._inline_rename_edit.selectAll()
         return True
@@ -2171,14 +2260,20 @@ class MapPanel(QWidget):
             max(0.0, (label_size.height() - pm_size.height()) / 2),
         )
 
+    def _stop_scroll_animations(self) -> None:
+        for animation in self._scroll_animations:
+            animation.stop()
+            animation.deleteLater()
+        self._scroll_animations.clear()
+
     def _animate_scrollbars_to(self, desired_x: int, desired_y: int) -> bool:
         hbar = self.scroll_area.horizontalScrollBar()
         vbar = self.scroll_area.verticalScrollBar()
         target_h = max(hbar.minimum(), min(desired_x, hbar.maximum()))
         target_v = max(vbar.minimum(), min(desired_y, vbar.maximum()))
+        self._stop_scroll_animations()
         if target_h == hbar.value() and target_v == vbar.value():
             return False
-        self._scroll_animations.clear()
         for bar, end_value in (
             (hbar, target_h),
             (vbar, target_v),
@@ -2208,36 +2303,88 @@ class MapPanel(QWidget):
     def left_align_selected_node(self) -> bool:
         return self._animate_scroll_to_selected(viewport_fraction_x=0.14, viewport_fraction_y=0.5)
 
-    def _scroll_selected_into_view(self, *, padding: int = 36) -> bool:
-        if not self._preview_pixmap or not self._selected_node_id:
-            return False
-        hitbox = self._node_hitboxes.get(self._selected_node_id)
-        if not hitbox:
-            return False
+    def _node_preview_rect(self, node_id: str) -> QRectF:
+        hitbox = self._node_hitboxes.get(node_id)
+        if not self._preview_pixmap or not hitbox:
+            return QRectF()
         offset_x, offset_y = self._preview_pixmap_offset()
         x, y, w, h = hitbox
-        left = offset_x + (x * self._zoom_factor)
-        top = offset_y + (y * self._zoom_factor)
-        right = offset_x + ((x + w) * self._zoom_factor)
-        bottom = offset_y + ((y + h) * self._zoom_factor)
+        zoom = self._zoom_factor
+        return QRectF(offset_x + x * zoom, offset_y + y * zoom, w * zoom, h * zoom)
+
+    def _scroll_selected_into_view(self, *, immediate: bool = False) -> bool:
+        if not self._selected_node_id:
+            return False
+        rect = self._node_preview_rect(self._selected_node_id)
+        if self._inline_rename_node_id == self._selected_node_id and self._inline_rename_edit.isVisible():
+            rect = QRectF(self._inline_rename_edit.geometry())
+        return self._scroll_rect_into_view(rect, immediate=immediate)
+
+    def _scroll_rect_into_view(self, rect: QRectF, *, immediate: bool = False) -> bool:
+        if rect.isEmpty():
+            return False
         hbar = self.scroll_area.horizontalScrollBar()
         vbar = self.scroll_area.verticalScrollBar()
         viewport = self.scroll_area.viewport().size()
-        desired_x = hbar.value()
-        desired_y = vbar.value()
-        viewport_left = hbar.value()
-        viewport_top = vbar.value()
-        viewport_right = viewport_left + viewport.width()
-        viewport_bottom = viewport_top + viewport.height()
-        if left < viewport_left + padding:
-            desired_x = int(round(left - padding))
-        elif right > viewport_right - padding:
-            desired_x = int(round(right + padding - viewport.width()))
-        if top < viewport_top + padding:
-            desired_y = int(round(top - padding))
-        elif bottom > viewport_bottom - padding:
-            desired_y = int(round(bottom + padding - viewport.height()))
-        return self._animate_scrollbars_to(desired_x, desired_y)
+
+        def reveal(start: float, end: float, current: int, extent: int) -> int:
+            if end - start > extent:
+                return math.floor(start)
+            margin = min(36, (extent - (end - start)) / 2)
+            if start < current + margin:
+                return math.floor(start - margin)
+            if end > current + extent - margin:
+                return math.ceil(end + margin - extent)
+            return current
+
+        current_x, current_y = hbar.value(), vbar.value()
+        desired_x = reveal(rect.left(), rect.right(), current_x, viewport.width())
+        desired_y = reveal(rect.top(), rect.bottom(), current_y, viewport.height())
+        if not immediate:
+            return self._animate_scrollbars_to(desired_x, desired_y)
+        self._stop_scroll_animations()
+        hbar.setValue(desired_x)
+        vbar.setValue(desired_y)
+        return (hbar.value(), vbar.value()) != (current_x, current_y)
+
+    def _scroll_revealed_nodes_into_view(self, parent_id: str, visible_before: set[str]) -> None:
+        self._stop_scroll_animations()
+        revealed = [
+            self._node_preview_rect(node_id)
+            for node_id in self._node_hitboxes
+            if node_id not in visible_before
+        ]
+        if not revealed:
+            return
+        children = QRectF()
+        for rect in revealed:
+            children = children.united(rect)
+
+        viewport = self.scroll_area.viewport().size()
+        visible = QRectF(
+            self.scroll_area.horizontalScrollBar().value(), self.scroll_area.verticalScrollBar().value(),
+            viewport.width(), viewport.height(),
+        )
+        if visible.contains(children):
+            return
+        parent = self._node_preview_rect(parent_id)
+        branch = children.united(parent)
+        if branch.width() <= viewport.width() and branch.height() <= viewport.height():
+            self._scroll_rect_into_view(branch)
+            return
+
+        # A large branch cannot fit in one viewport. Reveal the children
+        # nearest the expanded node, keeping the whole span on any axis that fits.
+        nearest = min(revealed, key=lambda rect: (
+            abs(rect.left() - parent.right()), abs(rect.center().y() - parent.center().y()),
+        ))
+        if children.width() > viewport.width():
+            children.setLeft(nearest.left())
+            children.setWidth(nearest.width())
+        if children.height() > viewport.height():
+            children.setTop(nearest.top())
+            children.setHeight(nearest.height())
+        self._scroll_rect_into_view(children)
 
     def _node_sort_key(self, node: _MindNode) -> tuple[float, float, str]:
         return (node.y, node.x, node.node_id)
@@ -2270,8 +2417,7 @@ class MapPanel(QWidget):
             return None
         current = self._selected_node() or view_root
         if direction == "left":
-            parent = self._find_parent(view_root, current)
-            return parent
+            return self._find_parent(view_root, current)
         if direction == "right":
             children = self._visible_children(current)
             if not children:
@@ -2307,66 +2453,36 @@ class MapPanel(QWidget):
         step = -1 if direction == "up" else 1
         return siblings[(index + step) % len(siblings)]
 
-    def _visual_horizontal_neighbor(self, direction: str) -> Optional[_MindNode]:
+    def _visual_child_neighbor(self) -> Optional[_MindNode]:
         view_root = self._view_root()
         if not view_root:
             return None
         current = self._selected_node() or view_root
-        if direction == "right":
-            children = [child for child in self._visible_children(current) if child.line_number > 0]
-            if not children:
-                return None
-            return min(
-                children,
-                key=lambda node: (
-                    abs(node.y - current.y),
-                    node.x - current.x,
-                    abs(node.x - current.x) + abs(node.y - current.y),
-                    node.y,
-                    node.node_id,
-                ),
-            )
-        candidates = [
-            node
-            for node in self._visible_nodes(view_root)
-            if node.node_id != current.node_id and node.line_number > 0
-        ]
-        if not candidates:
-            return None
-        if direction == "left":
-            directional = [node for node in candidates if node.x < current.x]
-            if not directional:
-                return None
-            return min(
-                directional,
-                key=lambda node: (
-                    abs(node.y - current.y),
-                    current.x - node.x,
-                    abs(node.x - current.x) + abs(node.y - current.y),
-                    node.y,
-                    node.node_id,
-                ),
-            )
-        return None
-
-    def _visual_neighbor(self, direction: str) -> Optional[_MindNode]:
-        if direction in {"left", "right"}:
-            node = self._visual_horizontal_neighbor(direction)
-            if node is not None:
-                return node
-        return self._hierarchy_neighbor(direction)
+        children = [child for child in self._visible_children(current) if child.line_number > 0]
+        return min(
+            children,
+            key=lambda node: (
+                abs(node.y - current.y),
+                node.x - current.x,
+                abs(node.x - current.x) + abs(node.y - current.y),
+                node.y,
+                node.node_id,
+            ),
+            default=None,
+        )
 
     def _handle_navigation_key(self, key: int, mods: Qt.KeyboardModifiers) -> bool:
         if key in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L) and not config.load_vi_mode_enabled():
             return False
+        if key in (Qt.Key_Left, Qt.Key_H) and not mods:
+            self._move_selection("left")
+            return True
         if key in (Qt.Key_Right, Qt.Key_L) and not mods:
             node = self._selected_node()
             if node and node.children and not self._visible_children(node):
                 return self._toggle_node(node)
         direction = None
-        if key == Qt.Key_Left or (key == Qt.Key_H and not mods):
-            direction = "left"
-        elif key == Qt.Key_Right or (key == Qt.Key_L and not mods):
+        if key == Qt.Key_Right or (key == Qt.Key_L and not mods):
             direction = "right"
         elif key == Qt.Key_Up or (key == Qt.Key_K and not mods):
             direction = "up"
@@ -2375,7 +2491,8 @@ class MapPanel(QWidget):
         return bool(direction and self._move_selection(direction))
 
     def _move_selection(self, direction: str) -> bool:
-        node = self._visual_neighbor(direction)
+        node = self._visual_child_neighbor() if direction == "right" else None
+        node = node or self._hierarchy_neighbor(direction)
         if not node:
             return False
         self._set_selected_node(node)
@@ -2390,7 +2507,7 @@ class MapPanel(QWidget):
         self.headingActivated.emit(self._current_page_path, max(1, node.line_number))
         return True
 
-    def _edit_selected_body(self, *, start_insert=False) -> bool:
+    def _edit_selected_body(self) -> bool:
         if not self._detached_window:
             return False
         node = self._selected_node()
@@ -2400,9 +2517,10 @@ class MapPanel(QWidget):
             self._body_editor.raise_()
             self._body_editor.editor.setFocus()
             return True
-        reading_geometry = self._content_tooltip.geometry() if self._content_tooltip.isVisible() else None
-        self._content_tooltip.hide()
-        self._on_tooltip_dismissed()
+        reader = self._content_tooltip
+        reading_geometry = reader.geometry() if reader.isVisible() and reader.node_id == node.node_id else None
+        reader.hide()
+        self._on_tooltip_dismissed(restore_focus=False)
         path, original = self._current_page_path, self._current_markdown
         lines = original.splitlines(keepends=True)
         start = node.line_number if node.depth > 0 or self._root_is_page_h1 else 0
@@ -2449,22 +2567,11 @@ class MapPanel(QWidget):
 
         popup.finished.connect(finish)
         popup.saveRequested.connect(save)
-        anchor = self._selected_node_popup_anchor()
-        avail = popup_available_geometry(anchor=anchor, parent=self)
-        size = _map_note_popup_size(avail)
-        popup.resize(size)
+        popup._popup_geometry.place(self._node_popup_anchor(node), replacing=reading_geometry)
         popup.show()
-        popup.setMaximumSize(size)
-        if reading_geometry is not None:
-            size = reading_geometry.size().boundedTo(size)
-            anchor = reading_geometry.topLeft()
-        popup.resize(size.boundedTo(popup.maximumSize()))
-        popup.move(clamp_popup_top_left(anchor, popup.frameGeometry().size(), avail, margin=8))
         popup.raise_()
         popup.activateWindow()
         popup.editor.setFocus(Qt.OtherFocusReason)
-        if start_insert and popup.editor._vi_feature_enabled:
-            popup.editor._enter_vi_insert_mode()
         return True
 
     def _build_map_svg(self, root: _MindNode, *, reset_canvas: bool) -> str:
@@ -2881,22 +2988,20 @@ class MapPanel(QWidget):
         if not node.children:
             return False
         self._set_selected_node(node)
+        visible_before = set(self._node_hitboxes)
         if node.depth == 0:
             if node.node_id in self._collapsed_node_ids:
                 self._collapsed_node_ids.discard(node.node_id)
             else:
                 self._collapsed_node_ids.add(node.node_id)
                 self._scope_expansion_depths.clear()
-            self._update_level_controls()
-            self.refresh()
-            return True
-        current_depth = self._scope_depth(node)
-        if current_depth > 0:
+        elif self._scope_depth(node) > 0:
             self._scope_expansion_depths.pop(node.node_id, None)
         else:
             self._scope_expansion_depths[node.node_id] = 1
         self._update_level_controls()
         self.refresh()
+        self._scroll_revealed_nodes_into_view(node.node_id, visible_before)
         return True
 
     def _toggle_node_on_double_click(self, event: QMouseEvent) -> bool:
@@ -3093,14 +3198,15 @@ class MapPanel(QWidget):
         except Exception:
             pass
 
-    def _on_tooltip_dismissed(self) -> None:
+    def _on_tooltip_dismissed(self, *, restore_focus: bool = True) -> None:
         self._tooltip_debug_log("tooltip_dismissed:start")
         self._tooltip_timer.stop()
         self._tooltip_hide_timer.stop()
         self._tooltip_pinned = False
         self._tooltip_hovered = False
         self._selected_note_popup_active = False
-        self.preview_label.setFocus(Qt.OtherFocusReason)
+        if restore_focus:
+            self.preview_label.setFocus(Qt.OtherFocusReason)
         self._tooltip_debug_log("tooltip_dismissed:end")
 
     def _pin_hover_tooltip(self) -> None:
@@ -3145,24 +3251,29 @@ class MapPanel(QWidget):
         self._selected_note_popup_active = False
         self._content_tooltip.set_pinned(False)
         self._update_tooltip_font_size()
-        self._content_tooltip.show_markdown(text, self._current_page_path, pos,
+        self._content_tooltip.show_markdown(text, self._current_page_path, self._node_popup_anchor(node, fallback=pos),
                                           heading=node.heading_text or node.label, node_id=node.node_id)
         self._tooltip_debug_log("show_hover_tooltip:end", text_len=len(text))
 
-    def _selected_node_popup_anchor(self) -> QPoint:
-        node = self._selected_node()
-        if node is None:
-            return QCursor.pos()
+    def _node_popup_anchor(self, node: _MindNode, *, fallback: QPoint | None = None) -> QRect:
         hitbox = self._node_hitboxes.get(node.node_id)
         if not hitbox:
-            return QCursor.pos()
+            return QRect(fallback if fallback is not None else QCursor.pos(), QSize(1, 1))
         x, y, w, h = hitbox
         offset_x, offset_y = self._preview_pixmap_offset()
-        local_point = QPoint(
-            int(round(offset_x + ((x + (w / 2.0)) * self._zoom_factor))),
-            int(round(offset_y + ((y + h) * self._zoom_factor))),
+        top_left = self.preview_label.mapToGlobal(QPoint(
+            round(offset_x + x * self._zoom_factor), round(offset_y + y * self._zoom_factor),
+        ))
+        node_rect = QRect(top_left, QSize(max(1, round(w * self._zoom_factor)), max(1, round(h * self._zoom_factor))))
+        viewport = self.scroll_area.viewport()
+        visible = QRect(viewport.mapToGlobal(QPoint()), viewport.size())
+        clipped = node_rect.intersected(visible)
+        if not clipped.isEmpty():
+            return clipped
+        point_size = QSize(1, 1)
+        return QRect(
+            clamp_popup_top_left(node_rect.center(), point_size, visible), point_size,
         )
-        return self.preview_label.mapToGlobal(local_point)
 
     def _preview_matches_mouse(self, event) -> bool:
         if not self._content_tooltip.isVisible():
@@ -3192,7 +3303,7 @@ class MapPanel(QWidget):
         self._content_tooltip.set_pinned(True)
         self._update_tooltip_font_size()
         if not reuse_preview:
-            self._content_tooltip.show_markdown(text, self._current_page_path, self._selected_node_popup_anchor(),
+            self._content_tooltip.show_markdown(text, self._current_page_path, self._node_popup_anchor(node),
                                               heading=node.heading_text or node.label, node_id=node.node_id)
         try:
             self._content_tooltip.raise_()
@@ -3224,11 +3335,13 @@ class MapPanel(QWidget):
         self._tooltip_debug_log("selected_popup_keypress", key=int(key), mods=getattr(mods, "value", 0))
         if (key in (Qt.Key_Return, Qt.Key_Enter) and mods == Qt.NoModifier) or (
                 key == Qt.Key_Space and mods in (Qt.ControlModifier, Qt.MetaModifier)):
-            return self._edit_selected_body(start_insert=True)
+            return self._edit_selected_body()
         if key in (Qt.Key_Return, Qt.Key_Enter) and mods == Qt.ControlModifier:
+            if self._detached_window:
+                return self._edit_selected_body()
             self._content_tooltip.hide()
             self._on_tooltip_dismissed()
-            return self._edit_selected_body() if self._detached_window else self._activate_selected_node(keep_focus=True)
+            return self._activate_selected_node(keep_focus=True)
         if key == Qt.Key_Escape and mods == Qt.NoModifier:
             self._content_tooltip.hide()
             self._on_tooltip_dismissed()
@@ -3372,7 +3485,10 @@ class MapPanel(QWidget):
         if candidate is None:
             return False
         anchor = self._node_by_id(self._selection_anchor_node_id) if self._selection_anchor_node_id else current
-        return self._select_range(anchor or current, candidate)
+        if not self._select_range(anchor or current, candidate):
+            return False
+        self._scroll_selected_into_view()
+        return True
 
     def _selected_sibling_block(self) -> tuple[Optional[_MindNode], list[_MindNode], int, int]:
         focus = self._selected_node()
@@ -3773,43 +3889,61 @@ class MapPanel(QWidget):
 
     def _keyboard_help_html(self) -> str:
         vi = config.load_vi_mode_enabled()
-        rows = [
-            ("Navigate", "Arrow keys", "H / J / K / L"),
-            ("Review content" if self._detached_window else "Scroll editor to section", "Enter / click", "Enter / click"),
-            *([("Edit reviewed content", "Enter / double-click", "Enter / double-click"),
-               ("Toggle reading / editing in body popup", "Ctrl+Space", "Ctrl+Space")]
-              if self._detached_window else []),
-            ("Expand / collapse branch", "Space", "Space"),
-            ("Edit body (map window)" if self._detached_window else "Reveal heading in editor; keep map focus", "Ctrl+Enter", "Ctrl+Enter"),
-            ("Rename heading", "F2", "i"),
-            ("Add sibling below", "Shift+Enter", "o"),
-            ("Add sibling above", "—", "Shift+O"),
-            ("Add child", "Ctrl+I / Insert", "a"),
-            ("Delete empty node (preserve children)", "Delete", "dd"),
-            ("Move branch up / down", "Ctrl+↑ / Ctrl+↓", "Ctrl+K / Ctrl+J"),
-            ("Indent / outdent branch", "Ctrl+→ / Ctrl+←", "Ctrl+L / Ctrl+H"),
-            ("Extend sibling selection", "Shift+↑ / Shift+↓", "Shift+U / Shift+N"),
-            ("Zoom in / out", "Alt+↑ / Alt+↓", "Alt+K / Alt+J"),
-            ("Fit map / center selection", "F / Alt+C", "F / Alt+C"),
-            ("Move to another parent", "Ctrl+X, navigate, Ctrl+V", "Ctrl+X, navigate, Ctrl+V"),
-            ("Undo / redo", "Ctrl+Z / Ctrl+Shift+Z", "u / Ctrl+R"),
-            ("Return / cancel", "Esc", "Esc"),
-            ("Scroll review", "↑ / ↓", "K / J"),
-            ("Page through review", "PageUp / PageDown", "Ctrl+U / Ctrl+D"),
-            ("Keyboard help", "?", "?"),
-        ]
-        if not self._detached_window:
-            rows = [row for row in rows if row[0] not in {"Scroll review", "Page through review"}]
-        header = "<th>Action</th><th>Standard keys</th>" + ("<th>Vi keys</th>" if vi else "")
-        body = "".join("<tr>" + "".join(f"<td>{html.escape(shortcut_hint(cell))}</td>" for cell in row[:3 if vi else 2]) + "</tr>" for row in rows if vi or row[1] != "—")
+        groups = {
+            "Navigate branches": [
+                ("Select parent node", "Left Arrow", "H"),
+                ("Navigate other nodes", "Up / Down / Right", "J / K / L"),
+                ("Expand / collapse branch", "Space", "Space"),
+                ("Extend sibling selection", "Shift+↑ / Shift+↓", "Shift+U / Shift+N"),
+            ],
+            "Read and edit content": [
+                ("Review content" if self._detached_window else "Scroll editor to section", "Enter / click", "Enter / click"),
+                ("Edit body" if self._detached_window else "Reveal heading in editor; keep map focus", "Ctrl+Enter", "Ctrl+Enter"),
+            ],
+            "Add and rename headings": [
+                ("Rename heading", "F2", "i"),
+                ("Add sibling below", "Shift+Enter", "o"),
+                ("Add sibling above", "—", "Shift+O"),
+                ("Add child", "Ctrl+I / Insert", "a"),
+                ("Delete empty node (preserve children)", "Delete", "dd"),
+            ],
+            "Move branches": [
+                ("Move branch up / down", "Ctrl+↑ / Ctrl+↓", "Ctrl+K / Ctrl+J"),
+                ("Indent / outdent branch", "Ctrl+→ / Ctrl+←", "Ctrl+L / Ctrl+H"),
+                ("Move to another parent", "Ctrl+X, navigate, Ctrl+V", "Ctrl+X, navigate, Ctrl+V"),
+                ("Undo / redo", "Ctrl+Z / Ctrl+Shift+Z", "u / Ctrl+R"),
+            ],
+            "Zoom and display": [
+                ("Zoom in / out", "Alt+↑ / Alt+↓", "Alt+K / Alt+J"),
+                ("Fit map / center selection", "F / Alt+C", "F / Alt+C"),
+                ("Return / cancel", "Esc", "Esc"),
+                ("Keyboard help", "?", "?"),
+            ],
+        }
+        if self._detached_window:
+            groups["Read and edit content"].extend([
+                ("Edit reviewed content", "Enter / double-click", "Enter / double-click"),
+                ("Toggle reading / editing in body popup", "Ctrl+Space", "Ctrl+Space"),
+                ("Scroll review", "↑ / ↓", "K / J"),
+                ("Page through review", "PageUp / PageDown", "Ctrl+U / Ctrl+D"),
+            ])
+            groups["Zoom and display"].insert(0, ("Toggle fullscreen", "Shift+F", "Shift+F"))
+        headings = ("Action", "Standard keys", "Vi keys") if vi else ("Action", "Standard keys")
+        tables = "".join(
+            f"<h3>{html.escape(name)}</h3>" + shortcut_table_html(
+                self.palette(), headings,
+                [tuple(shortcut_hint(cell) for cell in row[:len(headings)]) for row in rows if vi or row[1] != "—"],
+            )
+            for name, rows in groups.items()
+        )
         review_help = (
-            "<p>In the body editor: Ctrl+Enter saves; Esc or clicking outside cancels. In vi insert mode, Esc returns to navigation first. Child headings stay separate.</p>"
+            "<p>In the body editor, Ctrl+Enter saves and clicking outside cancels. With Vi enabled, the editor opens in navigation mode. Press i to insert or o to open a line below. Esc leaves insert mode. Child headings stay separate.</p>"
             if self._detached_window else
             "<p>Click a node or press Enter to scroll the main editor to that section. Node previews and body editing are available in the full-screen map.</p>"
         )
         return (
-            "<style>th, td { padding: 5px 12px; text-align: left; } th { font-weight: bold; }</style>"
-            f"<h2>Map keyboard help</h2><table cellspacing='0'><tr>{header}</tr>{body}</table>"
+            "<h2>Map keyboard help</h2>"
+            f"{tables}"
             "<p>While adding or renaming: type normally, Enter saves, Esc cancels.</p>"
             f"{shortcut_hint(review_help)}"
             "<p>Moves carry the heading, its content, and all descendants. Map undo covers heading and structure changes. Saving body content starts a fresh map undo history.</p>"
@@ -3942,6 +4076,11 @@ class MapPanel(QWidget):
             self.fit_map()
             event.accept()
             return
+        if self._detached_window and key == Qt.Key_F and mods == Qt.ShiftModifier:
+            if not event.isAutoRepeat():
+                self.windowModeToggleRequested.emit()
+            event.accept()
+            return
         if key == Qt.Key_Escape and not mods:
             if self._cancel_inline_rename():
                 event.accept()
@@ -4013,8 +4152,10 @@ class MapPanel(QWidget):
             key = event.key()
             mods = event.modifiers() & ~Qt.KeypadModifier
             vi = config.load_vi_mode_enabled()
-            if self._draft_heading is not None or (not mods and key in (Qt.Key_F2, Qt.Key_Delete)) or (
-                vi and not mods and key in (Qt.Key_U, Qt.Key_D)
+            if (
+                self._detached_window and key == Qt.Key_F and mods == Qt.ShiftModifier
+            ) or self._draft_heading is not None or (not mods and key in (Qt.Key_F2, Qt.Key_Delete, Qt.Key_Left)) or (
+                vi and not mods and key in (Qt.Key_U, Qt.Key_D, Qt.Key_H)
             ) or (
                 mods == Qt.ControlModifier and key in (Qt.Key_X, Qt.Key_V, Qt.Key_Z, Qt.Key_I, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space)
             ) or (mods == (Qt.ControlModifier | Qt.ShiftModifier) and key == Qt.Key_Z) or (

@@ -9,34 +9,24 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QPoint, QRect
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QDialog, QInputDialog, QMenu, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMenu, QMessageBox
 
 from sp.app import config
 from sp.app.task_mutations import TaskMutationTarget, task_editor_notes
 from sp.logging_flags import log_enabled
 from .keyboard_shortcuts import shortcut_hint, vi_navigation_sequences, is_vi_navigation_chord
+from .shortcut_reference import shortcut_table_html
 from .task_quick_editor import TaskQuickEditor
 
 TASK_MUTATION_GRACE_MS = 650
 
-def _shortcut_table_html(title: str, rows: list[tuple[str, str]]) -> str:
+def _shortcut_table_html(title: str, rows: list[tuple[str, str]], *, show_context: bool = True) -> str:
     """Build compact rich text for the task-list shortcut popup."""
-    body = "".join(
-        "<tr>"
-        f"<td style='padding:4px 14px 4px 0; white-space:nowrap;'><b>{html.escape(shortcut_hint(key))}</b></td>"
-        f"<td style='padding:4px 0;'>{html.escape(action)}</td>"
-        "</tr>"
-        for key, action in rows
-    )
     return (
-        f"<h3 style='margin:0 0 4px 0;'>{html.escape(title)}</h3>"
-        "<p style='margin:0 0 10px 0;'>These keys apply while the task list has focus.</p>"
-        "<table cellspacing='0' cellpadding='0'>"
-        "<tr>"
-        "<th align='left' style='padding:3px 14px 5px 0;'>Key</th>"
-        "<th align='left' style='padding:3px 0 5px 0;'>Action</th>"
-        "</tr>"
-        f"{body}</table>"
+        f"<h3>{html.escape(title)}</h3>"
+        + ("<p>These keys apply while the task list has focus.</p>" if show_context else "")
+        + shortcut_table_html(QApplication.palette(), ("Action", "Key"),
+                              [(action, shortcut_hint(key)) for key, action in rows])
     )
 
 
@@ -305,40 +295,51 @@ class TaskListActionsMixin:
 
     def _show_task_shortcuts(self) -> None:
         if self._triage_mode:
-            title = "Triage shortcuts"
-            rows = [
-                ("E / F2", "Edit capture"),
-                ("A", "Make task"),
-                ("F", "File as note"),
-                ("N", "Keep as note"),
-                ("Delete", "Delete capture"),
-                ("Ctrl+Enter", "Process and advance"),
-                ("Ctrl+Z", "Undo last change"),
-                ("Esc", "Return to Tasks"),
-            ]
+            groups = {
+                "Process captures": [
+                    ("E / F2", "Edit capture"),
+                    ("A", "Make task"),
+                    ("F", "File as note"),
+                    ("N", "Keep as note"),
+                    ("Delete", "Delete capture"),
+                ],
+                "Navigate and undo": [
+                    ("Ctrl+Enter", "Process and advance"),
+                    ("Ctrl+Z", "Undo last change"),
+                    ("Esc", "Return to Tasks"),
+                ],
+            }
         else:
-            title = "Task shortcuts"
-            rows = [
-                ("Space", "Complete or reopen"),
-                ("E / F2", "Edit task"),
-                ("D / S", "Edit due date / start date"),
-                ("[ / ]", "Move due date back / forward one day"),
-                ("Shift+[ / ]", "Move due date back / forward one week"),
-                ("P", "Cycle priority"),
-                ("T", "Edit tags"),
-                ("R", "Remove task indicators"),
-                ("Delete", "Delete after confirmation"),
-                ("Ctrl+Z", "Undo last task change"),
-                ("Enter", "Open source and focus editor"),
-                ("Shift+Enter", "Open source and keep list focus"),
-                ("/", "Focus task search" if hasattr(self, "search") else "Filter calendar task tags"),
-                ("?", "Show this reference"),
-            ]
+            groups = {
+                "Edit tasks": [
+                    ("Space", "Complete or reopen"),
+                    ("E / F2", "Edit task"),
+                    ("P", "Cycle priority"),
+                    ("T", "Edit tags"),
+                    ("R", "Remove task indicators"),
+                    ("Delete", "Delete after confirmation"),
+                    ("Ctrl+Z", "Undo last task change"),
+                ],
+                "Schedule tasks": [
+                    ("D / S", "Edit due date / start date"),
+                    ("[ / ]", "Move due date back / forward one day"),
+                    ("Shift+[ / ]", "Move due date back / forward one week"),
+                ],
+                "Navigate the list": [
+                    ("Enter", "Open source and focus editor"),
+                    ("Shift+Enter", "Open source and keep list focus"),
+                    ("/", "Focus task search" if hasattr(self, "search") else "Filter calendar task tags"),
+                    ("?", "Show this reference"),
+                ],
+            }
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Information)
         box.setWindowTitle("Tasks keyboard shortcuts")
         box.setTextFormat(Qt.RichText)
-        box.setText(_shortcut_table_html(title, rows))
+        box.setText("".join(
+            _shortcut_table_html(title, rows, show_context=index == 0)
+            for index, (title, rows) in enumerate(groups.items())
+        ))
         box.setStandardButtons(QMessageBox.Ok)
         box.exec()
 

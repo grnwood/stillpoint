@@ -1,5 +1,5 @@
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import QKeyEvent, QPalette, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QScrollArea
@@ -66,6 +66,30 @@ def test_map_scroll_area_yields_arrow_keys_to_preview(qapp: QApplication) -> Non
     )
 
     assert panel._selected_node_id == two.node_id
+
+
+@pytest.mark.parametrize("key, modifiers, vi", [
+    (Qt.Key_Left, Qt.KeypadModifier, False),
+    (Qt.Key_H, Qt.NoModifier, True),
+])
+def test_map_left_climbs_one_parent_at_a_time(qapp, monkeypatch, key, modifiers, vi):
+    monkeypatch.setattr("sp.app.ui.map_panel.config.load_vi_mode_enabled", lambda: vi)
+    panel = MapPanel()
+    panel.set_content(
+        "/Test.md",
+        "# Root\n\n## Parent\n\n### Child One\n\n### Child Two\n\n### Child Three\n\n## Neighbor\n",
+    )
+    root = _node_by_label(panel, "Root")
+    parent = _node_by_label(panel, "Parent")
+    child = _node_by_label(panel, "Child Three")
+    panel._scope_expansion_depths[root.node_id] = 2
+    panel.refresh()
+    assert abs(child.y - root.y) < abs(child.y - parent.y)
+
+    panel._set_selected_node(child)
+    for expected in (parent, root, root):
+        qapp.sendEvent(panel.preview_label, QKeyEvent(QEvent.KeyPress, key, modifiers))
+        assert panel._selected_node_id == expected.node_id
 
 
 def test_detached_reorder_rebuilds_same_parent_siblings(qapp: QApplication) -> None:
@@ -445,6 +469,60 @@ def test_space_toggles_selected_node(qapp: QApplication) -> None:
     assert panel._scope_depth(parent) == 0
 
 
+@pytest.mark.parametrize(("key", "child_count"), [
+    (None, 3),
+    (Qt.Key_Space, 3),
+    (Qt.Key_Right, 3),
+    (Qt.Key_PageDown, 3),
+    (Qt.Key_Space, 13),
+])
+def test_expanding_branch_scrolls_to_new_children(qtbot, key, child_count):
+    panel = MapPanel()
+    qtbot.addWidget(panel)
+    panel.resize(430, 330)
+    panel.show()
+    text = "# Root\n\n## Branch\n\n" + "\n\n".join(f"### Child {i}" for i in range(child_count)) + "\n"
+    panel.set_content("/Test.md", text)
+    QTest.qWait(20)
+    panel._zoom_factor = 1
+    panel._update_preview(fit=False)
+    parent = _node_by_label(panel, "Branch")
+    panel._set_selected_node(parent)
+    viewport = panel.scroll_area.viewport()
+
+    def node_rect(node_id):
+        x, y, width, height = panel._node_hitboxes[node_id]
+        offset_x, offset_y = panel._preview_pixmap_offset()
+        position = panel.preview_label.mapTo(viewport, QPoint(round(offset_x + x), round(offset_y + y)))
+        return QRect(position, QSize(round(width), round(height)))
+
+    hbar = panel.scroll_area.horizontalScrollBar()
+    vbar = panel.scroll_area.verticalScrollBar()
+    parent_rect = node_rect(parent.node_id)
+    hbar.setValue(hbar.value() + parent_rect.right() - viewport.width() + 8)
+    vbar.setValue(vbar.value() + parent_rect.bottom() - viewport.height() + 8)
+    assert viewport.rect().contains(node_rect(parent.node_id))
+    initial_x, initial_y = hbar.value(), vbar.value()
+
+    if key is None:
+        x, y, width, height = panel._indicator_hitboxes[parent.node_id]
+        offset_x, offset_y = panel._preview_pixmap_offset()
+        position = QPoint(round(offset_x + x + width / 2), round(offset_y + y + height / 2))
+        QTest.mouseClick(panel.preview_label, Qt.LeftButton, pos=position)
+    else:
+        QTest.keyClick(panel.preview_label, key)
+    assert panel._selected_node_id == parent.node_id
+    visible_ids = [child.node_id for child in parent.children]
+    if child_count == 3:
+        visible_ids.append(parent.node_id)
+    else:
+        visible_ids = [parent.children[child_count // 2].node_id]
+    QTest.qWait(300)
+    assert all(viewport.rect().contains(node_rect(node_id)) for node_id in visible_ids)
+    assert hbar.value() > initial_x
+    assert vbar.value() > initial_y
+
+
 def test_space_on_root_toggles_h1_visibility(qapp: QApplication) -> None:
     panel = MapPanel()
     panel.set_content("/Test.md", "# Root\n\n## One\n\n## Two\n")
@@ -698,7 +776,7 @@ def test_detached_map_window_control_toggles_fullscreen_state(qtbot) -> None:
 
     panel.set_window_mode_control(visible=True, windowed=False)
     assert panel.window_mode_btn.isHidden() is False
-    assert panel.window_mode_btn.toolTip() == "Switch to windowed mode"
+    assert panel.window_mode_btn.toolTip() == "Switch to windowed mode (Shift+F)"
 
     panel.window_mode_btn.click()
     assert requested == [True]
@@ -717,13 +795,19 @@ def test_detached_map_window_control_toggles_fullscreen_state(qtbot) -> None:
             self.full_screen = True
 
     window = FakeWindow()
-    MainWindow._toggle_map_window_mode(window, panel)
+    panel.windowModeToggleRequested.connect(lambda: MainWindow._toggle_map_window_mode(window, panel))
+    QTest.keyClick(panel.preview_label, Qt.Key_F, Qt.ShiftModifier)
     assert window.full_screen is False
-    assert panel.window_mode_btn.toolTip() == "Switch to full screen"
+    assert panel.window_mode_btn.toolTip() == "Switch to full screen (Shift+F)"
 
-    MainWindow._toggle_map_window_mode(window, panel)
+    QTest.keyClick(panel.preview_label, Qt.Key_F, Qt.ShiftModifier)
     assert window.full_screen is True
-    assert panel.window_mode_btn.toolTip() == "Switch to windowed mode"
+    assert panel.window_mode_btn.toolTip() == "Switch to windowed mode (Shift+F)"
+
+    panel.set_window_mode_control(visible=False)
+    QTest.keyClick(panel.preview_label, Qt.Key_F, Qt.ShiftModifier)
+    assert window.full_screen is True
+    assert len(requested) == 3
 
 
 def _press(panel, key, mods=Qt.NoModifier, text=""):
@@ -771,6 +855,52 @@ def test_add_child_to_collapsed_root_reveals_draft_and_cancel_restores_fold(qtbo
     _press(panel, Qt.Key_Return)
     assert panel._selected_node().label == "New"
     assert panel._selected_node_id in panel._node_hitboxes
+
+
+@pytest.mark.parametrize(("add_key", "modifiers", "axis"), [
+    (Qt.Key_Return, Qt.ShiftModifier, "vertical"),
+    (Qt.Key_Insert, Qt.NoModifier, "horizontal"),
+])
+def test_keyboard_add_keeps_draft_and_committed_node_in_view(qtbot, add_key, modifiers, axis):
+    panel = MapPanel()
+    qtbot.addWidget(panel)
+    panel.resize(430, 330)
+    panel.show()
+    panel.set_content("/Test.md", "# Root\n\n" + "\n\n".join(f"## Node {i}" for i in range(10)) + "\n")
+    QTest.qWait(20)
+    panel._zoom_factor = 1
+    panel._update_preview(fit=False)
+    panel._set_selected_node(_node_by_label(panel, "Node 9"))
+    viewport = panel.scroll_area.viewport()
+    hbar = panel.scroll_area.horizontalScrollBar()
+    vbar = panel.scroll_area.verticalScrollBar()
+
+    def selected_rect():
+        x, y, width, height = panel._node_hitboxes[panel._selected_node_id]
+        offset_x, offset_y = panel._preview_pixmap_offset()
+        top_left = panel.preview_label.mapTo(viewport, QPoint(round(offset_x + x), round(offset_y + y)))
+        return QRect(top_left, QSize(round(width), round(height)))
+
+    rect = selected_rect()
+    hbar.setValue(hbar.value() + rect.right() - viewport.width() + 8)
+    vbar.setValue(vbar.value() + rect.bottom() - viewport.height() + 8)
+    assert viewport.rect().contains(selected_rect())
+    scrollbar = vbar if axis == "vertical" else hbar
+    start = scrollbar.value()
+
+    QTest.keyClick(panel.preview_label, add_key, modifiers)
+    assert panel._draft_heading is not None
+    assert viewport.rect().contains(selected_rect())
+    assert scrollbar.value() > start
+
+    before_typing = hbar.value()
+    QTest.keyClicks(panel.preview_label, "A heading added from the keyboard")
+    assert viewport.rect().contains(selected_rect())
+    if axis == "horizontal":
+        assert hbar.value() > before_typing
+    QTest.keyClick(panel.preview_label, Qt.Key_Return)
+    assert panel._selected_node().label == "A heading added from the keyboard"
+    assert viewport.rect().contains(selected_rect())
 
 
 def test_keyboard_move_applies_immediately_and_undo_restores_content(qtbot):
@@ -950,12 +1080,18 @@ def test_keyboard_help_popup_updates_vi_column(qtbot, monkeypatch):
     assert panel._keyboard_help.isVisible()
     browser = panel._keyboard_help.findChild(QTextBrowser, "mapKeyboardHelp")
     assert "Vi keys" not in browser.toPlainText()
+    assert "Navigate branches" in browser.toPlainText()
+    assert "Add and rename headings" in browser.toPlainText()
     assert "Shift+Enter" in browser.toPlainText()
+    assert "Toggle fullscreen" not in browser.toPlainText()
     panel._keyboard_help.close()
     vi[0] = True
+    panel.set_window_mode_control(visible=True)
     _press(panel, Qt.Key_Question, Qt.ShiftModifier)
     assert "Vi keys" in browser.toPlainText()
     assert "Alt+K / Alt+J" in browser.toPlainText()
+    assert "Toggle fullscreen" in browser.toPlainText()
+    assert "Shift+F" in browser.toPlainText()
     QTest.keyClick(panel._keyboard_help, Qt.Key_Escape)
     assert not panel._keyboard_help.isVisible()
 
@@ -1315,7 +1451,8 @@ def test_open_map_reuses_window_and_follows_editor_cursor_and_page(main_window, 
     assert panel.preview_label.hasFocus()
 
     # Reopening preserves windowed mode while changing the selected heading.
-    main_window._toggle_map_window_mode(window, panel)
+    QTest.keyClick(panel.preview_label, Qt.Key_F, Qt.ShiftModifier)
+    assert not window.isFullScreen()
     panel.help_btn.setFocus()
     assert panel.help_btn.hasFocus()
     cursor_to(10)

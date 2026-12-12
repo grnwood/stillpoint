@@ -15,6 +15,137 @@ from PySide6.QtTest import QTest
 from sp.app.ui.main_window import MainWindow, OPEN_ROLE, PATH_ROLE
 
 
+def test_view_full_screen_action_restores_maximized_window(main_window):
+    view_menu = next(menu for menu in main_window._menu_roots if menu is not None and menu.title() == "&View")
+    full_screen = next(action for action in view_menu.actions() if action.text() == "Full Screen")
+    main_window.showMaximized()
+    QApplication.processEvents()
+    panels = [main_window.left_tab_widget, main_window.right_panel, main_window.toolbar]
+    visibility = [panel.isVisible() for panel in panels]
+
+    full_screen.trigger()
+    QApplication.processEvents()
+    assert main_window.isFullScreen()
+    assert full_screen.isChecked()
+    assert [panel.isVisible() for panel in panels] == visibility
+
+    full_screen.trigger()
+    QApplication.processEvents()
+    assert not main_window.isFullScreen()
+    assert main_window.isMaximized()
+    assert not full_screen.isChecked()
+
+
+def test_vault_restore_applies_last_full_screen_choice(main_window, monkeypatch, tmp_path):
+    from sp.app import config
+
+    token = config.push_active_vault_context(str(tmp_path))
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(config, "has_active_vault", lambda: True)
+            main_window.showNormal()
+            for requested in (True, False):
+                main_window._action_full_screen.trigger()
+                assert main_window.isFullScreen() is requested
+                assert config.load_window_full_screen() is requested
+
+                # Simulate loading the vault with the opposite native window state.
+                main_window._vault_switch_in_progress = True
+                try:
+                    main_window._toggle_full_screen()
+                    config.save_window_geometry(bytes(main_window.saveGeometry().toBase64()).decode("ascii"))
+                    main_window._restore_geometry()
+                    assert main_window.isFullScreen() is requested
+                    assert main_window._action_full_screen.isChecked() is requested
+                finally:
+                    main_window._vault_switch_in_progress = False
+    finally:
+        config.reset_active_vault_context(token)
+
+
+def test_shift_f_toggles_full_screen_only_in_vi_navigation(main_window, monkeypatch):
+    monkeypatch.setattr(main_window, "_save_current_file", lambda *args, **kwargs: None)
+    main_window.showNormal()
+    main_window._open_file("/PageA/PageA.md")
+    editor = main_window.editor
+    editor.setPlainText("Sample text")
+    editor.set_vi_mode_enabled(True)
+    editor.setFocus()
+    QApplication.processEvents()
+    original = editor.toPlainText()
+    position = editor.textCursor().position()
+
+    QTest.keyClick(editor, Qt.Key_F, Qt.ShiftModifier)
+    QApplication.processEvents()
+    assert main_window.isFullScreen()
+    QTest.keyClick(editor, Qt.Key_F, Qt.ShiftModifier)
+    QApplication.processEvents()
+    assert not main_window.isFullScreen()
+    assert editor.hasFocus()
+    assert editor.textCursor().position() == position
+    assert editor.toPlainText() == original
+
+    editor._enter_vi_insert_mode()
+    QApplication.sendEvent(editor, QKeyEvent(QEvent.KeyPress, Qt.Key_F, Qt.ShiftModifier, "F"))
+    assert not main_window.isFullScreen()
+    assert editor.toPlainText().count("F") == original.count("F") + 1
+
+    editor.set_vi_mode_enabled(False)
+    QApplication.sendEvent(editor, QKeyEvent(QEvent.KeyPress, Qt.Key_F, Qt.ShiftModifier, "F"))
+    assert not main_window.isFullScreen()
+    assert editor.toPlainText().count("F") == original.count("F") + 2
+
+
+def test_shift_f_toggles_full_screen_in_markdown_reading_view(main_window):
+    main_window.showNormal()
+    main_window._open_file("/PageA/PageA.md")
+    main_window.editor.set_vi_mode_enabled(False)
+    main_window._set_reading_view_enabled(True)
+    reader = main_window.reading_view.browser
+    QApplication.processEvents()
+    assert reader.hasFocus()
+
+    for full_screen in (True, False):
+        QTest.keyClick(reader, Qt.Key_F, Qt.ShiftModifier)
+        QApplication.processEvents()
+        assert main_window.isFullScreen() is full_screen
+        assert main_window._reading_view_enabled
+        assert reader.hasFocus()
+
+
+def test_vi_question_opens_keyboard_help_and_slash_opens_find(main_window, monkeypatch):
+    from sp.app.ui.keyboard_shortcuts_dialog import KeyboardShortcutsDialog
+
+    monkeypatch.setattr(main_window, "_save_current_file", lambda *args, **kwargs: None)
+    main_window._open_file("/PageA/PageA.md")
+    editor = main_window.editor
+    editor.setPlainText("Sample text")
+    editor.set_vi_mode_enabled(True)
+    editor.setFocus()
+    QApplication.processEvents()
+
+    QTest.keyClick(editor, Qt.Key_Question, Qt.ShiftModifier)
+    dialog = main_window.findChild(KeyboardShortcutsDialog)
+    assert dialog is not None and dialog.isVisible()
+    assert not main_window.find_bar.isVisible()
+    QTest.keyClick(dialog, Qt.Key_Escape)
+    assert not dialog.isVisible()
+    main_window.activateWindow()
+    editor.setFocus()
+    QApplication.processEvents()
+
+    QTest.keyClick(editor, Qt.Key_Slash)
+    QApplication.processEvents()
+    assert main_window.find_bar.isVisible()
+    assert main_window.find_bar.query_edit.hasFocus()
+    QTest.keyClick(main_window.find_bar.query_edit, Qt.Key_Escape)
+
+    editor._enter_vi_insert_mode()
+    QApplication.sendEvent(editor, QKeyEvent(QEvent.KeyPress, Qt.Key_Question, Qt.ShiftModifier, "?"))
+    assert editor.toPlainText().count("?") == 1
+    assert not any(child.isVisible() for child in main_window.findChildren(KeyboardShortcutsDialog))
+
+
 def test_editor_escape_keeps_hidden_vault_and_editor_focus(main_window):
     main_window.editor.set_vi_mode_enabled(False)
     main_window._open_file("/PageA/PageA.md")

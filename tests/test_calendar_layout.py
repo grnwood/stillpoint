@@ -1,3 +1,6 @@
+import json
+
+import httpx
 import pytest
 from PySide6.QtCore import QDate, QTimer, Qt
 from PySide6.QtTest import QTest
@@ -102,6 +105,30 @@ def test_open_journal_uses_selected_date_without_writing_files(panel, tmp_path):
     assert list(root.iterdir()) == []
     assert panel.headings_list.empty_label.isVisible()
     assert not panel.insight_tags.isVisible()
+
+
+def test_viewed_activity_loads_exact_date_without_a_journal_page(panel, tmp_path, monkeypatch):
+    monkeypatch.setattr(panel, "_populate_recent_modified", CalendarPanel._populate_recent_modified.__get__(panel))
+    panel.vault_root = str(tmp_path)
+    panel.api_base = "http://test"
+    panel.set_calendar_date(2026, 11, 20)
+    page = "/Example/Example.md"
+    requests = []
+
+    def load(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"items": [
+            {"path": page, "event": "viewed", "event_time": "2026-11-20T12:00:00"},
+        ]})
+
+    with httpx.Client(transport=httpx.MockTransport(load)) as panel.http:
+        panel.activity_scope_combo.setCurrentIndex(panel.activity_scope_combo.findData("viewed"))
+        panel._update_insights_for_selection(current_path=page)
+        panel.activity_load_btn.click()
+        QTest.qWait(20)
+
+    assert requests == [{"start_date": "2026-11-20", "end_date": "2026-11-20", "mode": "viewed"}]
+    assert "Example (Viewed" in panel.activity_view.toPlainText()
 
 
 def test_empty_states_do_not_add_fake_list_items(panel):

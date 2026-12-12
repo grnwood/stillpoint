@@ -1084,6 +1084,10 @@ class FilePathPayload(BaseModel):
     path: str = Field(..., description="Vault-relative path beginning with /")
 
 
+class FileReadPayload(FilePathPayload):
+    viewed: bool = False
+
+
 class FileWritePayload(FilePathPayload):
     content: str
 
@@ -1205,7 +1209,7 @@ class ModifiedRangePayload(BaseModel):
 class ActivityRangePayload(BaseModel):
     start_date: str
     end_date: str
-    mode: Literal["edited", "created", "both"] = "both"
+    mode: Literal["viewed", "edited", "created", "both"] = "both"
 
 
 class TaskDateTargetPayload(BaseModel):
@@ -3137,10 +3141,11 @@ def vault_stats() -> dict:
 
 
 @app.post("/api/file/read")
-def file_read(payload: FilePathPayload) -> dict:
+def file_read(payload: FileReadPayload) -> dict:
     root = vault_state.get_root()
-    file_path = root / payload.path.lstrip("/")
     try:
+        file_path = files._resolve_page_for_read(files._resolve(root, payload.path))
+        existed = file_path.is_file()
         content = files.read_file(root, payload.path)
     except FileNotFoundError as exc:
         _raise_file_http(404, f"Read file failed for {payload.path}", exc)
@@ -3162,6 +3167,20 @@ def file_read(payload: FilePathPayload) -> dict:
         try:
             row = conn.execute("SELECT rev FROM pages WHERE path = ?", (payload.path,)).fetchone()
             rev = row[0] if row else 0
+            if getattr(payload, "viewed", False) and existed and files.is_indexable_page(root, file_path):
+                viewed = datetime.now()
+                path = "/" + file_path.relative_to(root).as_posix()
+                try:
+                    with conn:
+                        conn.execute(
+                            """
+                            INSERT INTO page_views(day, path, viewed_at) VALUES (?, ?, ?)
+                            ON CONFLICT(day, path) DO UPDATE SET viewed_at = MAX(page_views.viewed_at, excluded.viewed_at)
+                            """,
+                            (viewed.date().isoformat(), path, viewed.timestamp()),
+                        )
+                except sqlite3.Error as exc:
+                    _log_api(f"Could not record page view for {path}: {exc}")
         finally:
             conn.close()
     content_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -4757,13 +4776,14 @@ def file_write(
             raise HTTPException(status_code=400, detail="Invalid If-Match header format")
     
     try:
+        created_at = files.page_creation_baseline(root, payload.path)
         files.write_file(root, payload.path, payload.content)
         try:
             mtime_ns = file_path.stat().st_mtime_ns
         except OSError:
             mtime_ns = None
         try:
-            app_indexer.index_page(payload.path, payload.content)
+            app_indexer.index_page(payload.path, payload.content, created_at=created_at)
         except Exception:
             pass
         if payload.path.startswith("/Journal/") or Path(payload.path).stem.casefold() == "inbox":
@@ -4834,74 +4854,42 @@ def files_activity(payload: ActivityRangePayload) -> dict:
     _log_api(
         f"{_ANSI_BLUE}[API] POST /api/files/activity {payload.start_date} -> {payload.end_date} mode={payload.mode}{_ANSI_RESET}"
     )
-    mode = (payload.mode or "both").strip().lower()
-    if mode not in {"edited", "created", "both"}:
-        mode = "both"
-    items: list[dict] = []
-    db_ok = False
+    start, end = min(start, end), max(start, end)
+    root = vault_state.get_root()
     db_path = config._vault_db_path()
-    if db_path:
-        try:
+    try:
+        if payload.mode == "viewed":
+            if not db_path:
+                return {"items": []}
             conn = sqlite3.connect(db_path, check_same_thread=False)
             try:
                 rows = conn.execute(
-                    """
-                    SELECT path, COALESCE(updated, 0), COALESCE(created_at, updated, 0)
-                    FROM pages
-                    WHERE deleted = 0
-                    """
+                    "SELECT path, viewed_at FROM page_views WHERE day BETWEEN ? AND ?",
+                    (start.isoformat(), end.isoformat()),
                 ).fetchall()
             finally:
                 conn.close()
-            for path, updated_ts, created_ts in rows:
+            items = [
+                {"path": path, "event": "viewed", "event_time": datetime.fromtimestamp(viewed_at).isoformat()}
+                for path, viewed_at in rows
+                if (root / path.lstrip("/")).is_file()
+            ]
+        else:
+            created_times = {}
+            if db_path:
+                conn = sqlite3.connect(db_path, check_same_thread=False)
                 try:
-                    updated_dt = datetime.fromtimestamp(float(updated_ts or 0))
-                    created_dt = datetime.fromtimestamp(float(created_ts or 0))
-                except Exception:
-                    continue
-                updated_in = start <= updated_dt.date() <= end
-                created_in = start <= created_dt.date() <= end
-                if mode == "edited":
-                    include = updated_in
-                    event = "updated"
-                    event_dt = updated_dt
-                elif mode == "created":
-                    include = created_in
-                    event = "created"
-                    event_dt = created_dt
-                else:
-                    include = updated_in or created_in
-                    if updated_in:
-                        event = "updated"
-                        event_dt = updated_dt
-                    else:
-                        event = "created"
-                        event_dt = created_dt
-                if not include:
-                    continue
-                items.append(
-                    {
-                        "path": str(path),
-                        "modified": updated_dt.isoformat(),
-                        "created": created_dt.isoformat(),
-                        "event": event,
-                        "event_time": event_dt.isoformat(),
-                    }
-                )
-            db_ok = True
-        except Exception:
-            items = []
-            db_ok = False
-    if not db_ok:
-        root = vault_state.get_root()
-        try:
-            items = files.list_files_activity_between(root, start, end, mode=mode)
-        except FileAccessError as exc:
-            _raise_file_http(400, f"List activity files blocked for {payload.start_date} -> {payload.end_date}", exc)
-        except OSError as exc:
-            _raise_file_http(500, f"List activity files error for {payload.start_date} -> {payload.end_date}", exc)
-        except Exception as exc:
-            _raise_file_http(500, f"List activity files error for {payload.start_date} -> {payload.end_date}", exc)
+                    created_times = dict(conn.execute(
+                        "SELECT path, created_at FROM pages WHERE deleted = 0 AND created_at IS NOT NULL"
+                    ))
+                    created_times.update(conn.execute("SELECT path, created_at FROM page_creation"))
+                finally:
+                    conn.close()
+            items = files.list_files_activity_between(root, start, end, mode=payload.mode, created_times=created_times)
+    except FileAccessError as exc:
+        _raise_file_http(400, f"List activity files blocked for {payload.start_date} -> {payload.end_date}", exc)
+    except Exception as exc:
+        _raise_file_http(500, f"List activity files error for {payload.start_date} -> {payload.end_date}", exc)
     return {"items": items}
 
 

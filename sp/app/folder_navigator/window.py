@@ -27,7 +27,7 @@ from urllib.parse import quote
 
 from PySide6.QtCore import (QAbstractListModel, QAbstractTableModel, QDir, QEvent, QFile, QFileInfo, QFileSystemWatcher, QMimeData, QProcess,
                             QItemSelection, QItemSelectionModel, QModelIndex, QObject, QPoint,
-                            QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal)
+                            QPointF, QPropertyAnimation, QRect, QRectF, QRegularExpression, QSize, Qt, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAction, QColor, QCursor, QDesktopServices, QDrag, QFont, QFontDatabase, QIcon, QImage, QImageReader, QKeySequence, QPalette,
     QNativeGestureEvent, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QTextCursor, QTextFormat, QTextOption)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
@@ -45,7 +45,7 @@ from .core import (DEFAULT_PRUNED_DIRECTORY_GLOBS, DEFAULT_PRUNED_DIRECTORY_NAME
     MAX_EDIT_BYTES, MAX_IMAGE_PIXELS,
     MAX_INDEX_FILES, MAX_INDEX_SECONDS, MAX_RESULTS, MAX_SEARCH_BYTES,
     ConflictError, TextFile, atomic_save, content_matches, fingerprint, fuzzy_score, inside,
-    pruned_relative_path, read_text, rich_markdown_fallback_reason, walk_files)
+    matching_tree_folders, pruned_relative_path, read_text, rich_markdown_fallback_reason, walk_files)
 from .catalog import CatalogError, FolderCatalog
 from .editors import (MarkdownEditor, SourceEditor, configure_markdown_editor,
                       configure_source_editor, format_markdown_table)
@@ -192,6 +192,7 @@ def _git_command(*arguments: str) -> list[str]:
 class Bridge(QObject):
     result = Signal(object)
     finished = Signal(object)
+    folder_matches = Signal(object, object, object)
 
 
 class BookmarkButton(QPushButton):
@@ -895,6 +896,7 @@ class FolderModel(QFileSystemModel):
     def __init__(self, root: Path, parent=None):
         super().__init__(parent)
         self.root = root
+        self.filtered_parents: set[Path] | None = None
         self.setIconProvider(QFileIconProvider())
         self.setFilter(QDir.AllEntries | QDir.NoDotAndDotDot | QDir.AllDirs)
         self.setNameFilterDisables(False)
@@ -913,6 +915,8 @@ class FolderModel(QFileSystemModel):
         path = Path(self.filePath(parent))
         if not path.is_dir() or not inside(self.root, path):
             return False
+        if self.filtered_parents is not None:
+            return path in self.filtered_parents
         if path.is_symlink():
             try:
                 if not inside(self.root, path.resolve(strict=True)):
@@ -4802,6 +4806,13 @@ class Window(QMainWindow):
         # finish. Parent the bridge to the application so emitting a late
         # result can never target an already-destroyed child QObject.
         self.bridge = Bridge(QApplication.instance())
+        self.bridge.folder_matches.connect(self._show_matching_folders)
+        self._folder_match_cancel = threading.Event()
+        self._visible_filter_folders: set[Path] | None = None
+        self._folder_match_timer = QTimer(self)
+        self._folder_match_timer.setSingleShot(True)
+        self._folder_match_timer.setInterval(120)
+        self._folder_match_timer.timeout.connect(self._scan_folder_name_matches)
         self.search_cancel = threading.Event()
         self.search_generation = 0
         self.new_file_edit = None
@@ -4896,9 +4907,10 @@ class Window(QMainWindow):
         self.tree.vi_enabled = bool(global_settings.get("enable_vi_mode", False))
         self.tree.setModel(self.model)
         self.tree.setRootIndex(self.model.index(str(self.root)))
-        self.model.rowsInserted.connect(self._apply_inserted_dotfile_visibility)
+        self.model.rowsInserted.connect(self._apply_inserted_tree_visibility)
+        self.model.rowsRemoved.connect(self._queue_folder_match_refresh)
         self.model.directoryLoaded.connect(
-            lambda _path: QTimer.singleShot(0, self._apply_dotfile_visibility)
+            lambda _path: QTimer.singleShot(0, self._apply_tree_visibility)
         )
         self.tree.setColumnWidth(0, 340)
         self.tree.setColumnWidth(1, 100)
@@ -5005,6 +5017,15 @@ class Window(QMainWindow):
         self.collapse_all_button.setObjectName("folderCollapseAllButton")
         self.folder_panel_header.add_trailing_widget(self.collapse_all_button)
         folder_page_layout.addWidget(self.folder_panel_header)
+        self.file_filter_input = QLineEdit(self.folder_page)
+        self.file_filter_input.setAccessibleName("Filter files")
+        self.file_filter_input.setPlaceholderText("Filter by name or mask (*.md)")
+        self.file_filter_input.setToolTip("Filter by name or mask. Enter returns to the file list. Esc clears the filter.")
+        self.file_filter_input.setClearButtonEnabled(True)
+        self.file_filter_input.textChanged.connect(self._apply_file_name_filters)
+        self.file_filter_input.returnPressed.connect(self.tree.setFocus)
+        self.file_filter_input.hide()
+        folder_page_layout.addWidget(self.file_filter_input)
         folder_page_layout.addWidget(self.tree)
         self.rail = QTabWidget()
         self.rail.setObjectName("folderNavigatorRail")
@@ -5629,6 +5650,7 @@ class Window(QMainWindow):
             order = self.tree.header().sortIndicatorOrder()
             self.catalog_db.set_ui_states({
                 "window_geometry": self._encode_qt_state(self.saveGeometry()),
+                "window_full_screen": "1" if self.isFullScreen() else "0",
                 "splitter_state": self._encode_qt_state(self.splitter.saveState()),
                 "tree_header": self._encode_qt_state(self.tree.header().saveState()),
                 "sort_column": str(self.tree.header().sortIndicatorSection()),
@@ -5726,6 +5748,7 @@ class Window(QMainWindow):
                               if self.scope != self.root else None
                           ),
                           selected=selected,
+                          full_screen=self.isFullScreen(),
                           geometry=bytes(self.saveGeometry().toBase64()).decode("ascii"))
         self._persist_sqlite_layout()
         temporary = self.settings_path.with_suffix(".tmp")
@@ -5749,6 +5772,11 @@ class Window(QMainWindow):
         geometry = self.catalog_ui_state.get("window_geometry") or self.state.get("geometry")
         if isinstance(geometry, str) and geometry:
             self.restoreGeometry(QByteArray.fromBase64(geometry.encode("ascii")))
+        full_screen = self.state.get("full_screen")
+        if not isinstance(full_screen, bool) and "window_full_screen" in self.catalog_ui_state:
+            full_screen = self.catalog_ui_state["window_full_screen"] == "1"
+        if isinstance(full_screen, bool) and self.isFullScreen() != full_screen:
+            self._toggle_full_screen()
         splitter_state = self.catalog_ui_state.get("splitter_state")
         if isinstance(splitter_state, str) and splitter_state:
             self.splitter.restoreState(QByteArray.fromBase64(splitter_state.encode("ascii")))
@@ -5820,6 +5848,16 @@ class Window(QMainWindow):
                     self.tree.expand(index)
             else:
                 self.statusBar().showMessage(f"Omitted stale expansion: {name}", 12000)
+
+    def _toggle_full_screen(self):
+        self.setWindowState(self.windowState() ^ Qt.WindowFullScreen)
+
+    def changeEvent(self, event):  # type: ignore[override]
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange and hasattr(self, "full_screen_action"):
+            self.full_screen_action.setChecked(self.isFullScreen())
+            if self.isVisible() and self.isFullScreen() != bool(event.oldState() & Qt.WindowFullScreen):
+                self._persist()
 
     def showEvent(self, event):  # type: ignore[override]
         super().showEvent(event)
@@ -6016,13 +6054,7 @@ class Window(QMainWindow):
         location_action = QAction("Where am I?", self)
         view_menu.addAction(location_action)
         location_action.setObjectName("whereAmIAction")
-        def show_location():
-            from sp.app.ui.page_location_dialog import show_editor_location
-            tab = self.active_tab()
-            editor = getattr(tab, "editor", None)
-            if editor is not None:
-                show_editor_location(editor)
-        location_action.triggered.connect(show_location)
+        location_action.triggered.connect(self._show_current_location)
         go_menu = self.menuBar().addMenu("&Go")
         self.commands = []
         def add(menu, title, callback, shortcut=None):
@@ -6044,6 +6076,9 @@ class Window(QMainWindow):
         add(file_menu, "Save All", self.save_all)
         add(file_menu, "Print Page", self.print_active, QKeySequence.Print)
         add(file_menu, "Close Window", self.close)
+        self.full_screen_action = add(view_menu, "Full Screen", self._toggle_full_screen)
+        self.full_screen_action.setCheckable(True)
+        self.full_screen_action.setToolTip("Toggle full screen (Shift+F in Files, Reading View, or Vi navigation mode)")
         self.format_markdown_table_action = add(
             edit_menu, "Format Markdown Table", self._format_active_markdown_table
         )
@@ -6168,6 +6203,8 @@ class Window(QMainWindow):
         add(go_menu, "Next Tab", lambda: self._cycle_tab_popup(False))
         add(go_menu, "Previous Tab", lambda: self._cycle_tab_popup(True))
         add(go_menu, "Command Bar", self.command_bar, "Alt+G")
+        help_menu = self.menuBar().addMenu("&Help")
+        add(help_menu, "Keyboard Shortcuts", self._open_keyboard_shortcuts)
         self.file_mask_action = add(
             view_menu, "File Mask…", self._choose_file_mask
         )
@@ -6228,6 +6265,61 @@ class Window(QMainWindow):
         close_shortcut.activated.connect(lambda: self.close_tab(self.tabs.currentIndex()))
         self.mru = []
         self._cycling_tabs = False
+
+    def _open_keyboard_shortcuts(self):
+        from sp.app.ui.keyboard_shortcuts_dialog import KeyboardShortcutsDialog
+
+        groups = {
+            "Folders and navigation": [
+                ("Move through folders / expand or collapse", "Up / Down / Left / Right", "k / j / h / l"),
+                ("Filter files by name or mask", "/", "/"),
+                ("Clear the temporary file filter", "Esc", "Esc"),
+                ("Where am I?", "View menu", "Shift+V"),
+                ("Bookmark picker", "", "f"),
+                ("Folder picker", "Ctrl+Alt+V", "v"),
+            ],
+            "Editor and preview": [
+                ("Toggle reading view", "Ctrl+Space", "Ctrl+Space"),
+                ("Close active tab", QKeySequence(QKeySequence.Close).toString(QKeySequence.PortableText), ""),
+                ("Next / previous recent tab", " / ".join(history_cycle_sequences()), ""),
+            ],
+            "Window and panels": [
+                ("Full Screen from Files or Reading View", "Shift+F", "Shift+F"),
+                ("Full Screen from the editor", "", "Shift+F"),
+                ("Show keyboard shortcuts", "", "?"),
+            ],
+        }
+        menu_groups = {"File": "Files and saving", "View": "Window and panels", "Go": "Folders and navigation"}
+        for action in self.commands:
+            label = action.property("commandLabel") or ""
+            menu, _, name = label.partition(" / ")
+            group = menu_groups.get(menu)
+            if group and not action.shortcut().isEmpty() and name != "Folder Picker":
+                keys = action.shortcut().toString(QKeySequence.PortableText)
+                groups.setdefault(group, []).append((name, keys, ""))
+        KeyboardShortcutsDialog(self, groups=groups, title="Folder Navigator Shortcuts").open()
+
+    def _show_current_location(self, *, from_tree=False):
+        from sp.app.ui.page_location_dialog import (
+            local_page_location, show_editor_location, show_page_location,
+        )
+
+        tab = self.active_tab()
+        index = self.tree.currentIndex()
+        if not from_tree and tab is not None and tab.editor is not None:
+            show_editor_location(tab.editor)
+            return
+        if from_tree or tab is None:
+            path = Path(self.model.filePath(index)) if index.isValid() else self.scope
+            anchor = self.tree
+        else:
+            path = tab.path
+            anchor = self
+        try:
+            location = local_page_location(self.root, path)
+        except (OSError, ValueError):
+            return
+        show_page_location(location, self, anchor if anchor.isVisible() else self)
 
     def _set_column_visible(self, column, visible):
         self.tree.setColumnHidden(column, not visible)
@@ -8421,8 +8513,9 @@ class Window(QMainWindow):
                 self.specialized_geometry_timer.start()
             elif event_type == QEvent.Close:
                 self._save_specialized_editor_geometry(obj, geometry_key)
-        if (event_type == QEvent.KeyPress
-                and event.key() in (Qt.Key_F, Qt.Key_V)
+        if event_type == QEvent.KeyPress and self._handle_navigation_key(obj, event):
+            return True
+        if (event_type == QEvent.KeyPress and event.key() in (Qt.Key_F, Qt.Key_V)
                 and event.modifiers() == Qt.NoModifier):
             tab = self.active_tab()
             editor = tab.editor if tab is not None else None
@@ -8495,6 +8588,51 @@ class Window(QMainWindow):
                 self._show_heading_picker(tab)
                 return True
         return super().eventFilter(obj, event)
+
+    def _handle_navigation_key(self, obj, event):
+        key, modifiers = event.key(), event.modifiers() & ~Qt.KeypadModifier
+        if (key not in (Qt.Key_F, Qt.Key_V, Qt.Key_Question, Qt.Key_Slash, Qt.Key_Escape)
+                or not isinstance(obj, QWidget) or obj.window() is not self):
+            return False
+        files_focused = (
+            obj in (self.tree, self.tree.viewport(), self.rail, self.rail.tabBar(), self.folder_page)
+            and self.rail.currentWidget() is self.folder_page
+        )
+        full_screen_key = key == Qt.Key_F and modifiers == Qt.ShiftModifier
+        location_key = key == Qt.Key_V and modifiers == Qt.ShiftModifier
+        help_key = key == Qt.Key_Question and modifiers in (Qt.NoModifier, Qt.ShiftModifier)
+        if full_screen_key or location_key or help_key:
+            tab = self.active_tab()
+            editor = tab.editor if tab is not None else None
+            reader = tab.reading_view.browser if tab is not None and tab.reading_view_enabled else None
+            reading_focused = reader is not None and obj in (reader, reader.viewport())
+            editor_in_vi_navigation = (
+                obj is editor and getattr(editor, "_vi_feature_enabled", False)
+                and not getattr(editor, "_vi_insert_mode", True)
+            )
+            files_navigation = files_focused and (full_screen_key or self.tree.vi_enabled)
+            reading_navigation = reading_focused and (
+                full_screen_key or reader.vi_enabled or getattr(editor, "_vi_feature_enabled", False)
+            )
+            if not (editor_in_vi_navigation or files_navigation or reading_navigation):
+                return False
+            if not event.isAutoRepeat():
+                if help_key:
+                    self._open_keyboard_shortcuts()
+                elif location_key:
+                    self._show_current_location(from_tree=files_focused)
+                else:
+                    self._toggle_full_screen()
+        elif key == Qt.Key_Slash and not modifiers and files_focused:
+            self._show_file_name_filter()
+        elif (key == Qt.Key_Escape and not modifiers and not self.file_filter_input.isHidden()
+                and (files_focused or obj is self.file_filter_input)):
+            self._clear_temporary_file_filter()
+            self.tree.setFocus(Qt.ShortcutFocusReason)
+        else:
+            return False
+        event.accept()
+        return True
 
     def keyPressEvent(self, event):  # type: ignore[override]
         """Use an otherwise-unhandled Escape to return to file navigation.
@@ -8971,6 +9109,8 @@ class Window(QMainWindow):
         self.markdown_preview_timer.stop()
         self.pending_markdown_preview = None
         self.refresh_timer.stop()
+        self._folder_match_timer.stop()
+        self._folder_match_cancel.set()
         for tab in self.all_tabs():
             tab.prepare_for_shutdown()
         uninstall_primary_wheel_zoom(self)
@@ -10163,21 +10303,31 @@ class Window(QMainWindow):
         self.tree.scrollTo(parent)
         return True
 
-    def _apply_inserted_dotfile_visibility(
+    def _apply_inserted_tree_visibility(self, parent: QModelIndex, first: int, last: int) -> None:
+        self._apply_tree_row_visibility(parent, first, last)
+        self._queue_folder_match_refresh()
+
+    def _apply_tree_row_visibility(
             self, parent: QModelIndex, first: int, last: int) -> None:
         hide_dotfiles = not bool(self.state.get("hidden", False))
+        visible_folders = self._visible_filter_folders
         for row in range(first, last + 1):
             index = self.model.index(row, 0, parent)
-            name = Path(self.model.filePath(index)).name if index.isValid() else ""
-            self.tree.setRowHidden(row, parent, hide_dotfiles and name.startswith("."))
+            if not index.isValid():
+                continue
+            path = Path(self.model.filePath(index))
+            hidden = (hide_dotfiles and path.name.startswith(".")) or (
+                visible_folders is not None and self.model.isDir(index)
+                and path.is_relative_to(self.scope) and path not in visible_folders
+            )
+            self.tree.setRowHidden(row, parent, hidden)
 
-    def _apply_dotfile_visibility(self) -> None:
-        """Hide dot-prefixed rows even where the OS does not mark them hidden."""
+    def _apply_tree_visibility(self) -> None:
         pending = [self.tree.rootIndex()]
         while pending:
             parent = pending.pop()
             row_count = self.model.rowCount(parent)
-            self._apply_inserted_dotfile_visibility(parent, 0, row_count - 1)
+            self._apply_tree_row_visibility(parent, 0, row_count - 1)
             for row in range(row_count):
                 index = self.model.index(row, 0, parent)
                 if index.isValid() and self.model.isDir(index):
@@ -10191,7 +10341,8 @@ class Window(QMainWindow):
         self.model.setFilter(filters)
         self.state["hidden"] = checked
         self._update_hidden_files_control(checked)
-        QTimer.singleShot(0, self._apply_dotfile_visibility)
+        QTimer.singleShot(0, self._apply_tree_visibility)
+        self._restart_folder_name_scan()
         if persist:
             self._persist()
 
@@ -10247,6 +10398,7 @@ class Window(QMainWindow):
             self.filter_label.show()
             self.clear_filter_action.setEnabled(True)
             self._update_folder_filter_chip()
+            self._restart_folder_name_scan()
             self.statusBar().showMessage(f"Scope: {folder.name}", 2500)
             if persist:
                 self._persist()
@@ -10270,6 +10422,7 @@ class Window(QMainWindow):
         self.filter_label.hide()
         self.clear_filter_action.setEnabled(False)
         self._update_folder_filter_chip()
+        self._restart_folder_name_scan()
         self.statusBar().clearMessage()
         if persist:
             self._persist()
@@ -10284,17 +10437,7 @@ class Window(QMainWindow):
         )
         if not accepted:
             return
-        masks = [mask.strip() for mask in re.split(r"[;,]", text) if mask.strip()]
-        normalized = []
-        for mask in masks:
-            if not any(character in mask for character in "*?["):
-                mask = f"*{mask}*"
-            normalized.append(mask)
-        self.file_masks = normalized
-        self.model.setNameFilters(self.file_masks)
-        self.state["file_masks"] = list(self.file_masks)
-        self.clear_file_mask_action.setEnabled(bool(self.file_masks))
-        self._persist()
+        self._set_file_masks(self._file_masks_from_text(text))
         self.statusBar().showMessage(
             f"File mask: {'; '.join(self.file_masks)}" if self.file_masks
             else "File mask cleared",
@@ -10302,12 +10445,119 @@ class Window(QMainWindow):
         )
 
     def _clear_file_mask(self):
-        self.file_masks = []
-        self.model.setNameFilters([])
-        self.state["file_masks"] = []
-        self.clear_file_mask_action.setEnabled(False)
-        self._persist()
+        self._set_file_masks([])
         self.statusBar().showMessage("File mask cleared", 2500)
+
+    @staticmethod
+    def _file_filter_terms(text):
+        return [term.strip() for term in re.split(r"[;,]", text) if term.strip()]
+
+    @staticmethod
+    def _is_file_mask(term):
+        return any(character in term for character in "*?[")
+
+    @classmethod
+    def _file_masks_from_text(cls, text):
+        return [
+            term if cls._is_file_mask(term) else f"*{term}*"
+            for term in cls._file_filter_terms(text)
+        ]
+
+    def _set_file_masks(self, masks):
+        self.file_masks = masks
+        self.state["file_masks"] = list(masks)
+        self._clear_temporary_file_filter()
+        self.clear_file_mask_action.setEnabled(bool(masks))
+        self._persist()
+
+    def _show_file_name_filter(self):
+        self._cancel_pending_tree_markdown()
+        self.file_filter_input.show()
+        self.file_filter_input.setFocus(Qt.ShortcutFocusReason)
+        self.file_filter_input.selectAll()
+
+    def _clear_temporary_file_filter(self):
+        self.file_filter_input.hide()
+        self.file_filter_input.clear()
+        self._apply_file_name_filters()
+
+    def _apply_file_name_filters(self):
+        masks = self._file_masks_from_text(self.file_filter_input.text()) or self.file_masks
+        was_suppressed = self._suppress_tree_preview
+        self._suppress_tree_preview = True
+        try:
+            if masks != self.model.nameFilters():
+                self.model.setNameFilters(masks)
+            self._restart_folder_name_scan()
+        finally:
+            self._suppress_tree_preview = was_suppressed
+
+    def _restart_folder_name_scan(self):
+        self._folder_match_cancel.set()
+        if self.model.nameFilters():
+            self._queue_folder_match_refresh()
+        else:
+            self._folder_match_timer.stop()
+            if self._visible_filter_folders is not None:
+                self._set_matching_folders(None, None)
+
+    def _queue_folder_match_refresh(self, *_args):
+        if self.model.nameFilters() and not self._closing_event.is_set():
+            self._folder_match_timer.start()
+
+    def _scan_folder_name_matches(self):
+        self._folder_match_cancel.set()
+        canceled = self._folder_match_cancel = threading.Event()
+        scope = self.scope
+        masks = self.model.nameFilters()
+        terms = [
+            term.casefold() for term in self._file_filter_terms(self.file_filter_input.text())
+            if not self._is_file_mask(term)
+        ]
+        hidden = bool(self.state.get("hidden", False))
+        bridge = self.bridge
+
+        def scan():
+            if canceled.is_set():
+                return
+            patterns = [
+                QRegularExpression.fromWildcard(
+                    mask, Qt.CaseInsensitive, QRegularExpression.NonPathWildcardConversion
+                )
+                for mask in masks
+            ]
+            visible, parents = matching_tree_folders(
+                scope,
+                file_matches=lambda name: any(pattern.match(name).hasMatch() for pattern in patterns),
+                folder_matches=lambda name: any(term in name.casefold() for term in terms),
+                hidden=hidden,
+                canceled=canceled.is_set,
+            )
+            if not canceled.is_set():
+                bridge.folder_matches.emit(canceled, visible, parents)
+
+        self.executor.submit(scan)
+
+    def _show_matching_folders(self, canceled, visible, parents):
+        if canceled is self._folder_match_cancel and not canceled.is_set():
+            self._set_matching_folders(visible, parents)
+
+    def _set_matching_folders(self, visible, parents):
+        self._visible_filter_folders = visible
+        self.model.filtered_parents = parents
+        was_suppressed = self._suppress_tree_preview
+        self._suppress_tree_preview = True
+        try:
+            self._apply_tree_visibility()
+            index = self.tree.currentIndex()
+            while index.isValid() and index != self.tree.rootIndex():
+                if self.tree.isRowHidden(index.row(), index.parent()):
+                    self.tree.selectionModel().clear()
+                    break
+                index = index.parent()
+        finally:
+            self._suppress_tree_preview = was_suppressed
+        self.tree.viewport().update()
 
     def _bookmarks(self):
         bookmarks = self.state.get("bookmarks")
@@ -10522,6 +10772,8 @@ class Window(QMainWindow):
             menu.addAction("Filter From Here", lambda: self.apply_filter(path))
             if self.scope != self.root:
                 menu.addAction("Clear Filter", self.clear_filter)
+            menu.addSeparator()
+            menu.addAction("Move Folder to Trash…", lambda: self._delete_folder(path))
         else:
             selected_files = self._selected_files_for_context(index)
             specialized_label = self._specialized_editor_label(path)
@@ -10759,6 +11011,67 @@ class Window(QMainWindow):
 
     def _delete_file(self, path):
         self._delete_files([path])
+
+    def _delete_folder(self, path):
+        if (path == self.root or not path.is_relative_to(self.root)
+                or path.is_symlink() or not path.is_dir() or not inside(self.root, path)):
+            self.statusBar().showMessage(f"Folder is unavailable: {path}", 8000)
+            return
+        affected_tabs = [tab for tab in self.all_tabs() if tab.path.is_relative_to(path)]
+        if any(tab.dirty for tab in affected_tabs):
+            self.statusBar().showMessage(
+                "Save or close unsaved files inside this folder before moving it to Trash",
+                8000,
+            )
+            return
+        answer = QMessageBox.question(
+            self, "Move Folder to Trash",
+            f"Move {path.name} and all its contents to Trash?",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        if not self._move_file_to_trash(path):
+            self.statusBar().showMessage(f"Could not move {path.name} to Trash", 12000)
+            return
+
+        self._cancel_pending_tree_markdown()
+        self._cancel_pending_preview_hydration()
+        for tab in affected_tabs:
+            self.close_tab(self.tabs.indexOf(tab))
+        self._reconcile_deleted_folder(path)
+
+    def _reconcile_deleted_folder(self, path):
+        self.catalog = {item for item in self.catalog if not item.is_relative_to(path)}
+        self.ignored_paths = {item for item in self.ignored_paths if not item.is_relative_to(path)}
+        self.skipped_directories = {
+            item: count for item, count in self.skipped_directories.items()
+            if not item.is_relative_to(path)
+        }
+        self.mru = [item for item in self.mru if not item.is_relative_to(path)]
+        self.recent = [item for item in self.recent if not item.is_relative_to(path)]
+        bookmarks = self._bookmarks()
+        bookmarks[:] = [name for name in bookmarks if not Path(name).is_relative_to(path)]
+        self._render_bookmarks()
+        expanded = self.state.get("expanded")
+        if isinstance(expanded, list):
+            expanded[:] = [
+                name for name in expanded
+                if isinstance(name, (str, os.PathLike)) and not Path(name).is_relative_to(path)
+            ]
+        if self.scope.is_relative_to(path):
+            self.clear_filter(persist=False)
+        self._persist()
+        self._update_index_notice()
+        self.statusBar().showMessage(f"Moved {path.name} to Trash", 4000)
+        if self.catalog_db is not None:
+            try:
+                self.catalog_db.forget_path(path, directory=True)
+            except (OSError, sqlite3.Error) as exc:
+                self.statusBar().showMessage(f"Quick Open cache update failed: {exc}", 8000)
+        self._watch_files()
+        self._refresh_quick_pickers()
+        self._schedule_refresh()
 
     @staticmethod
     def _copy_file_target(path: Path) -> Path:
@@ -12417,6 +12730,7 @@ class Window(QMainWindow):
     def _refresh_disk(self):
         if self._closing_event.is_set():
             return
+        self._queue_folder_match_refresh()
         if not self.root.is_dir():
             self.statusBar().showMessage("Root folder is missing, unmounted, or inaccessible", 15000)
         for tab in self.all_tabs():

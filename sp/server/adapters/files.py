@@ -175,6 +175,15 @@ def read_file(root: Path, path: str, *, create_missing: bool = True) -> str:
         raise FileAccessError("File is not UTF-8 encoded text.") from exc
 
 
+def page_creation_baseline(root: Path, path: str) -> float | None:
+    """Use the original file's timestamp when first indexing or replacing it."""
+    try:
+        stat = _resolve_page_for_read(_resolve(root, path)).stat()
+    except (OSError, FileAccessError):
+        return None
+    return stat.st_mtime
+
+
 def write_file(root: Path, path: str, content: str) -> None:
     target = _resolve(root, path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -186,6 +195,11 @@ def write_file(root: Path, path: str, content: str) -> None:
         raise FileAccessError("Vault root files are not allowed; create a folder and save inside it.")
     _ensure_valid_page_name(target, allow_legacy=False)
     with file_content_lock(target):
+        try:
+            if target.read_text(encoding="utf-8") == content:
+                return
+        except (OSError, UnicodeError):
+            pass
         target.write_text(content, encoding="utf-8")
 
 
@@ -313,8 +327,11 @@ def list_files_modified_between(root: Path, start: date, end: date) -> List[Dict
     return results
 
 
-def list_files_activity_between(root: Path, start: date, end: date, mode: str = "both") -> List[Dict]:
-    """Return page activity (created/updated) between dates (inclusive)."""
+def list_files_activity_between(
+    root: Path, start: date, end: date, mode: str = "both", *,
+    created_times: dict[str, float] | None = None,
+) -> List[Dict]:
+    """Return creation and latest file edits between dates (inclusive)."""
     results: List[Dict] = []
     if start > end:
         start, end = end, start
@@ -326,61 +343,48 @@ def list_files_activity_between(root: Path, start: date, end: date, mode: str = 
     else:
         mode_norm = "both"
 
-    seen_dirs: set[Path] = set()
-    for suffix in PAGE_SUFFIXES:
-        for path in root.rglob(f"*{suffix}"):
-            page_dir = path.parent
-            if page_dir in seen_dirs and suffix == LEGACY_SUFFIX:
+    created_times = created_times or {}
+    for directory, subdirectories, names in os.walk(root):
+        folder = Path(directory)
+        subdirectories[:] = [
+            name for name in subdirectories
+            if not name.startswith(".") and not is_nested_vault_root(root, folder / name)
+        ]
+        if folder == root:
+            continue
+        path = _page_file_for(folder)
+        if path.name not in names:
+            path = _page_file_for(folder, LEGACY_SUFFIX)
+            if path.name not in names:
                 continue
-            if suffix == PAGE_SUFFIX:
-                seen_dirs.add(page_dir)
-            try:
-                stat = path.stat()
-                mtime = stat.st_mtime
-                ctime = getattr(stat, "st_birthtime", None)
-                if not ctime:
-                    ctime = stat.st_ctime
-            except OSError:
-                continue
+        if not is_indexable_page(root, path):
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
 
-            mod_dt = dt.datetime.fromtimestamp(mtime)
-            created_dt = dt.datetime.fromtimestamp(ctime)
-            mod_in_range = start <= mod_dt.date() <= end
-            created_in_range = start <= created_dt.date() <= end
-
-            include = False
-            event = "updated"
-            event_time = mod_dt
-            if mode_norm == "edited":
-                include = mod_in_range
-                event = "updated"
-                event_time = mod_dt
-            elif mode_norm == "created":
-                include = created_in_range
-                event = "created"
-                event_time = created_dt
-            else:
-                include = mod_in_range or created_in_range
-                if created_in_range and (not mod_in_range or created_dt >= mod_dt):
-                    event = "created"
-                    event_time = created_dt
-                else:
-                    event = "updated"
-                    event_time = mod_dt
-
-            if not include:
-                continue
-
-            rel = f"/{path.relative_to(root).as_posix()}"
-            results.append(
-                {
-                    "path": rel,
-                    "modified": mod_dt.isoformat(),
-                    "created": created_dt.isoformat(),
-                    "event": event,
-                    "event_time": event_time.isoformat(),
-                }
-            )
+        rel = f"/{path.relative_to(root).as_posix()}"
+        created_ts = created_times.get(rel)
+        if created_ts is None:
+            created_ts = created_times.get(str(Path(rel).with_suffix(LEGACY_SUFFIX)))
+        if created_ts is None:
+            created_ts = getattr(stat, "st_birthtime", None) or stat.st_ctime
+        modified = dt.datetime.fromtimestamp(stat.st_mtime)
+        created = dt.datetime.fromtimestamp(created_ts)
+        events = []
+        if mode_norm != "edited" and start <= created.date() <= end:
+            events.append(("created", created))
+        if mode_norm != "created" and stat.st_mtime > created_ts and start <= modified.date() <= end:
+            events.append(("updated", modified))
+        for event, event_time in events:
+            results.append({
+                "path": rel,
+                "modified": modified.isoformat(),
+                "created": created.isoformat(),
+                "event": event,
+                "event_time": event_time.isoformat(),
+            })
     return results
 
 

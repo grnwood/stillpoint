@@ -971,7 +971,7 @@ class PageEditorWindow(QMainWindow):
             tracer.mark("api read start")
         _page_editor_log(f"[StillPoint Popup] Read request path={self._source_path}")
         try:
-            resp = self._api_post("/api/file/read", {"path": self._source_path})
+            resp = self._api_post("/api/file/read", {"path": self._source_path, "viewed": True})
             resp.raise_for_status()
             content = resp.json().get("content", "")
             if tracer:

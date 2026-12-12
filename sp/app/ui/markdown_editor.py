@@ -8151,6 +8151,11 @@ class MarkdownEditor(QTextEdit):
     def _enter_vi_insert_mode(self) -> None:
         if not self._vi_feature_enabled:
             return
+        # An explicit insert request takes precedence over navigation mode
+        # queued while a newly opened editor is waiting for its first paint.
+        self._vi_pending_activation = False
+        if self._vi_activation_timer is not None:
+            self._vi_activation_timer.stop()
         if self._vi_insert_mode:
             return
         self._vi_insert_mode = True

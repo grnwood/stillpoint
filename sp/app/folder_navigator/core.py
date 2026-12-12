@@ -317,6 +317,37 @@ def walk_files(
                 yield path
 
 
+def matching_tree_folders(
+    scope: Path,
+    *,
+    file_matches: Callable[[str], bool],
+    folder_matches: Callable[[str], bool],
+    hidden: bool,
+    canceled: Callable[[], bool],
+) -> tuple[set[Path], set[Path]]:
+    """Find name matches and the directories needed to reach them."""
+    matching_folders = set()
+    parents = set()
+    for directory, directories, files in os.walk(scope, followlinks=False):
+        if canceled():
+            break
+        if not hidden:
+            directories[:] = [name for name in directories if not name.startswith(".")]
+        base = Path(directory)
+        named_folders = {base / name for name in directories if folder_matches(name)}
+        matching_folders.update(named_folders)
+        if named_folders or any(
+            (hidden or not name.startswith(".")) and file_matches(name) for name in files
+        ):
+            parent = base
+            while parent not in parents:
+                parents.add(parent)
+                if parent == scope:
+                    break
+                parent = parent.parent
+    return matching_folders | parents, parents
+
+
 def content_matches(text: str, query: str, *, case: bool = False, whole: bool = False, regex: bool = False):
     flags = 0 if case else re.IGNORECASE
     pattern = query if regex else re.escape(query)

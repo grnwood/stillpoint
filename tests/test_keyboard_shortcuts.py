@@ -1,6 +1,6 @@
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import QLabel, QMainWindow
+from PySide6.QtGui import QKeySequence, QTextTable, QTextCursor
+from PySide6.QtWidgets import QApplication, QListWidget, QMainWindow, QTextBrowser
 import pytest
 
 from sp.app.ui import keyboard_shortcuts
@@ -63,12 +63,26 @@ def test_shortcut_window_reads_all_configured_global_keys_on_open(qtbot, monkeyp
 
     def global_rows():
         dialog = KeyboardShortcutsDialog(window)
-        heading = next(label for label in dialog.findChildren(QLabel) if label.text() == "Global shortcuts")
-        grid = heading.parentWidget().layout()
-        assert "even when another app has focus" in grid.itemAtPosition(1, 0).widget().text()
+        categories = dialog.findChild(QListWidget)
+        browser = dialog.findChild(QTextBrowser)
+        assert categories.item(0).text() == "Global shortcuts"
+        display_category = next(row for row in range(categories.count()) if categories.item(row).text() == "Panels and display")
+        assert "even when another app has focus" in browser.toPlainText()
+        dialog.show()
+        QApplication.processEvents()
+        categories.setCurrentRow(display_category)
+        assert browser.verticalScrollBar().value() > 0
+        table = next(frame for frame in browser.document().rootFrame().childFrames() if isinstance(frame, QTextTable))
+
+        def cell_text(row, column):
+            cell = table.cellAt(row, column)
+            cursor = cell.firstCursorPosition()
+            cursor.setPosition(cell.lastCursorPosition().position(), QTextCursor.KeepAnchor)
+            return cursor.selectedText()
+
         rows = {
-            grid.itemAtPosition(row, 0).widget().text(): grid.itemAtPosition(row, 1).widget().text()
-            for row in range(3, grid.rowCount())
+            cell_text(row, 0): cell_text(row, 1)
+            for row in range(1, table.rows())
         }
         dialog.deleteLater()
         return rows

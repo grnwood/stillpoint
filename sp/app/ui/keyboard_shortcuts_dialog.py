@@ -1,9 +1,10 @@
 """In-app reference for configured global shortcuts and local key bindings."""
+from html import escape
 import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushButton, QTextBrowser, QVBoxLayout
 
 from sp.app import config
 
@@ -12,6 +13,7 @@ from .clipboard_manager import clipboard_manager_enabled, clipboard_manager_hotk
 from .recording_hotkeys import recording_shortcuts
 from .screen_capture import ACTION_KEYS, TOOL_KEYS
 from .screen_capture_hotkeys import capture_hotkey
+from .shortcut_reference import shortcut_table_html
 
 
 # Each row is an action, its standard shortcut, and its vi navigation binding.
@@ -44,7 +46,7 @@ _GROUPS = {
         ("Collapse entire file tree", "\\", "\\"),
         ("Open item / keep panel focus", "Enter / Shift+Enter", ""),
         ("Heading picker", "Ctrl+Alt+T", "t"),
-        ("Find in page", "Ctrl+F", "/ / ?"),
+        ("Find in page", "Ctrl+F", "/"),
         ("Repeat find", "", "n"),
         ("Find word forward / backward", "", "* / #"),
         ("Replace in page", "Ctrl+H", ""),
@@ -104,7 +106,9 @@ _GROUPS = {
         ("Vault / tags / search tabs", "Ctrl+1 / Ctrl+2 / Ctrl+3", ""),
         ("Tag chip navigation", "Shift+Tab / Tab", "h or k / j or l"),
         ("Toggle tag filter", "Enter / Space", ""),
-        ("Fullscreen", "F11", ""),
+        ("Full Screen from the editor", "", "Shift+F"),
+        ("Full Screen in Reading View", "Shift+F", "Shift+F"),
+        ("Keyboard Shortcuts", "", "?"),
         ("Focus mode", "Ctrl+Alt+F", ""),
         ("Audience mode", "Ctrl+Alt+A", ""),
         ("Zoom in / out", "Ctrl++ / Ctrl+-", ""),
@@ -175,9 +179,9 @@ def _global_shortcuts():
 
 
 class KeyboardShortcutsDialog(QDialog):
-    def __init__(self, parent):
+    def __init__(self, parent, *, groups=None, title="Keyboard Shortcuts"):
         super().__init__(parent)
-        self.setWindowTitle("Keyboard Shortcuts")
+        self.setWindowTitle(title)
         self.setWindowModality(Qt.WindowModal)
         self.setAttribute(Qt.WA_DeleteOnClose)
 
@@ -189,83 +193,57 @@ class KeyboardShortcutsDialog(QDialog):
 
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
-        title = QLabel("Keyboard Shortcuts")
-        font = title.font()
+        heading = QLabel(title)
+        font = heading.font()
         font.setPointSizeF(font.pointSizeF() + 5)
         font.setBold(True)
-        title.setFont(font)
-        header.addWidget(title, 1)
+        heading.setFont(font)
+        header.addWidget(heading, 1)
         close = QPushButton("Close (Esc)")
         close.setAutoDefault(False)
         close.clicked.connect(self.reject)
         header.addWidget(close)
         layout.addLayout(header)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        content = QWidget()
-        sections = QVBoxLayout(content)
-        description = QLabel(
-            "Global shortcuts work while StillPoint is running, even when another app has focus. "
-            "Recording pause and stop apply during a screen recording."
-        )
-        description.setWordWrap(True)
-        sections.addWidget(self._section(
-            "Global shortcuts", _global_shortcuts(), headings=("Action", "Configured shortcut"), description=description
-        ))
-        columns = QHBoxLayout()
-        sections.addLayout(columns)
-        columns.setSpacing(18)
-        banks = [QVBoxLayout() for _ in range(max(1, min(3, width // 510)))]
-        for bank in banks:
-            columns.addLayout(bank, 1)
-
-        groups = {
-            name: [(action, _native_keys(standard), vi) for action, standard, vi in rows]
-            for name, rows in _GROUPS.items()
-        }
-        menu_rows = _menu_shortcuts(parent)
-        if menu_rows:
-            groups["Menu actions · current bindings"] = menu_rows
-
-        heights = [0] * len(banks)
+        sections = []
+        if groups is None:
+            sections.append((
+                "Global shortcuts", ("Action", "Configured shortcut"), _global_shortcuts(),
+                "Global shortcuts work while StillPoint is running, even when another app has focus. "
+                "Recording pause and stop apply during a screen recording.",
+            ))
+            groups = dict(_GROUPS)
+            menu_rows = _menu_shortcuts(parent)
+            if menu_rows:
+                groups["Menu actions · current bindings"] = menu_rows
         for name, rows in groups.items():
-            index = heights.index(min(heights))
-            banks[index].addWidget(self._section(name, rows))
-            heights[index] += len(rows) + 3
-        for bank in banks:
-            bank.addStretch()
+            sections.append((
+                name, ("Action", "Standard keys", "Vi keys"),
+                [(action, _native_keys(standard), vi) for action, standard, vi in rows], "",
+            ))
 
-        scroll.setWidget(content)
-        layout.addWidget(scroll)
+        columns = QHBoxLayout()
+        layout.addLayout(columns, 1)
+        categories = QListWidget()
+        categories.setAccessibleName("Shortcut categories")
+        categories.setWordWrap(True)
+        categories.setMaximumWidth(min(210, width // 4))
+        categories.setSpacing(2)
+        categories.setStyleSheet("QListWidget::item { padding: 5px; }")
+        columns.addWidget(categories)
+        browser = QTextBrowser()
+        browser.setAccessibleName("Shortcut tables")
+        browser.document().setDocumentMargin(12)
+        columns.addWidget(browser, 1)
 
-    @staticmethod
-    def _section(name, rows, *, headings=("Action", "Standard", "Vi"), description=None):
-        section = QWidget()
-        grid = QGridLayout(section)
-        grid.setContentsMargins(2, 4, 2, 4)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(2)
-        grid.setColumnStretch(0, 4)
-        grid.setColumnStretch(1, 3)
-        if len(headings) == 3:
-            grid.setColumnStretch(2, 2)
-
-        heading = QLabel(name)
-        font = heading.font()
-        font.setBold(True)
-        heading.setFont(font)
-        grid.addWidget(heading, 0, 0, 1, len(headings))
-        if description is not None:
-            grid.addWidget(description, 1, 0, 1, len(headings))
-        for row, values in enumerate((headings, *rows), 2):
-            for column, value in enumerate(values):
-                label = QLabel(value or "—")
-                label.setTextFormat(Qt.PlainText)
-                label.setWordWrap(True)
-                label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                if row == 2:
-                    label.setFont(font)
-                grid.addWidget(label, row, column, Qt.AlignTop)
-        return section
+        tables = []
+        for index, (name, table_headings, rows, description) in enumerate(sections):
+            categories.addItem(name)
+            tables.append(
+                f"<h2><a name='section-{index}'></a>{escape(name)}</h2>"
+                + (f"<p>{escape(description)}</p>" if description else "")
+                + shortcut_table_html(browser.palette(), table_headings, rows)
+            )
+        browser.setHtml("".join(tables))
+        categories.currentRowChanged.connect(lambda row: browser.scrollToAnchor(f"section-{row}"))
+        categories.setCurrentRow(0)

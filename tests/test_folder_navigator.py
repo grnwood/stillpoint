@@ -422,6 +422,210 @@ def app(monkeypatch):
     return QApplication.instance() or QApplication([])
 
 
+def test_folder_navigator_restores_full_screen_and_exposes_shortcut_reference(tmp_path, monkeypatch, app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QListWidget, QTextBrowser
+    from sp.app.folder_navigator.window import Window
+    from sp.app.ui.keyboard_shortcuts_dialog import KeyboardShortcutsDialog
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "docs"
+    root.mkdir()
+    page = root / "Note.md"
+    page.write_text("# Note\n\nBody.\n", encoding="utf-8")
+    window = Window(root)
+    window.show()
+    try:
+        window.open_file(page)
+        editor = window.active_tab().editor
+        editor.set_vi_mode_enabled(True)
+        editor.setFocus()
+        QTest.qWait(60)
+        QTest.keyClick(editor, Qt.Key_F, Qt.ShiftModifier)
+        assert window.isFullScreen()
+        assert window.full_screen_action.isChecked()
+
+        tab = window.active_tab()
+        tab.set_reading_view(True)
+        reader = tab.reading_view.browser
+        app.processEvents()
+        assert reader.hasFocus()
+        for full_screen in (False, True):
+            QTest.keyClick(reader, Qt.Key_F, Qt.ShiftModifier)
+            assert window.isFullScreen() is full_screen
+            assert tab.reading_view_enabled
+
+        window.tree.setFocus()
+        QTest.keyClick(window.tree, Qt.Key_Question, Qt.ShiftModifier)
+        assert window.findChild(KeyboardShortcutsDialog) is None
+        window.tree.vi_enabled = True
+        QTest.keyClick(window.tree, Qt.Key_Question, Qt.ShiftModifier)
+        dialog = window.findChild(KeyboardShortcutsDialog)
+        categories = dialog.findChild(QListWidget)
+        browser = dialog.findChild(QTextBrowser)
+        assert "Window and panels" in [categories.item(row).text() for row in range(categories.count())]
+        assert "Shift+F" in browser.toPlainText()
+        assert "Show keyboard shortcuts" in browser.toPlainText()
+        dialog.reject()
+    finally:
+        window.close()
+
+    reopened = Window(root)
+    reopened.show()
+    try:
+        assert reopened.isFullScreen()
+        assert reopened.full_screen_action.isChecked()
+        reopened.full_screen_action.trigger()
+        assert not reopened.isFullScreen()
+    finally:
+        reopened.close()
+
+    reopened = Window(root)
+    try:
+        assert not reopened.isFullScreen()
+        assert not reopened.full_screen_action.isChecked()
+    finally:
+        reopened.close()
+
+
+def test_files_focus_can_toggle_full_screen_and_filter_by_text_or_mask(tmp_path, monkeypatch, app):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "files"
+    root.mkdir()
+    nested = root / "subfolder" / "drafts"
+    nested.mkdir(parents=True)
+    (nested / "notes.md").touch()
+    (nested / "skip.txt").touch()
+    (root / "notes-empty").mkdir()
+    (root / "empty.md").mkdir()
+    (root / "unrelated").mkdir()
+    (root / "group" / "notes-nested").mkdir(parents=True)
+    (root / "hidden-docs").mkdir()
+    (root / "hidden-docs" / ".hidden.md").touch()
+    for name in ("notes.md", "notes.txt", "guide.md", "report.txt"):
+        (root / name).touch()
+    window = Window(root)
+
+    def visible_names():
+        model = window.model
+        root_index = window.tree.rootIndex()
+        return {
+            model.fileName(model.index(row, 0, root_index))
+            for row in range(model.rowCount(root_index))
+            if not window.tree.isRowHidden(row, root_index)
+        }
+
+    def expect_names(*names):
+        expected = set(names)
+        for _ in range(50):
+            if visible_names() == expected:
+                break
+            QTest.qWait(10)
+        assert visible_names() == expected
+
+    try:
+        window.show()
+        window.rail.setCurrentWidget(window.folder_page)
+        all_names = (
+            "subfolder", "notes-empty", "empty.md", "unrelated", "group", "hidden-docs",
+            "notes.md", "notes.txt", "guide.md", "report.txt",
+        )
+        expect_names(*all_names)
+        window.tree.setFocus()
+        QTest.keyClick(window.tree, Qt.Key_F, Qt.ShiftModifier)
+        assert window.isFullScreen()
+        QTest.keyClick(window.rail.tabBar(), Qt.Key_F, Qt.ShiftModifier)
+        assert not window.isFullScreen()
+
+        QTest.keyClick(window.tree, Qt.Key_Slash)
+        assert window.file_filter_input.hasFocus()
+        app.sendEvent(window.file_filter_input, QKeyEvent(QEvent.KeyPress, Qt.Key_F, Qt.ShiftModifier, "F"))
+        assert window.file_filter_input.text() == "F"
+        assert not window.isFullScreen()
+        window.file_filter_input.clear()
+        QTest.keyClicks(window.file_filter_input, "NoTeS")
+        expect_names("subfolder", "notes-empty", "group", "notes.md", "notes.txt")
+        assert window.model.hasChildren(window.model.index(str(root / "group")))
+        assert not window.model.hasChildren(window.model.index(str(root / "notes-empty")))
+        window.tree.expand(window.model.index(str(root / "subfolder")))
+        window.tree.expand(window.model.index(str(nested)))
+        for _ in range(50):
+            if not window.model.canFetchMore(window.model.index(str(nested))):
+                index = window.model.index(str(nested / "notes.md"))
+                if index.isValid():
+                    break
+            QTest.qWait(10)
+        assert window.tree.visualRect(window.model.index(str(nested / "notes.md"))).isValid()
+        QTest.keyClick(window.file_filter_input, Qt.Key_Escape)
+        assert window.file_filter_input.isHidden()
+        assert window.tree.hasFocus()
+        expect_names(*all_names)
+
+        window._set_file_masks(["*.txt"])
+        expect_names("subfolder", "notes.txt", "report.txt")
+        QTest.keyClick(window.tree, Qt.Key_Slash)
+        QTest.keyClicks(window.file_filter_input, "*.md")
+        expect_names("subfolder", "notes.md", "guide.md")
+        window.toggle_hidden(True)
+        expect_names("subfolder", "hidden-docs", "notes.md", "guide.md")
+        window.toggle_hidden(False)
+        expect_names("subfolder", "notes.md", "guide.md")
+        QTest.keyClick(window.file_filter_input, Qt.Key_Return)
+        assert window.tree.hasFocus()
+        QTest.keyClick(window.tree, Qt.Key_Escape)
+        expect_names("subfolder", "notes.txt", "report.txt")
+        assert window.state["file_masks"] == ["*.txt"]
+
+        QTest.keyClick(window.tree, Qt.Key_F, Qt.ShiftModifier)
+        assert window.isFullScreen()
+    finally:
+        window.close()
+
+
+def test_question_mark_opens_shortcuts_in_vi_navigation_and_types_in_insert_mode(
+        tmp_path, monkeypatch, app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    source = tmp_path / "source.txt"
+    source.write_text("text", encoding="utf-8")
+    window = Window(tmp_path)
+    try:
+        window.show()
+        window.open_file(source, pinned=True)
+        editor = window.active_tab().editor
+        editor.set_vi_mode_enabled(True)
+        editor.setFocus()
+        opened = []
+        monkeypatch.setattr(window, "_open_keyboard_shortcuts", lambda: opened.append(True))
+        QTest.keyClick(editor, Qt.Key_Question)
+        assert opened == [True]
+        assert editor.toPlainText() == "text"
+
+        QTest.keyClick(editor, Qt.Key_I)
+        QTest.keyClicks(editor, "?")
+        assert opened == [True]
+        assert editor.toPlainText() == "?text"
+        editor.document().setModified(False)
+
+        window.tree.vi_enabled = True
+        window.tree.setFocus()
+        QTest.keyClick(window.tree, Qt.Key_Slash)
+        QTest.keyClicks(window.file_filter_input, "?")
+        assert window.file_filter_input.text() == "?"
+        assert opened == [True]
+    finally:
+        window.close()
+
+
 def test_csv_opens_in_incremental_table_and_can_switch_to_raw_text(
         tmp_path, monkeypatch, app):
     import time
@@ -6187,6 +6391,89 @@ def test_file_delete_confirms_and_protects_unsaved_tab(tmp_path, monkeypatch, ap
     assert str(source) not in window._bookmarks()
     assert source not in window.catalog_db.candidates("notes", tmp_path)
     window.close()
+
+
+def test_folder_context_menu_moves_subtree_to_trash(tmp_path, monkeypatch, app):
+    from PySide6.QtWidgets import QMessageBox
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "root"
+    folder = root / "project"
+    nested = folder / "drafts"
+    sibling = root / "project-archive"
+    nested.mkdir(parents=True)
+    sibling.mkdir()
+    note = nested / "note.txt"
+    other = sibling / "note.txt"
+    note.write_text("draft", encoding="utf-8")
+    other.write_text("archive", encoding="utf-8")
+
+    window = Window(root)
+    try:
+        window.open_file(other, pinned=True)
+        window.open_file(note, pinned=True)
+        tab = window.active_tab()
+        for path in (folder, note, other):
+            window.toggle_bookmark(path)
+        window.state["expanded"] = [str(folder), str(nested), str(sibling)]
+        window.catalog_db.upsert_paths([note, other])
+        window.catalog_db.record_skipped_directories([(folder, 20), (nested, 40), (sibling, 60)], 0)
+        menu = window._create_tree_context_menu(window.model.index(str(folder)))
+        action = next(action for action in menu.actions() if action.text() == "Move Folder to Trash…")
+
+        questions = []
+        answer = QMessageBox.Cancel
+
+        def confirm(parent, title, prompt, buttons, default):
+            questions.append((prompt, default))
+            return answer
+
+        destination = tmp_path / "recycled"
+        moved = []
+        trash_available = False
+
+        def trash(path):
+            moved.append(path)
+            if trash_available:
+                path.rename(destination)
+            return trash_available
+
+        monkeypatch.setattr(QMessageBox, "question", confirm)
+        monkeypatch.setattr(window, "_move_file_to_trash", trash)
+
+        tab.editor.insertPlainText("unsaved")
+        action.trigger()
+        assert questions == moved == []
+        assert "unsaved" in window.statusBar().currentMessage()
+        tab.editor.document().setModified(False)
+
+        action.trigger()
+        assert questions == [("Move project and all its contents to Trash?", QMessageBox.Cancel)]
+        assert moved == []
+        assert note.is_file()
+
+        answer = QMessageBox.Yes
+        action.trigger()
+        assert moved == [folder]
+        assert note.is_file()
+        assert window.active_tab() is tab
+        assert "Could not move" in window.statusBar().currentMessage()
+
+        trash_available = True
+        action.trigger()
+        assert moved == [folder, folder]
+        assert (destination / "drafts" / note.name).read_text(encoding="utf-8") == "draft"
+        assert not folder.exists()
+        assert [tab.path for tab in window.all_tabs()] == [other]
+        assert window._bookmarks() == [str(other)]
+        assert window.state["expanded"] == [str(sibling)]
+        assert window.catalog_db.candidates("note", root) == [other]
+        assert window.catalog_db.skipped_directories() == [(sibling, 60)]
+    finally:
+        for tab in window.all_tabs():
+            tab.editor.document().setModified(False)
+        window.close()
 
 
 def test_multiselect_context_menu_deletes_selected_files_with_one_confirmation(

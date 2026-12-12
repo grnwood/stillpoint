@@ -676,7 +676,7 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
       setContent('');
     }
     try {
-      const result = await apiClient.readPage(path);
+      const result = await apiClient.readPage(path, true);
       const nextRev = typeof result.rev === 'number' ? result.rev : null;
       const nextMtime = typeof result.mtime_ns === 'number' ? result.mtime_ns : null;
       setServerContent(result.content);

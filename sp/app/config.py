@@ -1256,6 +1256,22 @@ def save_map_content_font_size(view: str, size: int) -> None:
     _update_global_config({f"map_{view}_font_size": max(8, min(36, int(size)))})
 
 
+def load_map_popup_geometry(view: str) -> Optional[str]:
+    value = _read_global_config().get(f"map_{view}_popup_geometry")
+    return value if isinstance(value, str) else None
+
+
+def load_map_popup_size(view: str) -> tuple[int, int] | None:
+    value = _read_global_config().get(f"map_{view}_popup_size")
+    if isinstance(value, list) and len(value) == 2 and all(type(side) is int and side > 0 for side in value):
+        return value[0], value[1]
+    return None
+
+
+def save_map_popup_size(view: str, width: int, height: int) -> None:
+    _update_global_config({f"map_{view}_popup_size": [width, height]})
+
+
 def load_vi_cursor_style() -> str:
     """Load app-level preference for vi-mode cursor style: 'block' or 'line'."""
     if not GLOBAL_CONFIG.exists():
@@ -3624,6 +3640,21 @@ def save_window_geometry(geometry: str) -> None:
     conn.commit()
 
 
+def load_window_full_screen() -> Optional[bool]:
+    conn = _get_conn()
+    if not conn:
+        return None
+    row = conn.execute("SELECT value FROM kv WHERE key = 'window_full_screen'").fetchone()
+    return row[0] == "1" if row else None
+
+
+def save_window_full_screen(enabled: bool) -> None:
+    conn = _get_conn()
+    if conn:
+        with conn:
+            conn.execute("REPLACE INTO kv(key, value) VALUES ('window_full_screen', ?)", ("1" if enabled else "0",))
+
+
 def load_splitter_state() -> Optional[str]:
     """Load the saved main splitter state (base64 encoded QByteArray)."""
     conn = _get_conn()
@@ -4301,6 +4332,7 @@ def update_page_index(
     tasks: Sequence[dict],
     display_order: int | None = None,
     updated: float | None = None,
+    created_at: float | None = None,
 ) -> None:
     conn = _get_conn()
     if not conn:
@@ -4353,7 +4385,7 @@ def update_page_index(
                 path,
                 title,
                 modified_ts,
-                modified_ts,
+                created_at if created_at is not None else modified_ts,
                 parent_path,
                 display_order,
                 path.lower(),
@@ -4496,6 +4528,8 @@ def delete_page_index(path: str) -> None:
     like = f"{path}:%"
     with conn:
         conn.execute("DELETE FROM pages WHERE path = ?", (path,))
+        conn.execute("DELETE FROM page_views WHERE path = ?", (path,))
+        conn.execute("DELETE FROM page_creation WHERE path = ?", (path,))
         conn.execute("DELETE FROM page_tags WHERE page = ?", (path,))
         conn.execute("DELETE FROM links WHERE from_path = ? OR to_path = ?", (path, path))
         conn.execute("DELETE FROM tasks WHERE path = ?", (path,))
@@ -4568,6 +4602,9 @@ def _delete_index_for_prefix(conn: sqlite3.Connection, folder_prefix: str) -> No
             conn.execute("DELETE FROM tasks_fts WHERE task_id LIKE ?", (f"{folder_prefix}/%:%",))
         conn.execute("DELETE FROM bookmarks WHERE path LIKE ?", (like_pattern,))
         conn.execute("DELETE FROM cursor_positions WHERE path LIKE ?", (like_pattern,))
+        activity_prefix = folder_prefix + "/"
+        conn.execute("DELETE FROM page_views WHERE substr(path, 1, ?) = ?", (len(activity_prefix), activity_prefix))
+        conn.execute("DELETE FROM page_creation WHERE substr(path, 1, ?) = ?", (len(activity_prefix), activity_prefix))
         conn.execute("DELETE FROM attachments WHERE page_path LIKE ?", (like_pattern,))
         conn.execute("DELETE FROM attachments WHERE attachment_path LIKE ?", (like_pattern,))
         conn.execute("DELETE FROM kv WHERE key LIKE ?", (f"hash:{folder_prefix}/%",))
@@ -4601,6 +4638,22 @@ def _rebase_page_path(page_path: str, old_folder: str, new_folder: str) -> str:
     else:
         rebased = new_base / page_obj.name
     return f"/{rebased.as_posix()}"
+
+
+def _move_page_activity(conn: sqlite3.Connection, old_folder: str, new_folder: str) -> None:
+    prefix = old_folder + "/"
+    paths = conn.execute(
+        """
+        SELECT path FROM page_views WHERE substr(path, 1, ?) = ?
+        UNION
+        SELECT path FROM page_creation WHERE substr(path, 1, ?) = ?
+        """,
+        (len(prefix), prefix, len(prefix), prefix),
+    ).fetchall()
+    for (path,) in paths:
+        new_path = _rebase_page_path(path, old_folder, new_folder)
+        conn.execute("UPDATE OR REPLACE page_views SET path = ? WHERE path = ?", (new_path, path))
+        conn.execute("UPDATE OR REPLACE page_creation SET path = ? WHERE path = ?", (new_path, path))
 
 
 def _collapse_duplicate_leaf_path(page_path: str) -> str:
@@ -4683,6 +4736,8 @@ def move_tree_index(old_folder_path: str, new_folder_path: str, root: Path, *, s
             (old_page_path, like_pattern),
         ).fetchall()
         if not rows:
+            with conn:
+                _move_page_activity(conn, old_prefix, new_prefix)
             return {"path_map": {}, "orders": {}}
         _invalidate_task_cache()
         path_map: dict[str, str] = {}
@@ -4768,6 +4823,7 @@ def move_tree_index(old_folder_path: str, new_folder_path: str, root: Path, *, s
                 conn.execute("UPDATE bookmarks SET path = ? WHERE path = ?", (new_path, old_path))
                 conn.execute("UPDATE cursor_positions SET path = ? WHERE path = ?", (new_path, old_path))
                 conn.execute("UPDATE attachments SET page_path = ? WHERE page_path = ?", (new_path, old_path))
+            _move_page_activity(conn, old_prefix, new_prefix)
             old_abs_prefix = str((root / old_prefix.lstrip("/")).resolve())
             new_abs_prefix = str((root / new_prefix.lstrip("/")).resolve())
             if not old_abs_prefix.endswith(os.sep):
@@ -4817,7 +4873,7 @@ def rebuild_index_from_disk(root: Path, keep_tables: Optional[set[str]] = None) 
     vault metadata index and must remain usable after an ordinary vault rebuild.
     """
     keep: set[str] = {t.lower() for t in (keep_tables or set())}
-    keep.update({"bookmarks", "folder_bookmarks", "kv", "pages_search_index"})
+    keep.update({"bookmarks", "folder_bookmarks", "kv", "pages_search_index", "page_views", "page_creation"})
     conn = _connect_to_vault_db()
     try:
         tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
@@ -4833,6 +4889,13 @@ def rebuild_index_from_disk(root: Path, keep_tables: Optional[set[str]] = None) 
                 keep.add(normalized_name)
         to_drop = [name for name in tables if name.lower() not in keep]
         with conn:
+            if "pages" in to_drop:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO page_creation(path, created_at)
+                    SELECT path, created_at FROM pages WHERE deleted = 0 AND created_at IS NOT NULL
+                    """
+                )
             for name in to_drop:
                 conn.execute(f"DROP TABLE IF EXISTS {name}")
         _ensure_schema(conn)
@@ -6132,6 +6195,17 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS page_tags (
             page TEXT,
             tag TEXT
+        );
+        CREATE TABLE IF NOT EXISTS page_views (
+            day TEXT NOT NULL,
+            path TEXT NOT NULL,
+            viewed_at REAL NOT NULL,
+            PRIMARY KEY (day, path)
+        );
+        CREATE INDEX IF NOT EXISTS idx_page_views_path ON page_views(path);
+        CREATE TABLE IF NOT EXISTS page_creation (
+            path TEXT PRIMARY KEY,
+            created_at REAL NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_page_tags_tag ON page_tags(tag);
         CREATE TABLE IF NOT EXISTS links (

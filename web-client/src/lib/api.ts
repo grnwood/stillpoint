@@ -192,10 +192,10 @@ class APIClient {
   }
 
   // Page endpoints
-  async readPage(path: string) {
+  async readPage(path: string, viewed = false) {
     return this.request<{ content: string; rev?: number; mtime_ns?: number }>('/api/file/read', {
       method: 'POST',
-      body: JSON.stringify({ path }),
+      body: JSON.stringify({ path, viewed }),
     });
   }
 

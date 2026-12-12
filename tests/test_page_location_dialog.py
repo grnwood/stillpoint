@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QUrl
-from PySide6.QtGui import QTextDocument
+from PySide6.QtGui import QAction, QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMenu
 
@@ -224,6 +224,49 @@ def test_location_links_load_folder_navigator_pages(tmp_path, monkeypatch, qapp)
         _trigger_location(window.active_tab().reading_view.browser.createStandardContextMenu())
         assert window.active_tab().path == parent
         assert window.active_tab().reading_view_enabled
+    finally:
+        window.close()
+
+
+def test_location_vi_shortcut_in_folder_navigator(tmp_path, monkeypatch, qapp):
+    from PySide6.QtCore import Qt
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    folder = tmp_path / "project"
+    folder.mkdir()
+    source = folder / "script.py"
+    source.write_text("print('hello')\n", encoding="utf-8")
+    page = folder / "guide.md"
+    page.write_text("# Guide\n", encoding="utf-8")
+    shown = []
+    monkeypatch.setattr(PageLocationDialog, "exec", lambda dialog: shown.append(dialog.diagram.toPlainText()))
+
+    window = Window(tmp_path)
+    try:
+        window.show()
+        window.tree.vi_enabled = True
+        window.reveal_tree(folder)
+        QTest.keyClick(window.tree, Qt.Key_V, Qt.ShiftModifier)
+        assert "project  ◀ YOU ARE HERE" in shown[-1]
+        assert "script.py" in shown[-1]
+
+        window.open_file(source, pinned=True)
+        editor = window.active_tab().editor
+        editor.set_vi_mode_enabled(True)
+        editor.setFocus()
+        QTest.keyClick(editor, Qt.Key_V, Qt.ShiftModifier)
+        assert "script  ◀ YOU ARE HERE" in shown[-1]
+
+        window.open_file(page, pinned=True)
+        tab = window.active_tab()
+        tab.editor.set_vi_mode_enabled(True)
+        tab.set_reading_view(True)
+        QTest.keyClick(tab.reading_view.browser, Qt.Key_V, Qt.ShiftModifier)
+        assert "Guide  ◀ YOU ARE HERE" in shown[-1]
+
+        window.findChild(QAction, "whereAmIAction").trigger()
+        assert len(shown) == 4
     finally:
         window.close()
 
