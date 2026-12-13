@@ -95,3 +95,52 @@ Quick notes need unique section marker analogous to capture IDs; suggested `sp:n
 Recommended next action: finish these Phase 0 exit criteria, starting with cross-language parser fixture design and a mobile device crypto/remembered-unlock test harness. Then proceed to read-only native Homebase access in Phase 1, never jump directly to writing. Full production write support must wait for Phase 2 safety gate.
 
 **Decision requested:** approve the scoped strict-CAS/desktop upgrade path and remembered unlock policy above (protected device/user-verification where available; passphrase fallback, no silent downgrade), or specify changes. No new production mobile writes or deployment.
+
+## 7. Phase 0 increment 2 — executable contract experiments
+
+Branch and develop were verified unchanged upstream at start (feature 8d524d9, develop f8958fe). Only isolated tests and this evidence document change. The canonical specification remains unchanged. **Phase 0 gate remains HOLD.**
+
+### Results
+
+| Test group | Result | Scope |
+|---|---:|---|
+| Python reference model (`test_sync_contract.py`) | 15 passed | 8 structured merge cases, 3 selective-manifest cases, 4 publication/receipt cases |
+| JS desktop task projection and UUID marker (`test-task-contract.mjs`) | 14 passed | 8 desktop-generated fixtures, 6 marker experiments |
+| JS app-record encryption (`test-storage-contract.mjs`) | 5 passed | AES-GCM roundtrip, wrong scope, nonce, tamper/wrong key/version, key-holder visibility |
+| Desktop fixture drift check | 8 fixtures match | Recomputed using actual `sp/app/indexer.py:252` |
+| Total newly executed tests | **34 passed, 0 failed** | Not production integration or mobile tests |
+
+Reproduction commands in [the phase 0 README](../../tools/mobile-pwa-phase0/README.md). Prior browser and desktop suite results remain in section 1; those suites were not rerun in this increment (pytest and Qt are absent in this environment). No live vaults or credentials used.
+
+### A. Conditional publication and receipts (recommended contract)
+
+- Use a server-serialized transactional comparison of both expected checkpoint and monotonic per-vault generation. A content ID alone permits ABA if a prior checkpoint becomes head again. For the strict protocol use a unique operation ID, candidate checkpoint, expected checkpoint + generation, and authenticated authorization; return current head/generation on conflict (proposed HTTP 409).
+- Persist head, parent lineage/generation and operation receipt atomically. Same authenticated scoped operation with same parameters returns original publication receipt, even when head has since moved; changed parameters reject. A replay is not proof the content is still current. Receipt generation and current generation are distinct; reconcile latest before dropping local dirty intents. Define retention and durable recovery; reject or reconcile ambiguous/expired receipts rather than blindly republish.
+- Candidate object/manifest upload precedes publication. Validate existence and format and coordinate GC before admitting new head. Serialize capability activation and writes, not just concurrent strict callers. Legacy unconditional PUT must be rejected on opted-in vaults; migrated desktop and mobile share the contract. For existing local clients do not enable strict mode until migration/recovery paths are available.
+- Prototype `sync_contract.py` commits head and receipt in one SQLite transaction using `BEGIN IMMEDIATE`. Two spawned OS processes observe the same base/generation; exactly one wins, the loser receives current head. Simulated pre-commit exception rolls back head and receipt. A replay after newer publish returns original receipt, altered operation rejected. Repeated checkpoint ID with advanced generation rejects stale publisher.
+- **Alternative:** retain file refs with per-vault OS locks and a durable journal covering ref/receipt atomicity, crash recovery and all worker/GC paths. Prefer SQLite metadata transaction if compatible with actual Homebase deployment and backup/restore; it avoids ad hoc cross-file atomicity. A distributed multi-instance/shared-filesystem deployment requires verifying reliable locking or using a transactional shared store. This experiment is single-host local SQLite only, not a migration or actual network/API race fix.
+
+### B. Task identity and preservation
+
+Actual desktop outputs are checked in `task-fixtures.json`: nested/inherited metadata, Unicode, CRLF, alternate checkboxes, URL tag exclusion, fenced examples, attachment/colon links, duplicate legacy text. JS mirrors those outputs on eight fixtures, not on arbitrary Markdown. This exposes an existing issue: desktop indexes a checkbox inside a fenced example, and strips punctuation even when it is ordinary prose. Preserve compatibility in read-only projections until the two clients deliberately fix those semantics together; do not assign new IDs inside fences/comments.
+
+Candidate exact suffix: one ASCII-space-delimited terminal `<!-- sp:task:<lowercase UUIDv4> -->` (allow horizontal whitespace before/after; do not normalize other source bytes). Reserve the `sp:task:` namespace; malformed, multiple or nonterminal marker on a task is an explicit error, not a legacy task eligible for reassignment. The probe removes the suffix before interpreting priority and text, and keeps stable UUID for moves, edits and nesting. Duplicate IDs within a page reject; a separate complete-scope reference model rejects duplicate logical IDs. Actual vault-wide index and lazy assignment need guarded base source revisions and complete scope. No persisted mutation or serializer yet; cross-page moves, unknown metadata, arbitrary Markdown/fences, copy/paste, undo, legacy same-line concurrent UUID assignment and mixed-version desktop writers remain open. Do not deploy UUIDs on writable vaults with legacy clients that can strip them.
+
+### C. Merge and selective storage
+
+The reference model distinguishes actual changes from derived/inherited values. Merge explicit logical fields independently (status versus due, rename/move versus text), preserve unknown fields, and treat independent captures as distinct ID additions. Same field disagreement, delete/edit, divergent moves and duplicate IDs produce conflicts; retain originals, do not omit them from persisted candidate state. The model returns merged nonconflicted records and separate conflict versions, not a serializable page. It deliberately does not merge two different additions with the same new ID. A successful logical move does not prove correct physical file/attachment or link rebasing. Full Markdown diff3, page/multi-file application, journals, promotion, ownership and interruption recovery still required.
+
+Selective-manifest model starts from full remote manifest and applies only explicit local dirty intents against base. Never derive deletion from unhydrated/evicted bytes. Remote-only media and unknown files remain referenced. Delete/edit retains remote reference and records conflict; caller must retain base/local intent. No automatic conflict publication is implemented.
+
+### D. Encrypted app records
+
+A separate nonextractable AES-256-GCM key and random 96-bit nonce model scopes authenticated data to a versioned domain and canonical opaque server/account/vault/kind/record identifiers. Wrong scope, key or ciphertext fails closed. Do not change SPHB1. The sample contains no plaintext body persisted in envelope fields. Scope values are external authenticated context, not a proposal to store sensitive page paths in cleartext. Same-origin code with key access still decrypts; nonce sample test is not statistical proof of uniqueness or an audit. Production needs bounded key usage/rotation, actual encrypted IDB/OPFS durable intent testing, lock/reload and XSS threat review, worker isolation, quota and physical-device testing. Browser persistence and remembered unlock remain open beyond prior Chromium primitive.
+
+### E. Remaining decisions before Phase 1
+
+1. Approve strict CAS with generation, receipt, and legacy-client capability gate; choose storage migration only after inspecting deployment topology/GC and backup compatibility.
+2. Keep Markdown UUID marker candidate; coordinate desktop task parser and mutation updates before writing. Finalize quick note/reminder/recurrence representation, reserved encrypted configuration metadata and page identity.
+3. Remembered unlock requires explicit security choice: protected user/device verification when available, otherwise passphrase fallback; no silent downgrade to browser-profile trust. An explicit convenience opt-in is an alternative with same-origin risk.
+4. Complete browser durable outbox/IDB/OPFS and lock tests, real Android/iOS validation, deployment checks, full desktop regression and UX wireframes/performance targets; check existing push work.
+
+No production API, sync client, UI, desktop behavior, or configuration changed. No production mobile writes enabled. Next increment: concrete UX wireframes and storage/metadata contracts plus physical-device/deployment test plan, then design review; no Phase 1 or later without gate approval.

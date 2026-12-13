@@ -23,3 +23,17 @@ The browser run checks actual Python↔JavaScript envelope bytes, object IDs, en
 The baseline tests **assert observed legacy gaps**, including unconditional head replacement and unsupported UUID markers. They are characterization tests, not success criteria for production mobile writes. Update them to assert the required safe behavior in Phase 2.
 
 Noble 2.5.0 packages are pinned solely in this isolated probe; nothing changes production frontend dependencies. The candidate libraries still require production review, worker integration, and phone performance testing.
+
+## Phase 0 increment 2: contract experiments
+
+No extra dependencies beyond Python 3 and Node with WebCrypto:
+
+```sh
+PYTHONPATH=. python tools/mobile-pwa-phase0/generate_task_fixtures.py --check
+python tools/mobile-pwa-phase0/test_sync_contract.py -v
+node --test tools/mobile-pwa-phase0/test-task-contract.mjs tools/mobile-pwa-phase0/test-storage-contract.mjs
+```
+
+The fixture JSON is generated from the actual desktop parser by running the generator without `--check`. Review changes instead of silently updating expected values. The JS projection purposely reproduces legacy behavior including fenced examples and punctuation; the optional marker experiment is a proposed compatibility extension, not a full Markdown parser or serializer.
+
+The SQLite reference model tests conditional head publication and receipts with independent processes, using disposable databases. It also tests structured-record merge and full-manifest versus local-intent semantics. It has no production authorization, validity checking, storage migration, GC, Markdown diff3, or network retry implementation. The AES-GCM model proves per-record scope authentication in Node only; the previous real Chromium probe separately establishes IndexedDB key persistence, not secure device-bound unlock.
