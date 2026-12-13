@@ -1,0 +1,42 @@
+<!doctype html><meta charset="utf-8"><title>StillPoint Phase 0 isolated probe</title>
+<script type="module">
+import { verifyVectors } from './crypto-probe.mjs';
+window.verifyVectors = verifyVectors;
+const scoped = new TextEncoder().encode('phase0:synthetic-vault');
+const openDb = () => new Promise((resolve, reject) => {
+  const req = indexedDB.open('phase0-synthetic', 1);
+  req.onupgradeneeded = () => req.result.createObjectStore('wrapped');
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+window.storeProbe = async () => {
+  const key = await crypto.subtle.generateKey({name:'AES-GCM',length:256}, false, ['encrypt','decrypt']);
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:scoped}, key, secret);
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',secret)));
+  const db = await openDb();
+  await new Promise((resolve,reject) => {
+    const tx = db.transaction('wrapped','readwrite');
+    tx.objectStore('wrapped').put({key,iv,encrypted}, 'vault');
+    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error);
+  });
+  db.close();
+  return digest;
+};
+window.reopenProbe = async () => {
+  const db = await openDb();
+  const record = await new Promise((resolve,reject) => {
+    const request = db.transaction('wrapped').objectStore('wrapped').get('vault');
+    request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+  });
+  db.close();
+  let exportRejected = false, wrongScopeRejected = false;
+  try { await crypto.subtle.exportKey('raw',record.key); } catch {exportRejected = true;}
+  try { await crypto.subtle.decrypt({name:'AES-GCM',iv:record.iv,additionalData:new Uint8Array([0])},record.key,record.encrypted); } catch {wrongScopeRejected = true;}
+  const secret = await crypto.subtle.decrypt({name:'AES-GCM',iv:record.iv,additionalData:scoped},record.key,record.encrypted);
+  return {digest:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',secret))),exportRejected,wrongScopeRejected,extractable:record.key.extractable,originScriptCanDecrypt:true};
+};
+// The implementation above intentionally demonstrates that origin scripts can use
+// a non-extractable key; it is NOT a validated device-protection mechanism.
+</script>
