@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 
 // Experimental reader on a dedicated origin. Build-generated static allowlist;
 // never runtime-cache requests, Homebase responses, or decrypted objects.
-export default defineConfig({
+export default defineConfig(({mode})=>({
  plugins:[react(),{
   name:'reader-shell',
   apply:'build',
@@ -36,5 +36,5 @@ self.addEventListener('fetch',event=>{
   }
  }],
  server:{host:'127.0.0.1'},
- build:{outDir:'dist-homebase-reader',rollupOptions:{input:resolve(process.cwd(),'index.html')}}
-});
+ build:{outDir:mode==='staging'?'dist-homebase-staging':'dist-homebase-reader',rollupOptions:{input:resolve(process.cwd(),'index.html')}}
+}));

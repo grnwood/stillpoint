@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node --check dist-homebase-reader/sw.js",
+    "build:staging": "tsc --noEmit && vite build --mode staging && node --check dist-homebase-staging/sw.js",
     "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "dependencies": {

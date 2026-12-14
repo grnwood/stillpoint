@@ -1,2 +1,4 @@
 node_modules/
 dist-homebase-reader/
+
+/dist-homebase-staging/

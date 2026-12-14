@@ -1,6 +1,10 @@
-# Experimental Homebase reader — Phase 1 increment 5
+# Experimental Homebase reader — Phase 1 increment 6
 
 This is a separate React/TypeScript/Vite **read-only** build, not the legacy web client and not a production release. Use a separate origin (different port for local testing, dedicated hostname for future staging) to avoid inheriting the old app's auth, plaintext cache or service-worker scope. Do not deploy it over the current mobile PWA. No production data migrations or publication capability.
+
+## Private mobile pilot
+
+The [staging guide](staging/README.md) builds a separate same-origin read-only stage and starts actual disposable Homebase data. It includes a private HTTPS/Caddy example and the Android/iOS acceptance checklist. No live server or existing vault is needed for the demo. The staging gateway checks the actual Homebase read-only account permission, restricts vaults/routes, and provides tested staging security headers. Physical-device and live deployment validation remain pending.
 
 ## Run locally
 

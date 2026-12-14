@@ -1,0 +1,7 @@
+# Example only: use an unused PRIVATE hostname with a trusted TLS certificate.
+# Keep ingress behind your VPN/private network or other approved access control.
+# Do not replace the existing StillPoint/legacy PWA virtual host.
+mobile-pilot.example.invalid {
+    header Strict-Transport-Security "max-age=604800"
+    reverse_proxy 127.0.0.1:8765
+}

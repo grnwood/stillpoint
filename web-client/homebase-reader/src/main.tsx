@@ -15,6 +15,7 @@ import {dashboardDefaults,startupChoices,parsePreferences} from './preferences.t
 import type {Preferences} from './preferences.ts';
 import './style.css';
 
+const STAGING=import.meta.env.MODE==='staging';
 type Screen='Home'|'Tasks'|'Journal'|'Vault'|'Search'|'Settings';
 const taskViews:TaskView[]=['Today','Inbox','Upcoming','All','Completed','Overdue'];
 const MAX_SESSIONS=3; // experimental memory cap, not a production multi-vault limit
@@ -78,7 +79,7 @@ function App(){
  }
  function lockAll(){unlockEpoch.current++;for(const id of [...sessions.current.keys()])lock(id);setFormOpen(true)}
  function formScope(form:HTMLFormElement){
-  const fd=new FormData(form),base=serverUrl(String(fd.get('server')||'')),vault=validateVaultId(String(fd.get('vault')||'').trim()),username=String(fd.get('username')||'').trim();
+  const fd=new FormData(form),base=serverUrl(STAGING?location.origin:String(fd.get('server')||'')),vault=validateVaultId(String(fd.get('vault')||'').trim()),username=String(fd.get('username')||'').trim();
   return {fd,base,vault,username,scope:cacheScope(base,vault,username)}
  }
  async function forgetCache(){
@@ -271,7 +272,7 @@ function App(){
     {remembered&&<div>{remembered.length===0?<p className="note">No protected saved connections.</p>:remembered.map((r,i)=><div className="split" key={r.id}><span>Saved vault {i+1}</span><button disabled={busy||privateBusy||!passkeyAvailable()} onClick={()=>void openSaved(r)}>Verify and open offline</button><button disabled={busy||privateBusy||sessions.current.has(r.id)} onClick={()=>void forgetSaved(r)}>Forget</button></div>)}</div>}
     <form ref={connection} onSubmit={start}>
      <label>Display name (session only)<input name="label" placeholder="Personal or Work" disabled={busy}/></label>
-     <label>Server URL<input name="server" type="url" placeholder="https://homebase.example.org" required disabled={busy}/></label>
+     <label>Server URL<input name="server" type="url" placeholder="https://homebase.example.org" defaultValue={STAGING?location.origin:undefined} readOnly={STAGING} required disabled={busy}/></label>
      <label>Vault ID<input name="vault" required disabled={busy} autoCapitalize="none" autoCorrect="off"/></label>
      <label>Homebase username<input name="username" required disabled={busy} autoComplete="username"/></label>
      {mode==='online'&&<label>Homebase account password<input name="password" type="password" required disabled={busy} autoComplete="current-password"/></label>}
