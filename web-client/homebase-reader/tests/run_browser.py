@@ -4,6 +4,7 @@ The fixture writer exists only in this test. The compiled reader runs on its own
 origin and all browser requests are recorded to enforce the read-only allowlist.
 """
 from pathlib import Path
+import asyncio
 import functools
 import hashlib
 import http.server
@@ -60,6 +61,13 @@ def main():
     ui_origin=f"http://127.0.0.1:{ui.server_port}"
     with tempfile.TemporaryDirectory() as tmp:
         app=FastAPI()
+        hold_manifest=threading.Event();entered=threading.Event();release=threading.Event()
+        @app.middleware("http")
+        async def pause_manifest(request,call_next):
+            if hold_manifest.is_set() and request.method=="GET" and "/manifests/" in request.url.path:
+                entered.set()
+                if not await asyncio.to_thread(release.wait,15):raise RuntimeError("fixture hold timed out")
+            return await call_next(request)
         app.add_middleware(CORSMiddleware,allow_origins=[ui_origin],allow_methods=["GET","POST","OPTIONS"],allow_headers=["Authorization","Content-Type"])
         register_homebase_routes(app,ensure_vaults_root=lambda:Path(tmp),admin_dependency=lambda:{"username":"admin"})
         vault,checkpoint=seed(app)
@@ -74,24 +82,28 @@ def main():
                 time.sleep(.05)
             requests=[]
             with sync_playwright() as p:
-                browser=p.chromium.launch(headless=True,executable_path=os.environ.get("CHROMIUM_EXECUTABLE"))
-                context=browser.new_context(viewport={"width":390,"height":844},accept_downloads=True)
+                profile=str(Path(tmp)/"browser-profile")
+                def launch():
+                    return p.chromium.launch_persistent_context(profile,headless=True,executable_path=os.environ.get("CHROMIUM_EXECUTABLE"),viewport={"width":390,"height":844},accept_downloads=True)
+                context=launch()
                 page=context.new_page();page.on("request",lambda r:requests.append((r.method,r.url,r.post_data or "")) if r.url.startswith(api+"/") else None)
                 errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
                 page.goto(ui_origin)
-                def connect(passphrase):
+                def connect(passphrase,keep=False):
                     for label,value in [("Server URL",api),("Vault ID",vault),("Homebase username","reader"),("Homebase account password",PASSWORD),("Vault encryption passphrase",passphrase)]:
                         page.get_by_label(label,exact=True).fill(value)
+                    if keep:page.get_by_label("Keep verified pages for offline use").check()
                     page.get_by_role("button",name="Connect read-only").click()
                 connect("wrong key")
                 try:page.get_by_text("Object authentication/decryption failed",exact=True).wait_for(timeout=12000)
                 except Exception:
-                    print("Fixture status",page.get_by_role("status").inner_text(),"requests",[(m,u) for m,u,_ in requests],"errors",errors)
+                    print("Fixture status",page.locator("p.status,p.error").inner_text(),"requests",[(m,u) for m,u,_ in requests],"errors",errors)
                     raise
                 assert page.get_by_role("heading",name="Vault",exact=True).count()==0
                 print("PASS incorrect encryption key fails closed before showing vault")
-                connect(PASS)
-                page.get_by_text("Read-only snapshot loaded.",exact=True).wait_for(timeout=20000)
+                page.get_by_text("Offline app shell ready.",exact=True).wait_for(timeout=15000)
+                connect(PASS,keep=True)
+                page.get_by_text("Read-only snapshot loaded. Encrypted offline copy saved.",exact=True).wait_for(timeout=20000)
                 page.get_by_label("Search hydrated pages").fill("unique search phrase")
                 page.get_by_role("button",name="Home/Home.md",exact=True).click()
                 assert page.locator("pre").inner_text()==MARKDOWN.rstrip("\n") or page.locator("pre").inner_text()==MARKDOWN
@@ -110,17 +122,112 @@ def main():
                 assert page.get_by_text("A unique search phrase",exact=False).count()==0
                 assert page.get_by_role("heading",name="Connect to Homebase").count()==1
                 assert page.evaluate("localStorage.length === 0 && sessionStorage.length === 0")
-                assert page.evaluate("indexedDB.databases().then(d=>d.length===0)")
+                # Check the actual IndexedDB schema, value types and absence of sensitive strings.
+                def records(page):
+                    return page.evaluate("""() => new Promise((resolve,reject)=>{
+                        const r=indexedDB.open('stillpoint-homebase-reader-v1',1);
+                        r.onerror=()=>reject(r.error);
+                        r.onsuccess=()=>{const d=r.result,q=d.transaction('snapshots').objectStore('snapshots').getAll();q.onsuccess=()=>{resolve(q.result.map(v=>({keys:Object.keys(v).sort(),id:v.id,revision:v.revision,strings:JSON.stringify(v),objects:v.objects?.length??0,nonce:v.nonce?.length??0})));d.close()};q.onerror=()=>reject(q.error)}
+                    })""")
+                saved=records(page)
+                assert len(saved)==1 and saved[0]["keys"]==["id","nonce","objects","revision","sealed"]
+                assert saved[0]["objects"]==2 and saved[0]["nonce"]==12
+                for secret in [PASS,PASSWORD,"Home/Home.md","Repair tile","unique search phrase",vault,api]:
+                    assert secret not in saved[0]["strings"],secret
+                shell=page.evaluate("""async()=>{const result=[];for(const k of await caches.keys()){for(const req of await (await caches.open(k)).keys())result.push(req.url)}return result}""")
+                assert any(url.endswith("/index.html") for url in shell) and any("crypto.worker-" in url for url in shell)
+                assert all(url.startswith(ui_origin+"/") and (url.endswith("/index.html") or "/assets/" in url) for url in shell)
+                print("PASS encrypted IndexedDB record, no plaintext credential/path/text fields, static-only shell cache")
                 assert not errors,errors
-                browser.close()
+                context.close()
+                # New Chromium process, same profile, no network.
+                context=launch()
+                context.set_offline(True)
+                page=context.new_page();page.on("request",lambda r:requests.append((r.method,r.url,r.post_data or "")) if r.url.startswith(api+"/") else None)
+                before=len(requests)
+                page.goto(ui_origin,wait_until="domcontentloaded")
+                page.get_by_role("button",name="Offline",exact=True).click()
+                def offline_attempt(passphrase,user="reader"):
+                    for label,value in [("Server URL",api),("Vault ID",vault),("Homebase username",user),("Vault encryption passphrase",passphrase)]:
+                        page.get_by_label(label,exact=True).fill(value)
+                    page.get_by_role("button",name="Unlock offline",exact=True).click()
+                offline_attempt("wrong key")
+                page.get_by_text("Cached snapshot authentication failed",exact=True).wait_for(timeout=20000)
+                assert page.get_by_role("heading",name="Vault",exact=True).count()==0
+                offline_attempt(PASS,"different-account")
+                page.get_by_text("No offline copy for this server, account and vault",exact=True).wait_for(timeout=20000)
+                offline_attempt(PASS)
+                page.get_by_text("Offline snapshot loaded. It may be older than Homebase.",exact=True).wait_for(timeout=20000)
+                page.get_by_label("Search hydrated pages").fill("unique search phrase")
+                page.get_by_role("button",name="Home/Home.md",exact=True).click()
+                assert "A unique search phrase: café." in page.locator("pre").inner_text()
+                page.get_by_label("Search hydrated pages").fill("")
+                page.get_by_role("button",name="Tasks",exact=True).click()
+                page.get_by_role("button",name="☐ Repair tile Home/Home.md · line 3 · due 2026-12-19").wait_for()
+                page.get_by_role("button",name="All files").click()
+                page.get_by_text("Home/photo.bin",exact=False).locator("..").get_by_role("button",name="Fetch").click()
+                page.get_by_text("This attachment is not available in the offline copy. Reconnect to fetch it.",exact=True).wait_for()
+                assert len(requests)==before
+                print("PASS cold offline restart, wrong passphrase/account rejection, search/tasks and uncached media status")
+                page.get_by_role("button",name="Lock / disconnect").click()
+                # Corrupt original SPHB1 object, reject before displaying manifest.
+                def flip_cached_object():
+                    page.evaluate("""() => new Promise((resolve,reject)=>{
+                        const r=indexedDB.open('stillpoint-homebase-reader-v1',1);r.onerror=()=>reject(r.error);
+                        r.onsuccess=()=>{const d=r.result,t=d.transaction('snapshots','readwrite'),s=t.objectStore('snapshots'),q=s.getAll();q.onsuccess=()=>{const v=q.result[0];v.objects[0].bytes[0]^=1;s.put(v)};t.oncomplete=()=>{d.close();resolve()};t.onabort=()=>reject(t.error)}
+                    })""")
+                flip_cached_object()
+                offline_attempt(PASS)
+                page.get_by_text("Cached object failed integrity check",exact=True).wait_for(timeout=20000)
+                assert page.get_by_role("heading",name="Vault",exact=True).count()==0
+                flip_cached_object()
+                print("PASS corrupted cached SPHB1 object rejected")
+                # Tamper with the authenticated cache envelope and verify fail closed.
+                page.evaluate("""() => new Promise((resolve,reject)=>{
+                    const r=indexedDB.open('stillpoint-homebase-reader-v1',1);r.onerror=()=>reject(r.error);
+                    r.onsuccess=()=>{const d=r.result,t=d.transaction('snapshots','readwrite'),s=t.objectStore('snapshots'),q=s.getAll();q.onsuccess=()=>{const v=q.result[0];v.sealed[0]^=1;s.put(v)};t.oncomplete=()=>{d.close();resolve()};t.onabort=()=>reject(t.error)}
+                })""")
+                offline_attempt(PASS)
+                page.get_by_text("Cached snapshot authentication failed",exact=True).wait_for(timeout=20000)
+                page.get_by_label("Vault encryption passphrase").fill("")
+                page.once("dialog",lambda dialog:dialog.accept())
+                page.get_by_role("button",name="Forget offline copy").click()
+                page.get_by_text("Offline copy removed from this browser.",exact=True).wait_for()
+                remaining=records(page)
+                assert len(remaining)==1 and remaining[0]["keys"]==["forgotten","id","revision"]
+                offline_attempt(PASS)
+                page.get_by_text("No offline copy for this server, account and vault",exact=True).wait_for(timeout=20000)
+                assert len(requests)==before
+                print("PASS tampered snapshot rejected; explicit forget removes ciphertext")
+                # Deterministic race: online tab reads prior revision, server pauses
+                # before manifest response, second tab forgets, first cannot resurrect.
+                context.set_offline(False)
+                page.get_by_role("button",name="Online",exact=True).click()
+                hold_manifest.set()
+                connect(PASS,keep=True)
+                assert entered.wait(12),"first tab did not reach manifest barrier"
+                second=context.new_page();second.goto(ui_origin)
+                second.get_by_role("button",name="Offline",exact=True).click()
+                for label,value in [("Server URL",api),("Vault ID",vault),("Homebase username","reader")]:
+                    second.get_by_label(label,exact=True).fill(value)
+                second.once("dialog",lambda dialog:dialog.accept())
+                second.get_by_role("button",name="Forget offline copy").click()
+                second.get_by_text("Offline copy removed from this browser.",exact=True).wait_for()
+                forgotten_revision=records(second)[0]["revision"]
+                release.set()
+                page.get_by_text("Read-only snapshot loaded. Offline copy changed in another tab; this snapshot was not saved.",exact=True).wait_for(timeout=20000)
+                assert records(second)[0]["revision"]==forgotten_revision
+                assert records(second)[0]["keys"]==["forgotten","id","revision"]
+                print("PASS real two-tab compare-and-save rejects stale hydration after forget")
+                context.close()
             assert requests
             assert all(method=="GET" or method=="POST" and url.endswith(("/bootstrap/connect","/bootstrap/refresh")) for method,url,_ in requests)
             assert all(PASS not in data and "wrong key" not in data for _,_,data in requests)
             with TestClient(app) as c:
                 auth=c.post("/v1/homebase/bootstrap/connect",json={"vault_id":vault,"username":"reader","password":PASSWORD}).json()
                 assert c.get(f"/v1/homebase/{vault}/latest",headers={"Authorization":"Bearer "+auth["access_token"]}).json()["checkpoint_id"]==checkpoint
-            print("PASS lock clears UI, no local persistence, network allowlist and unchanged remote checkpoint")
+            print("PASS lock clears UI, network allowlist and unchanged remote checkpoint")
         finally:
-            server.should_exit=True;thread.join(timeout=10)
+            release.set();server.should_exit=True;thread.join(timeout=10)
             ui.shutdown();ui.server_close();ui_thread.join()
 if __name__=="__main__":main()

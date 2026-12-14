@@ -2,7 +2,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 
 export type Entry = { size: number; mtime: number; kind: 'file'; object_id: string };
-export type Manifest = { checkpoint: string; entries: ReadonlyMap<string, Entry> };
+export type Manifest = { checkpoint: string; entries: ReadonlyMap<string, Entry>; bytes: Uint8Array };
 type Tokens = { access_token: string; refresh_token: string };
 const hashPattern = /^[a-f0-9]{64}$/;
 const vaultPattern = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -42,7 +42,7 @@ export function parseManifest(bytes: Uint8Array, checkpoint: string, vault: stri
       throw new Error('Unsupported manifest entry or unsafe path');
     entries.set(path, { size: value.size, mtime: value.mtime, kind:'file', object_id:requireHash(value.object_id) });
   }
-  return { checkpoint, entries };
+  return { checkpoint, entries, bytes };
 }
 export function isPage(path: string): boolean {
   const parts = path.split('/'), name = parts.at(-1) ?? '', parent = parts.at(-2);

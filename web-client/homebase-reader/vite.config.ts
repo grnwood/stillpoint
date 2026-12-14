@@ -1,10 +1,36 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import { resolve } from 'node:path'
+import {defineConfig} from 'vite';
+import react from '@vitejs/plugin-react';
+import {resolve} from 'node:path';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 
-// Experimental read-only build: separate origin, no legacy service worker/caches.
+// Experimental reader on a dedicated origin. Build-generated static allowlist;
+// never runtime-cache requests, Homebase responses, or decrypted objects.
 export default defineConfig({
-  plugins: [react()],
-  server: { host: '127.0.0.1' },
-  build: { outDir: 'dist-homebase-reader', rollupOptions: { input: resolve(process.cwd(),'index.html') } },
-})
+ plugins:[react(),{
+  name:'reader-shell',
+  apply:'build',
+  generateBundle(_options,bundle){
+   const files=[...new Set(['index.html',...Object.keys(bundle).filter(p=>/\.(?:html|js|css)$/.test(p))])].sort();
+   const version=createHash('sha256').update(files.map(p=>p+JSON.stringify(!bundle[p]?readFileSync(resolve(process.cwd(),p),'utf8'):bundle[p].type==='asset'?bundle[p].source:bundle[p].code)).join('\n')).digest('hex').slice(0,16);
+   this.emitFile({type:'asset',fileName:'sw.js',source:`
+const PREFIX='stillpoint-reader-shell-';
+const CACHE=PREFIX+${JSON.stringify(version)};
+const SCOPE=self.registration.scope;
+const URLS=${JSON.stringify(files)}.map(p=>new URL(p,SCOPE).href);
+const INDEX=new URL('index.html',SCOPE).href;
+self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(c=>c.addAll(URLS))));
+self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith(PREFIX)&&k!==CACHE).map(k=>caches.delete(k))))));
+self.addEventListener('fetch',event=>{
+ const req=event.request;
+ if(req.method!=='GET')return;
+ const url=req.url;
+ const target=req.mode==='navigate'&&(url===SCOPE||url===INDEX)?INDEX:URLS.includes(url)?url:null;
+ if(target)event.respondWith(caches.open(CACHE).then(c=>c.match(target)).then(r=>r||fetch(req)));
+});
+`});
+  }
+ }],
+ server:{host:'127.0.0.1'},
+ build:{outDir:'dist-homebase-reader',rollupOptions:{input:resolve(process.cwd(),'index.html')}}
+});
