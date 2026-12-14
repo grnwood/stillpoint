@@ -1,5 +1,6 @@
+import type {Envelope,Identity} from './privateRecords.ts';
 import type { Entry } from './protocol.ts';
-type Reply={id:number;ok:boolean;bytes?:ArrayBuffer;nonce?:Uint8Array;sealed?:Uint8Array;error?:string};
+type Reply={id:number;ok:boolean;bytes?:ArrayBuffer;nonce?:Uint8Array;sealed?:Uint8Array;error?:string;identity?:Identity};
 export class VaultCrypto {
   private worker=new Worker(new URL('./crypto.worker.ts',import.meta.url),{type:'module'});
   private serial=0;
@@ -39,6 +40,22 @@ export class VaultCrypto {
     const reply=await this.call({kind:'openManifest',scope,revision,nonce,sealed});
     if(!reply.bytes)throw new Error('Missing cached manifest');
     return new Uint8Array(reply.bytes);
+  }
+  async sealPreferences(scope:string,revision:string,plain:Uint8Array){
+    const bytes=plain.slice().buffer,reply=await this.call({kind:'sealPreferences',scope,revision,bytes},[bytes]);
+    if(!reply.nonce||!reply.sealed)throw new Error('Missing encrypted preferences');
+    return {id:scope,revision,nonce:reply.nonce,sealed:reply.sealed};
+  }
+  async openPreferences(record:Envelope){const r=await this.call({kind:'openPreferences',record});if(!r.bytes)throw new Error('Missing preferences');return new Uint8Array(r.bytes)}
+  async wrapRemembered(scope:string,revision:string,identity:Identity,secret:Uint8Array){
+    const prf=secret.slice().buffer;
+    const r=await this.call({kind:'wrapRemembered',scope,revision,identity,prf},[prf]);
+    if(!r.nonce||!r.sealed)throw new Error('Missing wrapped identity');
+    return {id:scope,revision,nonce:r.nonce,sealed:r.sealed};
+  }
+  async openRemembered(record:Envelope,secret:Uint8Array){
+    const prf=secret.slice().buffer,r=await this.call({kind:'openRemembered',record,prf},[prf]);
+    if(!r.identity)throw new Error('Missing remembered identity');return r.identity;
   }
   close(){if(this.closed)return;this.closed=true;this.worker.terminate();for(const r of this.pending.values())r.reject(new Error('Vault locked'));this.pending.clear()}
 }

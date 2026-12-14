@@ -98,7 +98,7 @@ def main():
     if not (ROOT/"dist-homebase-reader/index.html").is_file():raise SystemExit("Run npm run build first")
     ui=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Quiet,directory=str(ROOT/"dist-homebase-reader")))
     ui_thread=threading.Thread(target=ui.serve_forever,daemon=True);ui_thread.start()
-    ui_origin=f"http://127.0.0.1:{ui.server_port}"
+    ui_origin=f"http://localhost:{ui.server_port}"
     with tempfile.TemporaryDirectory() as tmp:
         app=FastAPI()
         hold_manifest=threading.Event();entered=threading.Event();release=threading.Event()
@@ -198,6 +198,52 @@ def main():
                 with page.expect_download() as info:page.get_by_role("link",name="Download verified file").click()
                 assert Path(info.value.path()).read_bytes()==FILES["Home/photo.bin"]
                 print("PASS read-only task projection and on-demand binary fetch")
+                page.get_by_role("button",name="Settings").click()
+                page.get_by_label("Compact cards",exact=True).check()
+                page.get_by_role("button",name="Save preferences",exact=True).click()
+                page.get_by_text("Encrypted device preferences saved for this vault.",exact=True).wait_for()
+                page.get_by_label("Compact cards",exact=True).uncheck()
+                page.get_by_role("button",name="Load preferences",exact=True).click()
+                page.get_by_text("Encrypted device preferences loaded.",exact=True).wait_for()
+                assert page.get_by_label("Compact cards",exact=True).is_checked()
+                page.get_by_role("button",name="Search",exact=True).click()
+                page.get_by_label("Search unlocked vaults").fill("unique search phrase")
+                page.get_by_role("button",name=re.compile("unique search phrase")).wait_for()
+                print("PASS encrypted preference round trip and worker-backed global search")
+                page.get_by_role("button",name="Settings").click()
+                cdp=context.new_cdp_session(page);cdp.send("WebAuthn.enable")
+                options={"protocol":"ctap2","ctap2Version":"ctap2_1","transport":"internal","hasResidentKey":True,"hasUserVerification":True,"isUserVerified":True,"automaticPresenceSimulation":True}
+                unsupported=cdp.send("WebAuthn.addVirtualAuthenticator",{"options":{**options,"hasPrf":False}})["authenticatorId"]
+                page.get_by_role("button",name="Remember protected unlock").click()
+                page.get_by_text("This authenticator/browser does not provide PRF unlock. Use the vault passphrase.",exact=True).wait_for(timeout=20000)
+                cdp.send("WebAuthn.removeVirtualAuthenticator",{"authenticatorId":unsupported})
+                def private_rows(store):
+                    return page.evaluate("""name=>new Promise((resolve,reject)=>{const r=indexedDB.open('stillpoint-homebase-reader-v1',3);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const d=r.result,q=d.transaction(name).objectStore(name).getAll();q.onsuccess=()=>{resolve(q.result.map(v=>({keys:Object.keys(v).sort(),text:JSON.stringify(v)})));d.close()};q.onerror=()=>reject(q.error)}})""",store)
+                assert private_rows("remembered")==[]
+                authenticator=cdp.send("WebAuthn.addVirtualAuthenticator",{"options":{**options,"hasPrf":True}})["authenticatorId"]
+                page.get_by_role("button",name="Remember protected unlock").click()
+                page.get_by_text("Protected offline unlock saved. Keep your vault passphrase as recovery.",exact=True).wait_for(timeout=20000)
+                records_private=private_rows("remembered")+private_rows("preferences")
+                assert len(records_private)==2
+                for r in records_private:
+                    for secret in [PASS,PASSWORD,api,vault,"Personal","Home/Home.md","Compact cards"]:assert secret not in r["text"]
+                page.get_by_role("button",name="Lock all").click()
+                page.get_by_role("button",name="Find saved connections").click()
+                page.get_by_text("Saved vault 1",exact=True).wait_for()
+                before_protected=len(requests)
+                page.get_by_role("button",name="Verify and open offline").click()
+                ready("Offline snapshot loaded. It may be older than Homebase.")
+                assert len(requests)==before_protected
+                search_page()
+                assert "A unique search phrase" in page.locator("pre").inner_text()
+                page.evaluate("()=>window.dispatchEvent(new PageTransitionEvent('pagehide'))")
+                page.get_by_role("heading",name="Connect to Homebase").wait_for()
+                assert page.locator("pre").count()==0
+                cdp.send("WebAuthn.removeVirtualAuthenticator",{"authenticatorId":authenticator})
+                print("PASS real virtual PRF enrollment/unlock, unsupported fallback, encrypted identity, page-exit lock")
+                connect(PASS,keep=True)
+                ready("Read-only snapshot loaded. Encrypted offline copy saved.")
+                files()
                 page.get_by_text("Home/photo.bin",exact=False).locator("..").get_by_role("button",name="Save offline").click()
                 page.get_by_text("Encrypted attachment saved for offline use.",exact=True).wait_for()
                 page.get_by_text("Home/photo.bin",exact=False).locator("..").get_by_role("button",name="Remove offline").click()
@@ -280,7 +326,7 @@ def main():
                 # Check the actual IndexedDB schema, value types and absence of sensitive strings.
                 def records(page):
                     return page.evaluate("""() => new Promise((resolve,reject)=>{
-                        const r=indexedDB.open('stillpoint-homebase-reader-v1',2);
+                        const r=indexedDB.open('stillpoint-homebase-reader-v1',3);
                         r.onerror=()=>reject(r.error);
                         r.onsuccess=()=>{const d=r.result,q=d.transaction('snapshots').objectStore('snapshots').getAll();q.onsuccess=()=>{resolve(q.result.map(v=>({keys:Object.keys(v).sort(),id:v.id,revision:v.revision,strings:JSON.stringify(v),objects:v.objectIds?.length??0,nonce:v.nonce?.length??0})));d.close()};q.onerror=()=>reject(q.error)}
                     })""")
@@ -291,7 +337,7 @@ def main():
                     assert secret not in saved[0]["strings"],secret
                 def object_rows(page):
                     return page.evaluate("""()=>new Promise((resolve,reject)=>{
-                     const r=indexedDB.open('stillpoint-homebase-reader-v1',2);r.onerror=()=>reject(r.error);
+                     const r=indexedDB.open('stillpoint-homebase-reader-v1',3);r.onerror=()=>reject(r.error);
                      r.onsuccess=()=>{const d=r.result,q=d.transaction('objects').objectStore('objects').getAll();q.onsuccess=()=>{resolve(q.result.map(v=>({keys:Object.keys(v).sort(),id:v.id,scope:v.scope,strings:JSON.stringify(v)})));d.close()};q.onerror=()=>reject(q.error)}
                     })""")
                 rows=object_rows(page)
@@ -301,7 +347,8 @@ def main():
                     for secret in [PASS,PASSWORD,"Home/Home.md","Repair tile","unique search phrase",vault,api]:assert secret not in row["strings"]
                 shell=page.evaluate("""async()=>{const result=[];for(const k of await caches.keys()){for(const req of await (await caches.open(k)).keys())result.push(req.url)}return result}""")
                 assert any(url.endswith("/index.html") for url in shell) and any("crypto.worker-" in url for url in shell)
-                assert all(url.startswith(ui_origin+"/") and (url.endswith("/index.html") or "/assets/" in url) for url in shell)
+                assert all(url.startswith(ui_origin+"/") and (url.endswith(("/index.html","/manifest.webmanifest","/icon-256.png","/icon-512.png")) or "/assets/" in url) for url in shell)
+                assert any("index.worker-" in url for url in shell) and any(url.endswith("/manifest.webmanifest") for url in shell)
                 print("PASS encrypted IndexedDB record, no plaintext credential/path/text fields, static-only shell cache")
                 assert not errors,errors
                 context.close()
@@ -323,6 +370,8 @@ def main():
                 page.get_by_text("No offline copy for this server, account and vault",exact=True).wait_for(timeout=20000)
                 offline_attempt(PASS)
                 ready("Offline snapshot loaded. It may be older than Homebase.")
+                page.get_by_role("button",name="Settings").click()
+                assert page.get_by_label("Compact cards",exact=True).is_checked()
                 search_page()
                 assert "A unique search phrase: café." in page.locator("pre").inner_text()
                 tasks()
@@ -338,7 +387,7 @@ def main():
                 # Corrupt original SPHB1 object, reject before displaying manifest.
                 def flip_cached_object():
                     page.evaluate("""() => new Promise((resolve,reject)=>{
-                        const r=indexedDB.open('stillpoint-homebase-reader-v1',2);r.onerror=()=>reject(r.error);
+                        const r=indexedDB.open('stillpoint-homebase-reader-v1',3);r.onerror=()=>reject(r.error);
                         r.onsuccess=()=>{const d=r.result,t=d.transaction('objects','readwrite'),s=t.objectStore('objects'),q=s.getAll();q.onsuccess=()=>{const v=q.result[0];v.bytes[0]^=1;s.put(v)};t.oncomplete=()=>{d.close();resolve()};t.onabort=()=>reject(t.error)}
                     })""")
                 flip_cached_object()
@@ -349,7 +398,7 @@ def main():
                 print("PASS corrupted cached SPHB1 object rejected")
                 # Tamper with the authenticated cache envelope and verify fail closed.
                 page.evaluate("""() => new Promise((resolve,reject)=>{
-                    const r=indexedDB.open('stillpoint-homebase-reader-v1',2);r.onerror=()=>reject(r.error);
+                    const r=indexedDB.open('stillpoint-homebase-reader-v1',3);r.onerror=()=>reject(r.error);
                     r.onsuccess=()=>{const d=r.result,t=d.transaction('snapshots','readwrite'),s=t.objectStore('snapshots'),q=s.getAll();q.onsuccess=()=>{const v=q.result[0];v.sealed[0]^=1;s.put(v)};t.oncomplete=()=>{d.close();resolve()};t.onabort=()=>reject(t.error)}
                 })""")
                 offline_attempt(PASS)
@@ -361,6 +410,7 @@ def main():
                 remaining=records(page)
                 assert len(remaining)==1 and remaining[0]["keys"]==["forgotten","id","revision"]
                 assert object_rows(page)==[]
+                assert private_rows("remembered")==[] and private_rows("preferences")==[]
                 offline_attempt(PASS)
                 page.get_by_text("No offline copy for this server, account and vault",exact=True).wait_for(timeout=20000)
                 assert len(requests)==before

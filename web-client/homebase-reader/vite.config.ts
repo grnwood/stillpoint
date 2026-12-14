@@ -11,7 +11,11 @@ export default defineConfig({
   name:'reader-shell',
   apply:'build',
   generateBundle(_options,bundle){
-   const files=[...new Set(['index.html',...Object.keys(bundle).filter(p=>/\.(?:html|js|css)$/.test(p))])].sort();
+   const icons=[256,512].map(size=>({src:'icon-'+size+'.png',sizes:size+'x'+size,type:'image/png',purpose:'any'}));
+   const manifest=JSON.stringify({id:'./',name:'StillPoint Mobile (read-only)',short_name:'StillPoint',start_url:'./',scope:'./',display:'standalone',background_color:'#f5f7fb',theme_color:'#245ea8',icons});
+   for(const size of [256,512])this.emitFile({type:'asset',fileName:'icon-'+size+'.png',source:readFileSync(resolve(process.cwd(),'../../sp/assets/icons/linux-png/stillpoint-'+size+'x'+size+'.png'))});
+   this.emitFile({type:'asset',fileName:'manifest.webmanifest',source:manifest});
+   const files=[...new Set(['index.html','manifest.webmanifest',...icons.map(i=>i.src),...Object.keys(bundle).filter(p=>/\.(?:html|js|css|png|webmanifest)$/.test(p))])].sort();
    const version=createHash('sha256').update(files.map(p=>p+JSON.stringify(!bundle[p]?readFileSync(resolve(process.cwd(),p),'utf8'):bundle[p].type==='asset'?bundle[p].source:bundle[p].code)).join('\n')).digest('hex').slice(0,16);
    this.emitFile({type:'asset',fileName:'sw.js',source:`
 const PREFIX='stillpoint-reader-shell-';

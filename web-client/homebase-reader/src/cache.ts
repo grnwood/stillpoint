@@ -1,4 +1,5 @@
 // Encrypted snapshots only; records are partitioned by opaque scope and ciphertext ID.
+import type {Envelope,Remembered} from './privateRecords.ts';
 import {digest,serverUrl,validateVaultId} from './protocol.ts';
 export type CachedObject={id:string;bytes:Uint8Array};
 type Header={id:string;revision:string;nonce:Uint8Array;sealed:Uint8Array};
@@ -6,7 +7,7 @@ export type LegacySnapshot=Header&{objects:CachedObject[]};
 export type Snapshot=Header&{version:2;objectIds:string[]};
 type Tombstone={id:string;revision:string;forgotten:true};
 export type Slot=Snapshot|LegacySnapshot|Tombstone;
-const DB='stillpoint-homebase-reader-v1', STORE='snapshots', OBJECTS='objects';
+const DB='stillpoint-homebase-reader-v1', STORE='snapshots', OBJECTS='objects', PREFS='preferences', PROFILES='remembered';
 export function cacheScope(server:string,vault:string,username:string){
  const user=username.trim();if(!user)throw new Error('Homebase username required');
  return digest(new TextEncoder().encode(JSON.stringify(['sp-reader-scope-v1',serverUrl(server),validateVaultId(vault),user])));
@@ -18,10 +19,11 @@ function completion(tx:IDBTransaction){
  return new Promise<void>((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error||new Error('Cache transaction aborted'));tx.onerror=()=>reject(tx.error||new Error('Cache transaction failed'))});
 }
 async function db():Promise<IDBDatabase>{
- const req=indexedDB.open(DB,2);
+ const req=indexedDB.open(DB,3);
  req.onupgradeneeded=()=>{
   if(!req.result.objectStoreNames.contains(STORE))req.result.createObjectStore(STORE,{keyPath:'id'});
   if(!req.result.objectStoreNames.contains(OBJECTS))req.result.createObjectStore(OBJECTS,{keyPath:['scope','id']});
+  for(const name of [PREFS,PROFILES])if(!req.result.objectStoreNames.contains(name))req.result.createObjectStore(name,{keyPath:'id'});
  };
  // Old open tabs must release their database handle for schema upgrades.
  const d=await request(req);d.onversionchange=()=>d.close();return d;
@@ -70,9 +72,29 @@ export async function compareSave(snapshot:Snapshot,expected:string|null,writes:
 export async function forget(scope:string){
  const d=await db();
  try{
-  const tx=d.transaction([STORE,OBJECTS],'readwrite'),done=completion(tx);void done.catch(()=>{});
+  const tx=d.transaction([STORE,OBJECTS,PREFS,PROFILES],'readwrite'),done=completion(tx);void done.catch(()=>{});
+  tx.objectStore(PREFS).delete(scope);tx.objectStore(PROFILES).delete(scope);
   tx.objectStore(OBJECTS).delete(scopeRange(scope));
   tx.objectStore(STORE).put({id:scope,revision:crypto.randomUUID(),forgotten:true} satisfies Tombstone);
   await done;
+ }finally{d.close()}
+}
+
+export type PrivateStore='preferences'|'remembered';
+export async function readPrivate<T extends Envelope>(store:PrivateStore,id:string):Promise<T|undefined>{
+ const d=await db();try{return await request(d.transaction(store).objectStore(store).get(id))}finally{d.close()}
+}
+export async function listRemembered():Promise<Remembered[]>{
+ const d=await db();try{return await request(d.transaction(PROFILES).objectStore(PROFILES).getAll())}finally{d.close()}
+}
+// The saved snapshot and private record revisions must both still match.
+export async function savePrivate(store:PrivateStore,record:Envelope,snapshotRevision:string,expected:string|null){
+ const d=await db();
+ try{
+  const tx=d.transaction([STORE,store],'readwrite'),done=completion(tx);void done.catch(()=>{});
+  const slot=await request(tx.objectStore(STORE).get(record.id)) as Slot|undefined;
+  const prior=await request(tx.objectStore(store).get(record.id)) as Envelope|undefined;
+  if(!isSnapshot(slot)||slot.revision!==snapshotRevision||(prior?.revision??null)!==expected){await done;return false}
+  tx.objectStore(store).put(record);await done;return true;
  }finally{d.close()}
 }

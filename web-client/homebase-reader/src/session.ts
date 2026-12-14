@@ -1,19 +1,22 @@
 import {HomebaseReader,HomebaseAccessError,isPage} from './protocol.ts';
 import type {Manifest,Entry} from './protocol.ts';
+import {VaultIndex} from './indexClient.ts';
+import type {ScopedTask} from './views.ts';
 import {VaultCrypto} from './workerClient.ts';
 import {readSlot,isSnapshot,compareSave} from './cache.ts';
 import {makeSnapshot,decodeSnapshot,cachedBytes,cachedSize,objectEntries,CACHE_BUDGET} from './snapshot.ts';
 import type {OpenSnapshot} from './snapshot.ts';
+import type {Identity} from './privateRecords.ts';
 import type {Page} from './views.ts';
 
-export type Session={scope:string;label:string;reader:HomebaseReader|null;crypto:VaultCrypto;cache:OpenSnapshot|null;closed:boolean;cacheBusy:boolean};
-export type VaultView={scope:string;label:string;online:boolean;manifest:Manifest|null;pages:Page[];failures:string[];progress:{done:number;total:number};status:'hydrating'|'ready';message:string;cachedIds:string[];cacheWritable:boolean;reused:number;fetched:number};
+export type Session={scope:string;label:string;identity:Identity;reader:HomebaseReader|null;crypto:VaultCrypto;index:VaultIndex;cache:OpenSnapshot|null;closed:boolean;cacheBusy:boolean;preferencesRevision?:string|null};
+export type VaultView={scope:string;label:string;online:boolean;manifest:Manifest|null;pages:Page[];tasks:ScopedTask[];failures:string[];progress:{done:number;total:number};status:'hydrating'|'ready';message:string;cachedIds:string[];cacheWritable:boolean;reused:number;fetched:number};
 export type Connection={scope:string;label:string;base:string;vault:string;username:string;password:string;passphrase:string;online:boolean;keep:boolean};
 const utf8=new TextDecoder('utf-8',{fatal:true});
-export function createSession(c:Connection):Session{
- return {scope:c.scope,label:c.label,reader:c.online?new HomebaseReader(c.base,c.vault):null,crypto:new VaultCrypto(),cache:null,closed:false,cacheBusy:false};
+export function createSession(c:Connection,worker?:VaultCrypto):Session{
+ return {scope:c.scope,label:c.label,identity:{base:c.base,vault:c.vault,username:c.username,label:c.label},reader:c.online?new HomebaseReader(c.base,c.vault):null,crypto:worker??new VaultCrypto(),index:new VaultIndex(),cache:null,closed:false,cacheBusy:false};
 }
-export function closeSession(s:Session){s.closed=true;s.reader?.close();s.crypto.close();s.cache=null}
+export function closeSession(s:Session){s.closed=true;s.reader?.close();s.crypto.close();s.index.close();s.cache=null}
 export async function readObject(s:Session,entry:Entry){
  let encrypted:Uint8Array|undefined;
  try{if(s.cache)encrypted=await cachedBytes(s.scope,s.cache,entry)}catch(err){if(!s.reader)throw err}
@@ -40,7 +43,7 @@ export async function setAttachmentCached(s:Session,manifest:Manifest,entry:Entr
   return [...ids];
  }finally{s.cacheBusy=false}
 }
-export async function loadSession(s:Session,c:Connection,active:()=>boolean,publish:(view:VaultView)=>void,progress:(text:string)=>void){
+export async function loadSession(s:Session,c:Connection,active:()=>boolean,publish:(view:VaultView)=>void,progress:(text:string)=>void,preUnlocked=false){
  let prior:Awaited<ReturnType<typeof readSlot>>,cacheError=false,old:OpenSnapshot|null=null;
  if(c.keep||!c.online){
   try{prior=await readSlot(c.scope)}catch{if(!c.online)throw new Error('Offline storage unavailable');cacheError=true}
@@ -48,7 +51,7 @@ export async function loadSession(s:Session,c:Connection,active:()=>boolean,publ
  if(!active())return;
  if(c.online){try{await s.reader!.connect(c.username,c.password)}finally{c.password=''}}
  if(!active())return;
- try{await s.crypto.unlock(c.passphrase,c.vault)}finally{c.passphrase=''}
+ try{if(!preUnlocked)await s.crypto.unlock(c.passphrase,c.vault)}finally{c.passphrase=''}
  if(!active())return;
  if(isSnapshot(prior)){
   try{old=await decodeSnapshot(c.scope,c.vault,prior,s.crypto)}
@@ -100,9 +103,9 @@ export async function loadSession(s:Session,c:Connection,active:()=>boolean,publ
   }
  }
  const entries=[...(snapshot?.entries??new Map<string,Entry>())].filter(([path])=>isPage(path)).sort(([a],[b])=>a.localeCompare(b));
- const pages:Page[]=[],failures:string[]=[];
+ const pages:Page[]=[],tasks:ScopedTask[]=[],failures:string[]=[];
  let done=0,hydratedBytes=0;
- const view=(status:VaultView['status'],message:string):VaultView=>({scope:s.scope,label:s.label,online:c.online,manifest:snapshot,pages:[...pages],failures:[...failures],progress:{done,total:entries.length},status,message,cachedIds:[...(s.cache?.ids??[])],cacheWritable:status==='ready'&&!!s.reader&&!!s.cache&&!s.cache.legacy,reused,fetched});
+ const view=(status:VaultView['status'],message:string):VaultView=>({scope:s.scope,label:s.label,online:c.online,manifest:snapshot,pages:[...pages],tasks:[...tasks],failures:[...failures],progress:{done,total:entries.length},status,message,cachedIds:[...(s.cache?.ids??[])],cacheWritable:status==='ready'&&!!s.reader&&!!s.cache&&!s.cache.legacy,reused,fetched});
  if(!active())return;
  publish(view('hydrating',c.online?'Hydrating Markdown…':'Opening cached Markdown…'));
  for(const [path,entry] of entries){
@@ -111,7 +114,7 @@ export async function loadSession(s:Session,c:Connection,active:()=>boolean,publ
    if(hydratedBytes+entry.size>64*1024*1024)throw new Error('Session hydration limit');
    const bytes=await obtain(entry);if(!bytes)throw new Error('Page not cached');
    const plain=await s.crypto.decrypt(bytes,entry);
-   try{if(!active())return;pages.push({path,text:utf8.decode(plain)});hydratedBytes+=entry.size}finally{plain.fill(0)}
+   try{if(!active())return;const text=utf8.decode(plain),projected=await s.index.add(path,text);if(!active())return;pages.push({path,text});tasks.push(...projected.map(t=>({...t,scope:s.scope,vaultLabel:s.label,path})));hydratedBytes+=entry.size}finally{plain.fill(0)}
   }catch(err){if(!active())return;if(err instanceof HomebaseAccessError)throw err;failures.push(path)}
   done++;
   // Avoid rebuilding every cross-vault projection on each individual page.
