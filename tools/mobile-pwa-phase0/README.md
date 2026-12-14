@@ -37,3 +37,17 @@ node --test tools/mobile-pwa-phase0/test-task-contract.mjs tools/mobile-pwa-phas
 The fixture JSON is generated from the actual desktop parser by running the generator without `--check`. Review changes instead of silently updating expected values. The JS projection purposely reproduces legacy behavior including fenced examples and punctuation; the optional marker experiment is a proposed compatibility extension, not a full Markdown parser or serializer.
 
 The SQLite reference model tests conditional head publication and receipts with independent processes, using disposable databases. It also tests structured-record merge and full-manifest versus local-intent semantics. It has no production authorization, validity checking, storage migration, GC, Markdown diff3, or network retry implementation. The AES-GCM model proves per-record scope authentication in Node only; the previous real Chromium probe separately establishes IndexedDB key persistence, not secure device-bound unlock.
+
+## Phase 0 increment 3: UX and durable intent experiments
+
+From root:
+
+```sh
+python -m http.server 8765 --bind 127.0.0.1 --directory tools/mobile-pwa-phase0
+# open http://127.0.0.1:8765/ux/ in browser (synthetic data only)
+# in a separate terminal, while the server is not required for the automated test:
+CHROMIUM_EXECUTABLE=/path/to/chromium python tools/mobile-pwa-phase0/run_ux_storage_browser.py
+PYTHONPATH=. python tools/mobile-pwa-phase0/test_metadata_contract.py -v
+```
+
+The browser test launches its own loopback server and disposable profile; optional `SCREENSHOT_DIR=/tmp/phase0-shots` records six screens. Playwright, Chromium and existing Python Homebase dependencies are required. The UX demo resets when reloaded, simulates media and lock, and uses no real Homebase access. Do not mistake its in-memory state for actual durable capture. The separate outbox probe tests actual IndexedDB atomicity, local revision races and restart with synthetic encrypted records only; no OS-/device-protected unlock, OPFS, quota or production merge/ack proof.

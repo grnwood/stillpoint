@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>StillPoint mobile — design prototype</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app" class="app">
+  <header class="top"><div class="brand"><span class="logo">SP</span><span>StillPoint</span></div><div class="actions"><button id="search" aria-label="Search">⌕</button><button id="settings" aria-label="Settings">⚙</button></div></header>
+  <div class="scope"><label for="scope">Vaults</label><select id="scope"><option value="all">All unlocked vaults</option><option>Personal</option><option>Work</option></select><button id="sync" class="sync">● Local demo</button></div>
+  <main id="main" tabindex="-1"></main>
+  <nav aria-label="Primary" class="nav"><button data-screen="Home" aria-label="Home"><span>⌂</span>Home</button><button data-screen="Tasks" aria-label="Tasks"><span>☑</span>Tasks</button><button id="capture" aria-label="New capture" class="capture"><span>+</span></button><button data-screen="Journal" aria-label="Journal"><span>▤</span>Journal</button><button data-screen="Vault" aria-label="Vault"><span>▱</span>Vault</button></nav>
+</div>
+<dialog id="sheet" aria-labelledby="sheet-title"><div class="sheet-top"><h2 id="sheet-title"></h2><button id="close" aria-label="Close">×</button></div><div id="sheet-body"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="app.mjs"></script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><title>Phase 0 synthetic durable intent probe</title>
+<script type="module">
+import {newKey, seal, open} from "./storage-contract.mjs";
+const scope = {server:"synthetic",account:"synthetic-account",vault:"synthetic-vault",kind:"draft",id:"opaque-1"};
+function request(req){return new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})}
+function finished(tx){return new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||new Error("aborted"));tx.onerror=()=>reject(tx.error)})}
+async function db(){const req=indexedDB.open("phase0-outbox-synthetic",1);req.onupgradeneeded=()=>{for(const name of ["keys","drafts","outbox","receipts"])req.result.createObjectStore(name)};return request(req)}
+async function read(store,id){const d=await db();try{return await request(d.transaction(store).objectStore(store).get(id))}finally{d.close()}}
+async function setup(){
+ const key=await newKey(),d=await db();try{const tx=d.transaction("keys","readwrite"),done=finished(tx);tx.objectStore("keys").put(key,"fixture");await done}finally{d.close()}
+}
+async function save(expected,revision,text,abort=false){
+ const key=await read("keys","fixture");
+ // Encrypt before opening a transaction; never await WebCrypto inside a live transaction.
+ const encrypted=await seal(key,scope,{text,revision});
+ const intent=await seal(key,{...scope,kind:"intent"},{revision,operation:"op-"+revision});
+ const d=await db();
+ try{
+  const tx=d.transaction(["drafts","outbox"],"readwrite"),done=finished(tx);
+  const old=await request(tx.objectStore("drafts").get("opaque-1"));
+  // Public revision counter is synthetic, non-content metadata. Production must authenticate it.
+  if((old?.revision??0)!==expected){await done;return "conflict"}
+  tx.objectStore("drafts").put({revision,encrypted},"opaque-1");
+  tx.objectStore("outbox").put({revision,encrypted:intent},"opaque-1");
+  if(abort)tx.abort();
+  try{await done}catch(e){if(abort)return "aborted";throw e}
+  return "saved";
+ }finally{d.close()}
+}
+async function state(){
+ const key=await read("keys","fixture"),draft=await read("drafts","opaque-1"),intent=await read("outbox","opaque-1"),receipt=await read("receipts","opaque-1");
+ return {draft:draft&&await open(key,scope,draft.encrypted),intent:intent&&await open(key,{...scope,kind:"intent"},intent.encrypted),receipt,
+ fields:draft&&Object.keys(draft.encrypted).sort()};
+}
+async function acknowledge(revision){
+ const d=await db();try{
+ const tx=d.transaction(["outbox","receipts"],"readwrite"),done=finished(tx);
+ const pending=await request(tx.objectStore("outbox").get("opaque-1"));
+ tx.objectStore("receipts").put(revision,"opaque-1");
+ if(pending?.revision===revision)tx.objectStore("outbox").delete("opaque-1");
+ await done;
+ }finally{d.close()}
+}
+window.probe={setup,save,state,acknowledge};
+</script>
