@@ -49,6 +49,7 @@ export function isPage(path: string): boolean {
   return !!parent && !parts.slice(0,-1).some(p=>['.stillpoint','.sp_folder','.git','.codex'].includes(p)) &&
     !path.includes('.sync-conflict-') && /\.(md|txt)$/i.test(name) && name.slice(0,name.lastIndexOf('.')) === parent;
 }
+export class HomebaseAccessError extends Error {}
 export class HomebaseReader {
   readonly base: string;
   readonly vault: string;
@@ -75,6 +76,7 @@ export class HomebaseReader {
     return res;
   }
   private async tokenReply(res: Response) {
+    if (res.status===401||res.status===403) throw new HomebaseAccessError('Homebase access denied. Unlock again with valid account credentials.');
     if (!res.ok) throw new Error('Homebase authentication failed (' + res.status + ')');
     const t: unknown = JSON.parse(decoder.decode(await limitedBytes(res,64*1024)));
     if (!record(t) || t.vault_id !== this.vault || t.token_type !== 'bearer' ||
@@ -105,15 +107,17 @@ export class HomebaseReader {
       if (!this.tokens) throw new Error('Session closed');
       res=await this.call(encodeURIComponent(this.vault)+'/'+path,'GET',undefined,this.tokens.access_token);
     }
+    if(res.status===401||res.status===403)throw new HomebaseAccessError('Homebase access denied. Unlock again with valid account credentials.');
     return res;
   }
-  async manifest(): Promise<Manifest|null> {
+  async manifest(verified?: Manifest): Promise<Manifest|null> {
     const latest=await this.read('latest');
     if (latest.status===404) return null;
     if (!latest.ok) throw new Error('Homebase latest failed ('+latest.status+')');
     const head: unknown=JSON.parse(decoder.decode(await limitedBytes(latest,64*1024)));
     if (!record(head)||head.schema_version!==1||head.vault_id!==this.vault) throw new Error('Invalid head');
     const checkpoint=requireHash(head.checkpoint_id);
+    if(verified?.checkpoint===checkpoint)return verified;
     const res=await this.read('manifests/'+checkpoint);
     if (!res.ok) throw new Error('Manifest fetch failed ('+res.status+')');
     return parseManifest(await limitedBytes(res,32*1024*1024),checkpoint,this.vault);

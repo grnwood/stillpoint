@@ -1,9 +1,9 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import type {FormEvent,ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
-import {serverUrl,validateVaultId} from './protocol.ts';
+import {HomebaseAccessError,isPage,serverUrl,validateVaultId} from './protocol.ts';
 import {cacheScope,forget} from './cache.ts';
-import {createSession,closeSession,loadSession,readObject} from './session.ts';
+import {createSession,closeSession,loadSession,readObject,setAttachmentCached} from './session.ts';
 import type {Session,VaultView,Connection} from './session.ts';
 import {localDate,journalPath,journalCaptures,scopedTasks,filterTasks,collectionTasks,listFolder,pageKey} from './views.ts';
 import type {ScopedPage,ScopedTask,PageRef,TaskView,Collection} from './views.ts';
@@ -27,6 +27,7 @@ function App(){
  const [dashboard,setDashboard]=useState(dashboardDefaults),[hidden,setHidden]=useState<string[]>([]),[compact,setCompact]=useState(false);
  const [attachment,setAttachment]=useState<{scope:string;path:string;url:string}|null>(null),objectUrl=useRef<string|null>(null),attachmentRequest=useRef(0);
  const connection=useRef<HTMLFormElement>(null);
+ const [cacheActions,setCacheActions]=useState<string[]>([]);
  useEffect(()=>{
   if(!import.meta.env.PROD||!('serviceWorker' in navigator)){setShellMessage('Offline shell unavailable in this environment.');return}
   let mounted=true;
@@ -100,7 +101,7 @@ function App(){
    try{if(!active(s)||request!==attachmentRequest.current)return;
     const url=URL.createObjectURL(new Blob([plain.slice().buffer],{type:'application/octet-stream'}));objectUrl.current=url;setAttachment({...ref,url});setMessage('Attachment ready to download; decrypted bytes are not persisted by this app.');
    }finally{plain.fill(0)}
-  }catch{if(active(s)&&request===attachmentRequest.current)setMessage('Attachment unavailable or failed authentication.')}
+  }catch(err){if(active(s)&&err instanceof HomebaseAccessError){lock(s.scope);setMessage(err.message)}else if(active(s)&&request===attachmentRequest.current)setMessage('Attachment unavailable or failed authentication.')}
  }
  function togglePin(ref:PageRef){setPins(old=>old.some(p=>pageKey(p)===pageKey(ref))?old.filter(p=>pageKey(p)!==pageKey(ref)):[...old,ref])}
  function taskRows(tasks:ScopedTask[]){return tasks.length?<div className="task-list">{tasks.map(t=><button className="task" key={JSON.stringify([t.scope,t.id])} onClick={()=>openPage(t)}><span aria-hidden="true" className={'checkmark '+(t.status==='done'?'done':'')}>{t.status==='done'?'✓':'○'}</span><span><strong>{t.text}</strong><small>{t.vaultLabel} · {t.path} · line {t.line}{t.due?' · due '+t.due:''}{t.start?' · start '+t.start:''}</small>{t.tags.length>0&&<small>{t.tags.map(x=>'@'+x).join(' ')}</small>}</span></button>)}</div>:<p className="empty">No matching tasks in hydrated pages.</p>}
@@ -122,7 +123,22 @@ function App(){
  const journalPagePath=journalView&&journalPath(date,journalView.manifest?.entries.keys()??[]);
  const journalPage=allPages.find(p=>p.scope===journalView?.scope&&p.path===journalPagePath);
  const filePaths=[...(vaultView?.manifest?.entries.keys()??[])],folderListing=listFolder(filePaths,folder);
- function fileRow(path:string){const v=vaultView;if(!v)return null;const p=v.pages.find(p=>p.path===path);return <div className="file" key={path}><span>{path}<small>{v.label} · {v.manifest?.entries.get(path)?.size.toLocaleString()} bytes</small></span><button onClick={()=>p?openPage({scope:v.scope,path}):void download({scope:v.scope,path})}>{p?'Open':'Fetch'}</button></div>}
+ const requiredObjectIds=useMemo(()=>new Set([...(vaultView?.manifest?.entries??[])].filter(([name])=>isPage(name)).map(([,e])=>e.object_id)),[vaultView?.manifest]);
+ const cachedObjectIds=useMemo(()=>new Set(vaultView?.cachedIds??[]),[vaultView?.cachedIds]);
+ async function cacheAttachment(v:VaultView,path:string,keep:boolean){
+  const s=sessions.current.get(v.scope),entry=v.manifest?.entries.get(path);if(!s||!v.manifest||!entry||s.cacheBusy)return;
+  setCacheActions(old=>[...old,v.scope]);
+  try{
+   const cachedIds=await setAttachmentCached(s,v.manifest,entry,keep);
+   if(active(s)){setViews(old=>old.map(x=>x.scope===v.scope?{...x,cachedIds}:x));setMessage(keep?'Encrypted attachment saved for offline use.':'Attachment removed from the offline copy.')}
+  }catch(err){if(active(s)){if(err instanceof HomebaseAccessError)lock(s.scope);setMessage(err instanceof Error?err.message:'Offline attachment change failed')}}
+  finally{setCacheActions(old=>old.filter(x=>x!==v.scope))}
+ }
+ function fileRow(path:string){
+  const v=vaultView;if(!v)return null;const p=v.pages.find(p=>p.path===path),entry=v.manifest?.entries.get(path);
+  const cached=!!entry&&cachedObjectIds.has(entry.object_id),required=!!entry&&requiredObjectIds.has(entry.object_id);
+  return <div className="file" key={path}><span>{path}<small>{v.label} · {entry?.size.toLocaleString()} bytes{cached?' · Offline copy':''}</small></span><button onClick={()=>p?openPage({scope:v.scope,path}):void download({scope:v.scope,path})}>{p?'Open':'Fetch'}</button>{v.cacheWritable&&!required&&<button disabled={cacheActions.includes(v.scope)} onClick={()=>void cacheAttachment(v,path,!cached)}>{cached?'Remove offline':'Save offline'}</button>}</div>
+ }
  function addCollection(e:FormEvent<HTMLFormElement>){
   e.preventDefault();const fd=new FormData(e.currentTarget),label=String(fd.get('name')||'').trim();if(!label)return;
   const priority=String(fd.get('priority')||'');
@@ -151,7 +167,7 @@ function App(){
    {message&&<p role="status" className="status">{message}</p>}
    {views.length>0&&<>
     <div className="scope-bar">{vaultSelect(scope,setScope,'Vault filter',true)}<span className="pill">Read-only</span></div>
-    <details className="sync-details"><summary>{views.length} unlocked · {views.filter(v=>!v.online).length} offline · {views.reduce((n,v)=>n+v.pages.length,0)} pages</summary>{views.map(v=><div className="sync-row" key={v.scope}><strong>{v.label}</strong><span role="status">{v.message}</span><small>{v.progress.done}/{v.progress.total} attempted · {v.failures.length} unavailable {v.manifest?' · '+v.manifest.checkpoint.slice(0,12):''}</small>{v.failures.length>0&&<ul>{v.failures.map(p=><li key={p}>{p}</li>)}</ul>}<button onClick={()=>lock(v.scope)}>Lock {v.label}</button></div>)}</details>
+    <details className="sync-details"><summary>{views.length} unlocked · {views.filter(v=>!v.online).length} offline · {views.reduce((n,v)=>n+v.pages.length,0)} pages</summary>{views.map(v=><div className="sync-row" key={v.scope}><strong>{v.label}</strong><span role="status">{v.message}</span><small>{v.progress.done}/{v.progress.total} attempted · {v.failures.length} unavailable · {v.fetched} object fetches · {v.reused} cache reads {v.manifest?' · '+v.manifest.checkpoint.slice(0,12):''}</small>{v.failures.length>0&&<ul>{v.failures.map(p=><li key={p}>{p}</li>)}</ul>}<button onClick={()=>lock(v.scope)}>Lock {v.label}</button></div>)}</details>
     {selectedPage?pageViewer(selectedPage):<>
     {screen==='Home'&&<><div className="split"><div><h1>Home</h1><p className="note">{today} · Your day at a glance</p></div><button onClick={()=>navigate('Settings')}>Customize</button></div>{dashboard.filter(x=>!hidden.includes(x)).map(x=>dashboardBody[x]?.())}</>}
     {screen==='Tasks'&&<><h1>Tasks</h1><div className="tabs scroll">{taskViews.map(v=><button aria-pressed={!collectionId&&taskFilter===v} key={v} onClick={()=>{setTaskFilter(v);setCollectionId(null)}}>{v}</button>)}{collections.map(c=><button aria-pressed={collectionId===c.id} key={c.id} onClick={()=>setCollectionId(c.id)}>{c.label}</button>)}</div><label>Search hydrated tasks<input type="search" value={query} onChange={e=>setQuery(e.target.value)}/></label><h2>{currentCollection?.label??taskFilter}</h2>{taskFilter==='Today'&&!currentCollection?<>{section('Overdue',taskRows(shownTasks.filter(t=>t.due&&t.due<today)))}{section('Today',taskRows(shownTasks.filter(t=>!t.due||t.due>=today)))}</>:taskRows(shownTasks)}

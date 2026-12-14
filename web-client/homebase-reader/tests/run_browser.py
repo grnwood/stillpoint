@@ -15,6 +15,10 @@ import socket
 import tempfile
 import threading
 import time
+import uuid
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives import hashes
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +26,7 @@ from fastapi.testclient import TestClient
 from playwright.sync_api import sync_playwright
 import uvicorn
 
+from sp.server import homebase_api
 from sp.server.homebase_api import register_homebase_routes
 from sp.sync.crypto import derive_key_from_passphrase, encrypt_bytes, object_id_from_ciphertext
 
@@ -55,6 +60,40 @@ def seed(app, files=FILES, passphrase=PASS, name="Fixture"):
         readonly=client.post("/v1/homebase/bootstrap/connect",json={"vault_id":vault,"username":"reader","password":PASSWORD}).json()
         assert client.put(base+"/latest",headers={"Authorization":"Bearer "+readonly["access_token"]},json={"checkpoint_id":checkpoint}).status_code==403
         return vault,checkpoint,entries
+def previous_cache(app,vault,checkpoint,entries,api):
+    """Independently generate the preceding release's exact v1 cache."""
+    domain="stillpoint/mobile-reader/cache-manifest/v1"
+    scope=hashlib.sha256(json.dumps(["sp-reader-scope-v1",api,vault,"reader"],separators=(",",":")).encode()).hexdigest()
+    revision=str(uuid.uuid4())
+    derived=HKDF(algorithm=hashes.SHA256(),length=32,salt=domain.encode(),info=scope.encode()).derive(derive_key_from_passphrase(PASS,vault))
+    with TestClient(app) as c:
+        auth={"Authorization":"Bearer "+c.post("/v1/homebase/bootstrap/connect",json={"vault_id":vault,"username":"reader","password":PASSWORD}).json()["access_token"]}
+        base=f"/v1/homebase/{vault}"
+        manifest=c.get(base+"/manifests/"+checkpoint,headers=auth).content
+        objects=[{"id":e["object_id"],"bytes":list(c.get(base+"/objects/"+e["object_id"],headers=auth).content)} for p,e in entries.items() if p.endswith(".md")]
+    nonce=os.urandom(12)
+    aad=json.dumps([domain,scope,revision],separators=(",",":")).encode()
+    sealed=AESGCM(derived).encrypt(nonce,checkpoint.encode()+manifest,aad)
+    return {"id":scope,"revision":revision,"nonce":list(nonce),"sealed":list(sealed),"objects":objects}
+
+def change_journal(app,vault,entries):
+    """Owner publishes one new immutable object and manifest in the disposable test."""
+    with TestClient(app) as c:
+        a=c.post("/v1/homebase/bootstrap/connect",json={"vault_id":vault,"username":"owner","password":"synthetic-owner"}).json()
+        auth={"Authorization":"Bearer "+a["access_token"]}
+        base=f"/v1/homebase/{vault}"
+        plain=b"# Journal\nA thought.\nA new desktop edit.\n"
+        ciphertext=encrypt_bytes(derive_key_from_passphrase(PASS,vault),plain)
+        oid=object_id_from_ciphertext(ciphertext)
+        path="Journal/2026/12/14/14.md"
+        updated={**entries,path:{**entries[path],"size":len(plain),"object_id":oid}}
+        assert c.put(base+"/objects/"+oid,headers=auth,content=ciphertext).status_code==200
+        data=json.dumps({"schema_version":1,"vault_id":vault,"entries":updated,"created_at":"2026-12-14","device_id":"desktop-fixture"},sort_keys=True).encode()
+        checkpoint=hashlib.sha256(data).hexdigest()
+        assert c.put(base+"/manifests/"+checkpoint,headers=auth,content=data).status_code==200
+        assert c.put(base+"/latest",headers=auth,json={"checkpoint_id":checkpoint}).status_code==200
+        return checkpoint,updated
+
 def main():
     if not (ROOT/"dist-homebase-reader/index.html").is_file():raise SystemExit("Run npm run build first")
     ui=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Quiet,directory=str(ROOT/"dist-homebase-reader")))
@@ -72,7 +111,7 @@ def main():
         app.add_middleware(CORSMiddleware,allow_origins=[ui_origin],allow_methods=["GET","POST","OPTIONS"],allow_headers=["Authorization","Content-Type"])
         register_homebase_routes(app,ensure_vaults_root=lambda:Path(tmp),admin_dependency=lambda:{"username":"admin"})
         vault,checkpoint,entries=seed(app)
-        vault2,checkpoint2,_=seed(app,{"Home/Home.md":b"# Work\n- [ ] Send report @work\nA distinct work phrase.","Journal/2026/12/14/14.md":b"# Journal\n## QuickCaptures\n- *09:15*\n  work capture\n"},PASS+"2","Work")
+        vault2,checkpoint2,_=seed(app,{"Home/Home.md":b"# Work\n- [ ] Send report @work\nA distinct work phrase.","Journal/2026/12/14/14.md":b"# Journal\n## QuickCaptures\n- *09:15*\n  work capture\n","Home/expiry.bin":b"expiry","Home/revocation.bin":b"revocation"},PASS+"2","Work")
         sock=socket.socket();sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
         api=f"http://127.0.0.1:{port}"
         server=uvicorn.Server(uvicorn.Config(app,log_level="error",access_log=False))
@@ -126,8 +165,23 @@ def main():
                 assert page.get_by_role("heading",name="Vault",exact=True).count()==0
                 print("PASS incorrect encryption key fails closed before showing vault")
                 page.get_by_text("Offline app shell ready.",exact=True).wait_for(timeout=15000)
+                legacy=previous_cache(app,vault,checkpoint,entries,api)
+                page.evaluate("""v=>new Promise((resolve,reject)=>{
+                 const r=indexedDB.open('stillpoint-homebase-reader-v1',1);r.onerror=()=>reject(r.error);
+                 r.onupgradeneeded=()=>r.result.createObjectStore('snapshots',{keyPath:'id'});
+                 r.onsuccess=()=>{const d=r.result,t=d.transaction('snapshots','readwrite');v.nonce=new Uint8Array(v.nonce);v.sealed=new Uint8Array(v.sealed);v.objects=v.objects.map(o=>({...o,bytes:new Uint8Array(o.bytes)}));t.objectStore('snapshots').put(v);t.oncomplete=()=>{d.close();resolve()};t.onabort=()=>reject(t.error)}
+                })""",legacy)
+                page.get_by_role("button",name="Offline",exact=True).click()
+                page.get_by_label("Vault encryption passphrase").fill(PASS)
+                page.get_by_role("button",name="Unlock offline").click()
+                ready("Offline snapshot loaded. It may be older than Homebase.")
+                page.get_by_role("button",name="Lock all").click()
+                page.get_by_role("button",name="Online",exact=True).click()
+                before_reconnect=len(requests)
                 connect(PASS,keep=True)
                 ready("Read-only snapshot loaded. Encrypted offline copy saved.")
+                assert not any("/objects/" in url or "/manifests/" in url for _,url,_ in requests[before_reconnect:])
+                print("PASS v1 offline unlock and atomic v2 migration with zero unchanged object/manifest downloads")
                 search_page()
                 assert page.locator("pre").inner_text()==MARKDOWN.rstrip("\n") or page.locator("pre").inner_text()==MARKDOWN
                 page.get_by_role("button",name="Read",exact=True).click()
@@ -144,10 +198,45 @@ def main():
                 with page.expect_download() as info:page.get_by_role("link",name="Download verified file").click()
                 assert Path(info.value.path()).read_bytes()==FILES["Home/photo.bin"]
                 print("PASS read-only task projection and on-demand binary fetch")
+                page.get_by_text("Home/photo.bin",exact=False).locator("..").get_by_role("button",name="Save offline").click()
+                page.get_by_text("Encrypted attachment saved for offline use.",exact=True).wait_for()
+                page.get_by_text("Home/photo.bin",exact=False).locator("..").get_by_role("button",name="Remove offline").click()
+                page.get_by_text("Attachment removed from the offline copy.",exact=True).wait_for()
+                page.get_by_text("Home/photo.bin",exact=False).locator("..").get_by_role("button",name="Save offline").click()
+                page.get_by_text("Encrypted attachment saved for offline use.",exact=True).wait_for()
+                # Inject a synchronous quota-like failure after object puts are enqueued.
+                # This is a transaction rollback test, not a physical device quota test.
+                page.evaluate("""()=>{window.realPut=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(...args){if(this.name==='snapshots')throw new DOMException('Synthetic quota failure','QuotaExceededError');return window.realPut.apply(this,args)}}""")
+                page.get_by_text("unknown.dat",exact=False).locator("..").get_by_role("button",name="Save offline").click()
+                page.get_by_text("Synthetic quota failure",exact=True).wait_for()
+                page.evaluate("()=>{IDBObjectStore.prototype.put=window.realPut;delete window.realPut}")
+                print("PASS attachment remove/re-add and injected atomic storage failure roll back")
+                page.get_by_role("button",name="Lock all").click()
+                checkpoint,updated=change_journal(app,vault,entries)
+                start_index=len(requests)
+                connect(PASS,keep=True)
+                ready("Read-only snapshot loaded. Encrypted offline copy saved.")
+                object_requests=[u for m,u,_ in requests[start_index:] if m=="GET" and "/objects/" in u]
+                assert object_requests==[api+f"/v1/homebase/{vault}/objects/"+updated["Journal/2026/12/14/14.md"]["object_id"]],object_requests
+                search_page()
+                page.get_by_role("button",name="Read",exact=True).click()
+                page.get_by_role("button",name="Journal link",exact=True).click()
+                page.get_by_text("A new desktop edit.",exact=False).wait_for()
+                print("PASS changed checkpoint downloads only new ciphertext, retains unchanged page and selected media")
                 page.get_by_role("button",name="Settings").click()
                 page.get_by_role("button",name="Add vault").click()
+                homebase_api._ACCESS_TTL_SECONDS=3
                 connect(PASS+"2",vault_id=vault2,label="Work")
                 ready("Read-only snapshot loaded.")
+                homebase_api._ACCESS_TTL_SECONDS=3600
+                time.sleep(3.2)
+                start_index=len(requests)
+                files()
+                page.get_by_text("Home/expiry.bin",exact=False).locator("..").get_by_role("button",name="Fetch").click()
+                with page.expect_download() as expired:page.get_by_role("link",name="Download verified file").click()
+                assert Path(expired.value.path()).read_bytes()==b"expiry"
+                assert sum(m=="POST" and u.endswith("/bootstrap/refresh") for m,u,_ in requests[start_index:])==1
+                print("PASS actual expired access token triggers one refresh and retries object read")
                 tasks()
                 page.get_by_role("button",name=re.compile("Send report")).wait_for()
                 page.get_by_label("Vault filter").select_option(label="Work")
@@ -171,8 +260,14 @@ def main():
                 nav("Journal")
                 page.get_by_label("Date",exact=True).fill("2026-12-14")
                 page.get_by_text("work capture",exact=True).wait_for()
-                page.get_by_role("button",name="Settings").click()
-                page.locator("section.panel").get_by_role("button",name="Lock Work",exact=True).click()
+                with TestClient(app) as c:
+                    owner=c.post("/v1/homebase/bootstrap/connect",json={"vault_id":vault2,"username":"owner","password":"synthetic-owner"}).json()
+                    assert c.delete(f"/v1/homebase/{vault2}/users/reader",headers={"Authorization":"Bearer "+owner["access_token"]}).status_code==200
+                files()
+                page.get_by_text("Home/revocation.bin",exact=False).locator("..").get_by_role("button",name="Fetch").click()
+                page.get_by_text("Homebase access denied. Unlock again with valid account credentials.",exact=True).wait_for()
+                assert page.get_by_label("Vault filter").locator("option").all_text_contents()==["All unlocked vaults","Personal"]
+                print("PASS actual account revocation locks only affected online session on next denied read")
                 nav("Home")
                 assert page.get_by_text("A distinct work phrase.",exact=False).count()==0
                 tasks()
@@ -185,15 +280,25 @@ def main():
                 # Check the actual IndexedDB schema, value types and absence of sensitive strings.
                 def records(page):
                     return page.evaluate("""() => new Promise((resolve,reject)=>{
-                        const r=indexedDB.open('stillpoint-homebase-reader-v1',1);
+                        const r=indexedDB.open('stillpoint-homebase-reader-v1',2);
                         r.onerror=()=>reject(r.error);
-                        r.onsuccess=()=>{const d=r.result,q=d.transaction('snapshots').objectStore('snapshots').getAll();q.onsuccess=()=>{resolve(q.result.map(v=>({keys:Object.keys(v).sort(),id:v.id,revision:v.revision,strings:JSON.stringify(v),objects:v.objects?.length??0,nonce:v.nonce?.length??0})));d.close()};q.onerror=()=>reject(q.error)}
+                        r.onsuccess=()=>{const d=r.result,q=d.transaction('snapshots').objectStore('snapshots').getAll();q.onsuccess=()=>{resolve(q.result.map(v=>({keys:Object.keys(v).sort(),id:v.id,revision:v.revision,strings:JSON.stringify(v),objects:v.objectIds?.length??0,nonce:v.nonce?.length??0})));d.close()};q.onerror=()=>reject(q.error)}
                     })""")
                 saved=records(page)
-                assert len(saved)==1 and saved[0]["keys"]==["id","nonce","objects","revision","sealed"]
-                assert saved[0]["objects"]==2 and saved[0]["nonce"]==12
+                assert len(saved)==1 and saved[0]["keys"]==["id","nonce","objectIds","revision","sealed","version"]
+                assert saved[0]["objects"]==3 and saved[0]["nonce"]==12
                 for secret in [PASS,PASSWORD,"Home/Home.md","Repair tile","unique search phrase",vault,api]:
                     assert secret not in saved[0]["strings"],secret
+                def object_rows(page):
+                    return page.evaluate("""()=>new Promise((resolve,reject)=>{
+                     const r=indexedDB.open('stillpoint-homebase-reader-v1',2);r.onerror=()=>reject(r.error);
+                     r.onsuccess=()=>{const d=r.result,q=d.transaction('objects').objectStore('objects').getAll();q.onsuccess=()=>{resolve(q.result.map(v=>({keys:Object.keys(v).sort(),id:v.id,scope:v.scope,strings:JSON.stringify(v)})));d.close()};q.onerror=()=>reject(q.error)}
+                    })""")
+                rows=object_rows(page)
+                assert len(rows)==3 and all(r["keys"]==["bytes","id","scope"] for r in rows)
+                assert entries["Journal/2026/12/14/14.md"]["object_id"] not in [r["id"] for r in rows]
+                for row in rows:
+                    for secret in [PASS,PASSWORD,"Home/Home.md","Repair tile","unique search phrase",vault,api]:assert secret not in row["strings"]
                 shell=page.evaluate("""async()=>{const result=[];for(const k of await caches.keys()){for(const req of await (await caches.open(k)).keys())result.push(req.url)}return result}""")
                 assert any(url.endswith("/index.html") for url in shell) and any("crypto.worker-" in url for url in shell)
                 assert all(url.startswith(ui_origin+"/") and (url.endswith("/index.html") or "/assets/" in url) for url in shell)
@@ -223,6 +328,9 @@ def main():
                 tasks()
                 files()
                 page.get_by_text("Home/photo.bin",exact=False).locator("..").get_by_role("button",name="Fetch").click()
+                with page.expect_download() as pinned:page.get_by_role("link",name="Download verified file").click()
+                assert Path(pinned.value.path()).read_bytes()==FILES["Home/photo.bin"]
+                page.get_by_text("unknown.dat",exact=False).locator("..").get_by_role("button",name="Fetch").click()
                 page.get_by_text("This attachment is not available in the offline copy. Reconnect to fetch it.",exact=True).wait_for()
                 assert len(requests)==before
                 print("PASS cold offline restart, wrong passphrase/account rejection, search/tasks and uncached media status")
@@ -230,8 +338,8 @@ def main():
                 # Corrupt original SPHB1 object, reject before displaying manifest.
                 def flip_cached_object():
                     page.evaluate("""() => new Promise((resolve,reject)=>{
-                        const r=indexedDB.open('stillpoint-homebase-reader-v1',1);r.onerror=()=>reject(r.error);
-                        r.onsuccess=()=>{const d=r.result,t=d.transaction('snapshots','readwrite'),s=t.objectStore('snapshots'),q=s.getAll();q.onsuccess=()=>{const v=q.result[0];v.objects[0].bytes[0]^=1;s.put(v)};t.oncomplete=()=>{d.close();resolve()};t.onabort=()=>reject(t.error)}
+                        const r=indexedDB.open('stillpoint-homebase-reader-v1',2);r.onerror=()=>reject(r.error);
+                        r.onsuccess=()=>{const d=r.result,t=d.transaction('objects','readwrite'),s=t.objectStore('objects'),q=s.getAll();q.onsuccess=()=>{const v=q.result[0];v.bytes[0]^=1;s.put(v)};t.oncomplete=()=>{d.close();resolve()};t.onabort=()=>reject(t.error)}
                     })""")
                 flip_cached_object()
                 offline_attempt(PASS)
@@ -241,7 +349,7 @@ def main():
                 print("PASS corrupted cached SPHB1 object rejected")
                 # Tamper with the authenticated cache envelope and verify fail closed.
                 page.evaluate("""() => new Promise((resolve,reject)=>{
-                    const r=indexedDB.open('stillpoint-homebase-reader-v1',1);r.onerror=()=>reject(r.error);
+                    const r=indexedDB.open('stillpoint-homebase-reader-v1',2);r.onerror=()=>reject(r.error);
                     r.onsuccess=()=>{const d=r.result,t=d.transaction('snapshots','readwrite'),s=t.objectStore('snapshots'),q=s.getAll();q.onsuccess=()=>{const v=q.result[0];v.sealed[0]^=1;s.put(v)};t.oncomplete=()=>{d.close();resolve()};t.onabort=()=>reject(t.error)}
                 })""")
                 offline_attempt(PASS)
@@ -252,6 +360,7 @@ def main():
                 page.get_by_text("Offline copy removed from this browser.",exact=True).wait_for()
                 remaining=records(page)
                 assert len(remaining)==1 and remaining[0]["keys"]==["forgotten","id","revision"]
+                assert object_rows(page)==[]
                 offline_attempt(PASS)
                 page.get_by_text("No offline copy for this server, account and vault",exact=True).wait_for(timeout=20000)
                 assert len(requests)==before
@@ -275,6 +384,7 @@ def main():
                 ready("Read-only snapshot loaded. Offline copy changed in another tab; this snapshot was not saved.")
                 assert records(second)[0]["revision"]==forgotten_revision
                 assert records(second)[0]["keys"]==["forgotten","id","revision"]
+                assert object_rows(second)==[]
                 print("PASS real two-tab compare-and-save rejects stale hydration after forget")
                 context.close()
             assert requests
@@ -283,7 +393,7 @@ def main():
             with TestClient(app) as c:
                 auth=c.post("/v1/homebase/bootstrap/connect",json={"vault_id":vault,"username":"reader","password":PASSWORD}).json()
                 assert c.get(f"/v1/homebase/{vault}/latest",headers={"Authorization":"Bearer "+auth["access_token"]}).json()["checkpoint_id"]==checkpoint
-                auth2=c.post("/v1/homebase/bootstrap/connect",json={"vault_id":vault2,"username":"reader","password":PASSWORD}).json()
+                auth2=c.post("/v1/homebase/bootstrap/connect",json={"vault_id":vault2,"username":"owner","password":"synthetic-owner"}).json()
                 assert c.get(f"/v1/homebase/{vault2}/latest",headers={"Authorization":"Bearer "+auth2["access_token"]}).json()["checkpoint_id"]==checkpoint2
             print("PASS lock clears UI, network allowlist and unchanged remote checkpoint")
         finally:
