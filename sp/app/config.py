@@ -13,7 +13,7 @@ from collections import OrderedDict
 from contextvars import ContextVar
 from pathlib import Path
 from threading import RLock, local
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Literal, Optional, Sequence, TypedDict
 
 from sp.server.adapters.files import PAGE_SUFFIX, PAGE_SUFFIXES, strip_page_suffix
 from sp.logging_flags import log_enabled
@@ -504,21 +504,47 @@ def save_task_board_filter(value: str) -> None:
     _save_vault_kv("task_board_filter", value.strip())
 
 
-def load_task_board_filter_presets() -> dict[str, str]:
+TaskBoardDateField = Literal["start", "due"]
+
+
+class TaskBoardFilterOptions(TypedDict, total=False):
+    text: str
+    start: str
+    end: str
+    date_preset: str
+    column_dates: dict[str, TaskBoardDateField]
+
+
+TaskBoardFilter = str | TaskBoardFilterOptions
+
+
+def load_task_board_filter_presets() -> dict[str, TaskBoardFilter]:
     try:
         value = json.loads(_load_vault_kv("task_board_filter_presets") or "{}")
     except (TypeError, ValueError):
         return {}
     if not isinstance(value, dict):
         return {}
-    return {
-        name: expression for name, expression in value.items()
-        if isinstance(name, str) and name.strip()
-        and isinstance(expression, str) and expression.strip()
-    }
+    presets: dict[str, TaskBoardFilter] = {}
+    for name, expression in value.items():
+        if not name.strip():
+            continue
+        if isinstance(expression, str) and expression.strip():
+            presets[name] = expression
+        if not isinstance(expression, dict):
+            continue
+        fields = ("text", "start", "end", "date_preset")
+        if not all(isinstance(expression.get(field, ""), str) for field in fields):
+            continue
+        column_dates = expression.get("column_dates", {})
+        if not isinstance(column_dates, dict) or not all(field in ("start", "due") for field in column_dates.values()):
+            continue
+        if column_dates or any(expression.get(field) for field in fields):
+            presets[name] = expression
+    return presets
 
 
-def save_task_board_filter_presets(presets: dict[str, str]) -> None:
+def save_task_board_filter_presets(presets: dict[str, TaskBoardFilter]) -> None:
     _save_vault_kv("task_board_filter_presets", json.dumps(presets, ensure_ascii=False))
 
 

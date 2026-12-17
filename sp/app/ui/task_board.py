@@ -10,10 +10,10 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QDate, QEvent, QItemSelectionModel, QMimeData, QPoint, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QIcon, QKeySequence, QShortcut, QDrag, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
+from PySide6.QtCore import QByteArray, QDate, QEvent, QItemSelectionModel, QMimeData, QPoint, QRect, QSignalBlocker, QSize, Qt, QTimer
+from PySide6.QtGui import QActionGroup, QColor, QCursor, QFont, QIcon, QKeySequence, QShortcut, QDrag, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QStyledItemDelegate,
     QStyle, QToolButton, QVBoxLayout, QWidget,
 )
@@ -25,19 +25,70 @@ from sp.server.adapters import files
 from .task_quick_editor import TaskQuickEditor
 from .task_hover_preview import TaskHoverPreview, read_task_notes
 from .task_context_menu import build_task_context_menu
+from .task_style import priority_brush
 from .path_utils import path_to_colon
 from .task_board_navigation import launch_stillpoint_page, request_open_page
 from .task_board_instance import TaskBoardInstance, activate_running_board, surface_board
 from .theme import apply_qt_palette, reload_theme
 
 MIME = "application/x-stillpoint-board-task"
+ASSET_DIR = Path(__file__).resolve().parents[2] / "assets"
 FILTER_TAG_RE = re.compile(r"(?<![\w.+-])@([A-Za-z0-9_]+)")
+DATE_PRESETS = (
+    ("today", "Today"),
+    ("week", "This Week"),
+    ("next7", "Next 7"),
+    ("overdue", "Overdue"),
+    ("unscheduled", "Unscheduled"),
+)
+DATE_SORT_LABELS = ("Sort by date", "Sort by date (earliest first)", "Sort by date (latest first)")
+COLUMN_CONTROL_STYLE = """
+    QToolButton:checked {
+        background: palette(highlight);
+        color: palette(highlighted-text);
+        border: 2px solid palette(highlighted-text);
+        border-radius: 4px;
+    }
+    QToolButton:checked:focus {
+        border-style: dashed;
+    }
+"""
+
+
+def date_preset_range(preset: str, today: date) -> tuple[date | None, date | None]:
+    week = today - timedelta(days=today.weekday())
+    return {
+        "today": (today, today),
+        "week": (week, week + timedelta(days=6)),
+        "next7": (today, today + timedelta(days=6)),
+        "overdue": (None, today - timedelta(days=1)),
+    }.get(preset, (None, None))
+
+
+def card_date(value) -> date | None:
+    try:
+        return date.fromisoformat(str(value)) if value else None
+    except ValueError:
+        return None
+
+
+def task_date(task: dict, field: config.TaskBoardDateField) -> date | None:
+    value = (task.get("starts") or task.get("start")) if field == "start" else task.get("due")
+    return card_date(value)
+
+
+def tinted_board_pixmap(asset: str, size: int, color: QColor) -> QPixmap:
+    pixmap = QIcon(str(ASSET_DIR / asset)).pixmap(QSize(size, size))
+    painter = QPainter(pixmap)
+    painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    painter.fillRect(pixmap.rect(), color)
+    painter.end()
+    return pixmap
 
 
 def board_icon() -> QIcon:
-    assets = Path(__file__).resolve().parents[2] / "assets"
-    base = QIcon(str(assets / "icons" / "linux-png" / "stillpoint-512x512.png"))
-    badge = QIcon(str(assets / "kanban.svg"))
+    base = QIcon(str(ASSET_DIR / "icons" / "linux-png" / "stillpoint-512x512.png"))
+    badge = QIcon(str(ASSET_DIR / "kanban.svg"))
     result = QIcon()
     for size in (32, 48, 64, 128, 256):
         pixmap = QPixmap(size, size)
@@ -135,7 +186,7 @@ class BoardCardDelegate(QStyledItemDelegate):
         path = QPainterPath()
         path.addRoundedRect(card, 9, 9)
         placeholder = bool(index.data(Qt.UserRole + 1))
-        accent = option.palette.color(QPalette.Highlight)
+        accent = option.palette.color(QPalette.Active, QPalette.Highlight)
         if placeholder:
             tint = QColor(accent)
             tint.setAlpha(24)
@@ -156,11 +207,12 @@ class BoardCardDelegate(QStyledItemDelegate):
             shadow.addRoundedRect(card.translated(0, offset), 9, 9)
             painter.fillPath(shadow, QColor(0, 0, 0, alpha))
         background = option.palette.color(QPalette.Base)
-        if option.state & QStyle.State_Selected:
+        selected = bool(option.state & QStyle.State_Selected)
+        if selected:
             background = QColor(
-                round(background.red() * 0.88 + accent.red() * 0.12),
-                round(background.green() * 0.88 + accent.green() * 0.12),
-                round(background.blue() * 0.88 + accent.blue() * 0.12),
+                round(background.red() * 0.72 + accent.red() * 0.28),
+                round(background.green() * 0.72 + accent.green() * 0.28),
+                round(background.blue() * 0.72 + accent.blue() * 0.28),
             )
         elif option.state & QStyle.State_MouseOver:
             background = background.lighter(106)
@@ -169,9 +221,9 @@ class BoardCardDelegate(QStyledItemDelegate):
         fill.setColorAt(0, background.lighter(116 if dark else 102))
         fill.setColorAt(1, background.lighter(104) if dark else background.darker(106))
         painter.fillPath(path, fill)
-        border = QColor(accent if option.state & QStyle.State_Selected else option.palette.color(QPalette.Mid))
-        border.setAlpha(225 if option.state & QStyle.State_Selected else 195)
-        painter.setPen(QPen(border, 1.25))
+        selection_outline = accent.lighter(155) if dark else accent.darker(130)
+        border = selection_outline if selected else option.palette.color(QPalette.Mid)
+        painter.setPen(QPen(border, 3 if selected else 1.25))
         painter.drawPath(path)
         top_edge = QColor(255, 255, 255, 85 if dark else 205)
         bottom_edge = QColor(0, 0, 0, 70 if dark else 46)
@@ -180,26 +232,41 @@ class BoardCardDelegate(QStyledItemDelegate):
         painter.setPen(QPen(bottom_edge, 1))
         painter.drawLine(card.left() + 12, card.bottom() - 2, card.right() - 12, card.bottom() - 2)
 
-        lines = str(index.data(Qt.DisplayRole) or "").split("\n")
-        title = lines[0] if lines else ""
-        detail = lines[1] if len(lines) > 1 else ""
+        task = index.data(Qt.UserRole) or {}
+        title = str(index.data(Qt.DisplayRole) or "").split("\n", 1)[0]
         text_rect = card.adjusted(13, 10, -13, -8)
         width = text_rect.width()
         painter.setPen(option.palette.color(QPalette.Text))
-        title_font = option.font
+        title_font = QFont(option.font)
         title_font.setBold(True)
         painter.setFont(title_font)
         title_metrics = painter.fontMetrics()
         painter.drawText(text_rect.left(), text_rect.top() + title_metrics.ascent(),
                          title_metrics.elidedText(title, Qt.ElideRight, width))
         painter.setFont(option.font)
-        muted = option.palette.color(QPalette.PlaceholderText)
-        painter.setPen(muted)
         metrics = painter.fontMetrics()
-        second_y = text_rect.top() + title_metrics.height() + 10 + metrics.ascent()
-        if detail:
-            painter.drawText(text_rect.left(), second_y,
-                             metrics.elidedText(detail, Qt.ElideRight, width))
+        priority = int(task.get("priority") or 0)
+        colors = priority_brush(priority)
+        footer = QRect(text_rect.left(), text_rect.bottom() - metrics.height() + 1, width, metrics.height())
+        if colors:
+            label = "!" * priority
+            badge_width = metrics.horizontalAdvance(label) + 12
+            badge = QRect(footer.right() - badge_width + 1, footer.top(), badge_width, footer.height())
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(colors["bg"])
+            painter.drawRoundedRect(badge, 4, 4)
+            painter.setPen(colors["fg"])
+            painter.drawText(badge, Qt.AlignCenter, label)
+            footer.setRight(badge.left() - 7)
+
+        due = task.get("due")
+        start = task.get("starts") or task.get("start")
+        painter.setPen(option.palette.color(QPalette.Text))
+        if due and start:
+            painter.drawText(footer.translated(0, -metrics.lineSpacing()), Qt.AlignRight | Qt.AlignVCenter, f"d:{due}")
+        if start or due:
+            label = f"s:{start}" if start else f"d:{due}"
+            painter.drawText(footer, Qt.AlignRight | Qt.AlignVCenter, label)
         painter.restore()
 
 
@@ -408,10 +475,13 @@ class BoardList(QListWidget):
         placeholder = QListWidgetItem("Drop card here")
         placeholder.setData(Qt.UserRole + 1, True)
         placeholder.setFlags(Qt.ItemIsEnabled)
-        placeholder.setSizeHint(QSize(200, self.fontMetrics().lineSpacing() * 2 + 38))
+        placeholder.setSizeHint(self.card_size())
         self.insertItem(index, placeholder)
         self._placeholder = placeholder
         self._drop_index = index
+
+    def card_size(self):
+        return QSize(200, self.fontMetrics().lineSpacing() * 3 + 34)
 
     def _autoscroll(self):
         if self._drag_y is None:
@@ -479,6 +549,9 @@ class TaskBoardWindow(QMainWindow):
         self._undo_receipt = None
         self._undo_order: list[str] | None = None
         self._refreshing = False
+        self._column_sorts: dict[str, tuple[bool, int]] = {}
+        self._column_dates: dict[str, config.TaskBoardDateField] = {}
+        self._saved_filter: config.TaskBoardFilter | None = None
         self.date_start = None
         self.date_end = None
         self.date_preset = None
@@ -493,18 +566,27 @@ class TaskBoardWindow(QMainWindow):
         self.filter_edit = QLineEdit(config.load_task_board_filter())
         self.filter_edit.setPlaceholderText("@projectx @phase1 — both tags required; add words to search")
         self.filter_edit.setClearButtonEnabled(True)
+        self.filter_edit.installEventFilter(self)
         toolbar.addWidget(self.filter_edit, 1)
         self.date_filter_button = QToolButton()
-        calendar = QIcon(str(Path(__file__).resolve().parents[2] / "assets" / "calendar-days.svg")).pixmap(QSize(20, 20))
-        painter = QPainter(calendar)
-        painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
-        painter.fillRect(calendar.rect(), self.palette().color(QPalette.ButtonText))
-        painter.end()
-        self.date_filter_button.setIcon(QIcon(calendar))
+        self._update_date_filter_icon()
         self.date_filter_button.setCheckable(True)
+        self.date_filter_button.setStyleSheet("""
+            QToolButton:checked {
+                background-color: #a52232;
+                border: 1px solid #ed6b77;
+                border-radius: 3px;
+            }
+            QToolButton:checked:hover, QToolButton:checked:focus {
+                background-color: #b52b3e;
+                border-color: #ffa7ae;
+            }
+        """)
         self.date_filter_button.setAccessibleName("Filter tasks by date")
         self.date_filter_button.setToolTip("Filter tasks by start or due date")
         self.date_filter_button.clicked.connect(self.open_date_filter)
+        self.date_filter_button.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.date_filter_button.customContextMenuRequested.connect(self._date_filter_menu)
         toolbar.addWidget(self.date_filter_button)
         self._clear_filter_shortcut = QShortcut(QKeySequence("Escape"), self)
         self._clear_filter_shortcut.activated.connect(self.clear_filters)
@@ -512,10 +594,31 @@ class TaskBoardWindow(QMainWindow):
         self._saved_filters_shortcut.activated.connect(self.open_saved_filters)
         self._find_filter_shortcut = QShortcut(QKeySequence(QKeySequence.Find), self)
         self._find_filter_shortcut.activated.connect(self._focus_filter)
+        self._shortcut_help = QShortcut(self)
+        self._shortcut_help.setKeys([QKeySequence("?"), QKeySequence("Shift+?")])
+        self._shortcut_help.setAutoRepeat(False)
+        self._shortcut_help.activated.connect(self.open_shortcut_help)
+        self._fullscreen_shortcut = QShortcut(QKeySequence("Shift+F"), self)
+        self._fullscreen_shortcut.setAutoRepeat(False)
+        self._fullscreen_shortcut.activated.connect(self.toggle_fullscreen)
         self.preset_combo = QComboBox()
         self.preset_combo.setMinimumWidth(150)
         self.preset_combo.setToolTip("Apply a saved task filter")
         toolbar.addWidget(self.preset_combo)
+        self.unsaved_filter_label = QLabel("Unsaved changes")
+        self.unsaved_filter_label.setStyleSheet("""
+            QLabel {
+                background: #ffd88a;
+                color: #3d2400;
+                border: 1px solid #9b6000;
+                border-radius: 4px;
+                padding: 2px 6px;
+                font-weight: bold;
+            }
+        """)
+        self.unsaved_filter_label.setToolTip("Use Save filter to keep these changes in the selected preset.")
+        self.unsaved_filter_label.hide()
+        toolbar.addWidget(self.unsaved_filter_label)
         self.save_filter_button = QPushButton("Save filter")
         self.save_filter_button.clicked.connect(self.save_filter_preset)
         toolbar.addWidget(self.save_filter_button)
@@ -531,8 +634,12 @@ class TaskBoardWindow(QMainWindow):
         self.undo_button.setEnabled(False)
         self.undo_button.clicked.connect(self.undo_move)
         toolbar.addWidget(self.undo_button)
+        self.fullscreen_button = QToolButton()
+        self.fullscreen_button.clicked.connect(self.toggle_fullscreen)
+        self._update_fullscreen_button()
+        toolbar.addWidget(self.fullscreen_button)
         layout.addLayout(toolbar)
-        self.hint = QLabel(shortcut_hint("←/→ or h/l skips empty columns · ↑/↓ or j/k cards · Shift+Up/Down selects · Ctrl+Shift+←/→ or H/L moves selected · Enter edits · Type @tag to filter · Ctrl+F search · f saved filters · Esc clears filters and selects first card"))
+        self.hint = QLabel(shortcut_hint("←/→ or h/l skips empty columns · ↑/↓ or j/k cards · Shift+Up/Down selects · Ctrl+Shift+←/→ or H/L moves selected · Enter edits · Type @tag to filter · Ctrl+F search · f saved filters · Esc clears filters and selects first card · ? shortcuts"))
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
         self.scroll = QScrollArea()
@@ -565,6 +672,22 @@ class TaskBoardWindow(QMainWindow):
             self.restoreGeometry(QByteArray.fromBase64(geometry.encode("ascii")))
 
     def eventFilter(self, watched, event):
+        if watched is self.filter_edit:
+            if event.type() == QEvent.ShortcutOverride:
+                is_question = event.key() == Qt.Key_Question or event.text() == "?"
+                is_shift_f = event.key() == Qt.Key_F and event.modifiers() == Qt.ShiftModifier
+                if is_question or is_shift_f:
+                    event.accept()
+                    return True
+            if (event.type() == QEvent.KeyPress and event.key() == Qt.Key_Tab
+                    and event.modifiers() == Qt.NoModifier):
+                if self._filter_timer.isActive():
+                    self._filter_changed()
+                if self._focus_first_card(Qt.TabFocusReason):
+                    return True
+            return super().eventFilter(watched, event)
+        if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Space and isinstance(watched, QToolButton):
+            return super().eventFilter(watched, event)
         if (event.type() == QEvent.KeyPress and watched.window() is self
                 and event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L,
                                     Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)
@@ -613,6 +736,40 @@ class TaskBoardWindow(QMainWindow):
             return
         super().keyPressEvent(event)
 
+    def open_shortcut_help(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Task Board Shortcuts")
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        layout = QVBoxLayout(dialog)
+        shortcuts = QFormLayout()
+        for keys, action in (
+            ("Tab from search", "Select the first card in the first column with results"),
+            ("↑ / ↓ or k / j", "Move up or down through cards"),
+            ("← / → or h / l", "Move between columns with cards"),
+            ("Home / End", "Go to the first or last card in the column"),
+            ("Page Up / Page Down", "Move one page through the column"),
+            ("Shift+↑ / Shift+↓ or Shift+k / Shift+j", "Extend or shrink the card selection"),
+            ("Ctrl+A", "Select all cards in the current column"),
+            ("Ctrl+Shift+← / → or Ctrl+Shift+H / L", "Move selected cards one column left or right"),
+            ("Enter or e", "Edit the current card"),
+            ("d / s", "Edit the due date or start date"),
+            ("t", "Edit tags"),
+            ("r", "Remove task indicators"),
+            ("Delete", "Delete the current task"),
+            ("Ctrl+F", "Focus search"),
+            ("Type a word or @tag", "Start filtering from the board"),
+            ("f", "Open saved filters. Use ↑ / ↓ or k / j, then Enter to apply"),
+            ("Esc", "Clear search and date filters and select the first card"),
+            ("Shift+F", "Toggle fullscreen outside search"),
+            ("?", "Show this shortcut list"),
+        ):
+            shortcuts.addRow(shortcut_hint(keys), QLabel(action))
+        layout.addLayout(shortcuts)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.open()
+
     def open_saved_filters(self):
         names = list(config.load_task_board_filter_presets())
         if not names:
@@ -649,18 +806,54 @@ class TaskBoardWindow(QMainWindow):
         choices.setFocus()
 
     def clear_filters(self):
+        self.preset_combo.setCurrentIndex(0)
         self.filter_edit.clear()
-        self._filter_timer.stop()
-        self.date_start = self.date_end = self.date_preset = None
-        self.date_filter_button.setChecked(False)
-        self.date_filter_button.setToolTip("Filter tasks by start or due date")
-        self._filter_changed()
-        first = next((cards for cards in self.lists if not cards.isHidden() and cards.count()), self.lists[0])
-        first.setFocus(Qt.ShortcutFocusReason)
-        if first.count():
-            first.setCurrentRow(0, QItemSelectionModel.ClearAndSelect)
-            first.scrollToItem(first.currentItem())
+        self._column_dates.clear()
+        self._sync_column_date_buttons()
+        self.set_date_filter()
+        if not self._focus_first_card(Qt.ShortcutFocusReason):
+            self.lists[0].setFocus(Qt.ShortcutFocusReason)
+            self.scroll.ensureWidgetVisible(self.lists[0])
+
+    def _focus_first_card(self, reason: Qt.FocusReason) -> bool:
+        first = next((cards for cards in self.lists if not cards.isHidden() and cards.count()), None)
+        if first is None:
+            return False
+        first.setFocus(reason)
+        first.setCurrentRow(0, QItemSelectionModel.ClearAndSelect)
         self.scroll.ensureWidgetVisible(first)
+        first.scrollToItem(first.currentItem())
+        return True
+
+    def _update_date_filter_icon(self):
+        icon = QIcon()
+        for state, color in ((QIcon.Off, self.palette().color(QPalette.ButtonText)), (QIcon.On, QColor("#ffffff"))):
+            icon.addPixmap(tinted_board_pixmap("calendar-days.svg", 20, color), QIcon.Normal, state)
+        self.date_filter_button.setIcon(icon)
+
+    def toggle_fullscreen(self):
+        self.setWindowState(self.windowState() ^ Qt.WindowFullScreen)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange and hasattr(self, "fullscreen_button"):
+            self._update_fullscreen_button()
+
+    def _update_fullscreen_button(self):
+        fullscreen = self.isFullScreen()
+        asset = "minimize.svg" if fullscreen else "maximize.svg"
+        label = "Exit fullscreen" if fullscreen else "Enter fullscreen"
+        self.fullscreen_button.setIcon(QIcon(tinted_board_pixmap(asset, 18, self.palette().color(QPalette.ButtonText))))
+        self.fullscreen_button.setAccessibleName(label)
+        self.fullscreen_button.setToolTip(f"{label} (Shift+F)")
+
+    def _date_filter_menu(self, position: QPoint):
+        if not self.date_filter_button.isChecked():
+            return
+        menu = QMenu(self.date_filter_button)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.addAction("Clear date filter", lambda: self.set_date_filter())
+        menu.popup(self.date_filter_button.mapToGlobal(position))
 
     def set_date_filter(self, start=None, end=None, preset=None):
         if start and end and start > end:
@@ -668,26 +861,26 @@ class TaskBoardWindow(QMainWindow):
         self.date_start, self.date_end, self.date_preset = start, end, preset
         active = bool(start or end or preset)
         self.date_filter_button.setChecked(active)
-        label = preset.replace("_", " ").title() if preset else f"{start or 'Any'} → {end or 'Any'}"
-        self.date_filter_button.setToolTip(f"Date filter: {label}" if active else "Filter tasks by start or due date")
-        self.refresh()
+        label = dict(DATE_PRESETS).get(preset, f"{start or 'Any'} → {end or 'Any'}")
+        self.date_filter_button.setToolTip(
+            f"Date filter: {label}. Right-click to clear." if active else "Filter tasks by start or due date"
+        )
+        self._filter_changed()
 
-    def _matches_date(self, task):
+    def _matches_date(self, task, field: config.TaskBoardDateField | None = None):
         if not (self.date_start or self.date_end or self.date_preset):
-            return True
-        def parse(value):
-            try:
-                return date.fromisoformat(str(value)) if value else None
-            except ValueError:
-                return None
-        start = parse(task.get("starts") or task.get("start"))
-        due = parse(task.get("due"))
+            return field is None or task_date(task, field) is not None
+        start = task_date(task, "start")
+        due = task_date(task, "due")
+        if (field == "start" and start is None) or (field == "due" and due is None):
+            return False
         if self.date_preset == "unscheduled":
             return not (start or due)
         if self.date_preset == "overdue":
             return bool(due and due < date.today() and task.get("status") != "done")
+        dates = {"start": (start,), "due": (due,)}.get(field, (start, due))
         return any((not self.date_start or value >= self.date_start)
-                   and (not self.date_end or value <= self.date_end) for value in (start, due) if value)
+                   and (not self.date_end or value <= self.date_end) for value in dates if value)
 
     def open_date_filter(self):
         self.date_filter_button.setChecked(bool(self.date_start or self.date_end or self.date_preset))
@@ -698,13 +891,8 @@ class TaskBoardWindow(QMainWindow):
         layout.addWidget(QLabel("Filter by start or due date"))
         presets = QHBoxLayout()
         today = date.today()
-        week = today - timedelta(days=today.weekday())
-        for label, start, end, preset in (
-                ("Today", today, today, "today"),
-                ("This Week", week, week + timedelta(days=6), "week"),
-                ("Next 7", today, today + timedelta(days=6), "next7"),
-                ("Overdue", None, today-timedelta(days=1), "overdue"),
-                ("Unscheduled", None, None, "unscheduled")):
+        for preset, label in DATE_PRESETS:
+            start, end = date_preset_range(preset, today)
             button = QPushButton(label)
             button.clicked.connect(lambda checked=False, a=start, b=end, p=preset: (self.set_date_filter(a, b, p), dialog.accept()))
             presets.addWidget(button)
@@ -748,23 +936,118 @@ class TaskBoardWindow(QMainWindow):
             if item.widget():
                 item.widget().deleteLater()
         self.lists.clear()
+        self._column_keys = ["unsorted", *(f"stage:{tag.casefold()}" for tag in self.stages), "done"]
+        self._column_date_buttons: dict[str, QToolButton] = {}
         labels = ["Unsorted"] + [tag.lstrip("@").replace("stage_", "").replace("_", " ").title() for tag in self.stages] + ["Done"]
         self.headers = []
         for index, label in enumerate(labels):
+            key = self._column_keys[index]
             column = QWidget()
             column.setMinimumWidth(230)
             column_layout = QVBoxLayout(column)
             heading = QLabel(label)
             heading.setStyleSheet("font-weight: bold; font-size: 15px;")
             column_layout.addWidget(heading)
+            header = QHBoxLayout()
+            priority_on, date_sort = self._column_sorts.get(key, (False, 0))
+            priority_button = QToolButton()
+            priority_button.setText("!!")
+            priority_button.setCheckable(True)
+            priority_button.setChecked(priority_on)
+            priority_button.setToolTip("Sort by priority (highest first)")
+            priority_button.setAccessibleName(f"{label} — Sort by priority")
+            priority_button.clicked.connect(
+                lambda checked, lane=index: self._set_column_sort(lane, priority=checked)
+            )
+            date_button = QToolButton()
+            date_button.setCheckable(True)
+            self._show_date_sort(date_button, label, date_sort)
+            date_button.clicked.connect(
+                lambda _checked, lane=index, button=date_button, name=label: self._cycle_date_sort(lane, button, name)
+            )
+            date_filter = self._column_date_filter_button(key, label)
+            for button in (priority_button, date_button, date_filter):
+                button.setStyleSheet(COLUMN_CONTROL_STYLE)
+                button.installEventFilter(self)
+                header.addWidget(button)
+            header.addStretch(1)
+            column_layout.addLayout(header)
             task_list = BoardList(self, index)
             task_list.setWordWrap(True)
             column_layout.addWidget(task_list, 1)
             self.column_layout.addWidget(column, 1)
             self.headers.append(heading)
             self.lists.append(task_list)
+        self._sync_column_date_buttons()
+
+    def _column_date_filter_button(self, key: str, label: str) -> QToolButton:
+        button = QToolButton()
+        button.setCheckable(True)
+        button.setAccessibleName(f"{label} — Filter by date field")
+        button.setIconSize(QSize(14, 14))
+        button.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(button)
+        options = QActionGroup(menu)
+        for field, caption in ((None, "Any date or undated"), ("start", "Start date"), ("due", "Due date")):
+            action = menu.addAction(caption)
+            action.setCheckable(True)
+            action.setData(field)
+            options.addAction(action)
+        options.triggered.connect(lambda action: self._set_column_date(key, action.data()))
+        button.setMenu(menu)
+        self._column_date_buttons[key] = button
+        return button
+
+    def _set_column_date(self, key: str, field: config.TaskBoardDateField | None):
+        if field is None:
+            self._column_dates.pop(key, None)
+        else:
+            self._column_dates[key] = field
+        self._sync_column_date_buttons()
+        self._filter_changed()
+
+    def _sync_column_date_buttons(self):
+        icon = QIcon()
+        for state, role in ((QIcon.Off, QPalette.ButtonText), (QIcon.On, QPalette.HighlightedText)):
+            icon.addPixmap(tinted_board_pixmap("filter.svg", 14, self.palette().color(role)), QIcon.Normal, state)
+        for key, button in self._column_date_buttons.items():
+            field = self._column_dates.get(key)
+            button.setIcon(icon)
+            button.setChecked(bool(field))
+            button.setText(field.title() if field else "")
+            button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if field else Qt.ToolButtonIconOnly)
+            button.setToolTip(f"Filtering by {field} date" if field else "Filter by start or due date")
+            for action in button.menu().actions():
+                action.setChecked(action.data() == field)
+
+    def _set_column_sort(self, lane: int, *, priority: bool | None = None, date_sort: int | None = None):
+        key = self._column_keys[lane]
+        current_priority, current_date_sort = self._column_sorts.get(key, (False, 0))
+        self._column_sorts[key] = (
+            current_priority if priority is None else priority,
+            current_date_sort if date_sort is None else date_sort,
+        )
+        self.refresh()
+
+    def _cycle_date_sort(self, lane: int, button: QToolButton, label: str):
+        _, current = self._column_sorts.get(self._column_keys[lane], (False, 0))
+        date_sort = (current + 1) % 3
+        self._show_date_sort(button, label, date_sort)
+        self._set_column_sort(lane, date_sort=date_sort)
+
+    @staticmethod
+    def _show_date_sort(button: QToolButton, label: str, date_sort: int):
+        button.setText(("Date", "Date ↑", "Date ↓")[date_sort])
+        button.setChecked(bool(date_sort))
+        description = DATE_SORT_LABELS[date_sort]
+        button.setAccessibleName(f"{label} — {description}")
+        button.setToolTip(
+            f"{description}. Uses the column’s date filter field when set, otherwise due date or start date. Undated cards go last."
+        )
 
     def _filter_changed(self):
+        self._filter_timer.stop()
+        self._update_unsaved_filter_indicator()
         config.save_task_board_filter(self.filter_edit.text())
         self.refresh()
 
@@ -775,58 +1058,98 @@ class TaskBoardWindow(QMainWindow):
         super().closeEvent(event)
 
     def _reload_filter_presets(self, selected_name: str | None = None):
+        presets = config.load_task_board_filter_presets()
         self.preset_combo.blockSignals(True)
         self.preset_combo.clear()
         self.preset_combo.addItem("Saved filters", None)
-        for name in config.load_task_board_filter_presets():
+        for name in presets:
             self.preset_combo.addItem(name, name)
         if selected_name is not None:
             index = self.preset_combo.findData(selected_name)
             self.preset_combo.setCurrentIndex(max(index, 0))
         self.preset_combo.blockSignals(False)
-        self.delete_filter_button.setEnabled(self.preset_combo.currentData() is not None)
-
-    def _filter_text_changed(self, value: str):
         name = self.preset_combo.currentData()
-        if name and config.load_task_board_filter_presets().get(name) != value.strip():
-            self.preset_combo.blockSignals(True)
-            self.preset_combo.setCurrentIndex(0)
-            self.preset_combo.blockSignals(False)
-            self.delete_filter_button.setEnabled(False)
+        self._saved_filter = presets.get(name)
+        self._update_preset_controls(name)
+        self._update_unsaved_filter_indicator()
+
+    def _update_preset_controls(self, name: str | None):
+        self.delete_filter_button.setEnabled(name is not None)
+        self.save_filter_button.setToolTip(f"Update saved filter “{name}”" if name else "Save a new filter preset")
+
+    def _update_unsaved_filter_indicator(self):
+        self.unsaved_filter_label.setVisible(
+            self._saved_filter is not None and self._current_filter() != self._saved_filter
+        )
+
+    def _current_filter(self) -> config.TaskBoardFilter:
+        expression = self.filter_edit.text().strip()
+        if not (self.date_preset or self.date_start or self.date_end or self._column_dates):
+            return expression
+        current: config.TaskBoardFilterOptions = {"text": expression}
+        if self.date_preset:
+            current["date_preset"] = self.date_preset
+        elif self.date_start or self.date_end:
+            current["start"] = self.date_start.isoformat() if self.date_start else ""
+            current["end"] = self.date_end.isoformat() if self.date_end else ""
+        if self._column_dates:
+            current["column_dates"] = dict(self._column_dates)
+        return current
+
+    def _filter_text_changed(self, _value: str):
+        self._update_unsaved_filter_indicator()
         self._filter_timer.start()
 
     def _preset_selected(self, _index: int):
         name = self.preset_combo.currentData()
-        self.delete_filter_button.setEnabled(name is not None)
+        self._update_preset_controls(name)
+        self._saved_filter = None
+        self._update_unsaved_filter_indicator()
         if name is None:
             return
-        expression = config.load_task_board_filter_presets().get(name)
-        if expression is not None:
-            self.filter_edit.setText(expression)
-            self._filter_timer.stop()
-            self._filter_changed()
+        saved = config.load_task_board_filter_presets().get(name)
+        if saved is None:
+            return
+        if isinstance(saved, str):
+            saved = {"text": saved}
+        preset = saved.get("date_preset")
+        if preset in dict(DATE_PRESETS):
+            start, end = date_preset_range(preset, date.today())
+        else:
+            preset = None
+            start, end = card_date(saved.get("start")), card_date(saved.get("end"))
+            if start and end and start > end:
+                start = end = None
+        with QSignalBlocker(self.filter_edit):
+            self.filter_edit.setText(saved.get("text", ""))
+        self._column_dates = dict(saved.get("column_dates", {}))
+        self._sync_column_date_buttons()
+        self.set_date_filter(start, end, preset)
+        self._saved_filter = self._current_filter()
 
     def save_filter_preset(self):
-        expression = self.filter_edit.text().strip()
-        if not expression:
+        current_filter = self._current_filter()
+        if not current_filter:
             QMessageBox.information(self, "Save filter", "Enter a filter before saving it.")
             return
-        name, accepted = QInputDialog.getText(
-            self, "Save filter", "Preset name:", text=self.preset_combo.currentData() or ""
-        )
-        name = name.strip()
-        if not accepted or not name:
-            return
-        presets = config.load_task_board_filter_presets()
-        existing = next((key for key in presets if key.casefold() == name.casefold()), None)
-        if existing is not None and existing != self.preset_combo.currentData():
-            if QMessageBox.question(self, "Replace preset", f"Replace saved filter ‘{existing}’?") != QMessageBox.Yes:
+        name = self.preset_combo.currentData()
+        creating = name is None
+        if creating:
+            name, accepted = QInputDialog.getText(self, "Save filter", "Preset name:")
+            name = name.strip()
+            if not accepted or not name:
                 return
-            del presets[existing]
-        presets[name] = expression
+        presets = config.load_task_board_filter_presets()
+        if creating:
+            existing = next((key for key in presets if key.casefold() == name.casefold()), None)
+            if existing is not None:
+                if QMessageBox.question(self, "Replace preset", f"Replace saved filter ‘{existing}’?") != QMessageBox.Yes:
+                    return
+                del presets[existing]
+        presets[name] = current_filter
         config.save_task_board_filter_presets(presets)
-        config.save_task_board_filter(expression)
         self._reload_filter_presets(name)
+        self._filter_changed()
 
     def delete_filter_preset(self):
         name = self.preset_combo.currentData()
@@ -857,6 +1180,10 @@ class TaskBoardWindow(QMainWindow):
                 font.setPointSize(max(6, size))
             app.setFont(font)
             self.setPalette(app.palette())
+            if hasattr(self, "date_filter_button"):
+                self._update_date_filter_icon()
+                self._update_fullscreen_button()
+                self._sync_column_date_buttons()
             self._vault_accent_color = accent
             self._appearance_signature = signature
 
@@ -922,7 +1249,7 @@ class TaskBoardWindow(QMainWindow):
         for task_list in self.lists:
             task_list._clear_placeholder()
             task_list.clear()
-        counts = [0] * len(self.lists)
+        columns: list[list[dict]] = [[] for _ in self.lists]
         required_tags = set(tags)
         for task in rows:
             if not self._matches_date(task):
@@ -936,28 +1263,43 @@ class TaskBoardWindow(QMainWindow):
             except (OSError, ValueError, files.FileAccessError):
                 continue
             lane = stage_for_task(task, line, self.stages)
+            field = self._column_dates.get(self._column_keys[lane])
+            if field and not self._matches_date(task, field):
+                continue
             self.tasks[task["id"]] = task
             self._task_lanes[task["id"]] = lane
-            counts[lane] += 1
-            details = "  ·  ".join(value for value in (
-                "!" * int(task.get("priority") or 0), task.get("due") or "",
-            ) if value)
-            page_name = path_to_colon(task["path"])
-            item = QListWidgetItem(f"{task['text']}\n{details}")
-            item.setData(Qt.UserRole, task)
-            item.setToolTip(f"{page_name} · line {task['line']}")
-            item.setSizeHint(QSize(200, self.lists[lane].fontMetrics().lineSpacing() * 2 + 38))
-            self.lists[lane].addItem(item)
-            if task["board_key"] in selected:
-                item.setSelected(True)
-            if task["board_key"] == current.get(lane):
-                self.lists[lane].setCurrentItem(item, QItemSelectionModel.NoUpdate)
+            columns[lane].append(task)
+        for lane, (task_list, tasks_in_lane) in enumerate(zip(self.lists, columns)):
+            key = self._column_keys[lane]
+            priority_on, date_sort = self._column_sorts.get(key, (False, 0))
+            if date_sort:
+                field = self._column_dates.get(key)
+                def date_key(task):
+                    target = task_date(task, field) if field else task_date(task, "due") or task_date(task, "start")
+                    if target is None:
+                        return float("inf")
+                    return target.toordinal() if date_sort == 1 else -target.toordinal()
+                tasks_in_lane.sort(key=date_key)
+            if priority_on:
+                # Stable sorts give priority precedence and keep manual order for ties.
+                tasks_in_lane.sort(key=lambda task: int(task.get("priority") or 0), reverse=True)
+            for task in tasks_in_lane:
+                page_name = path_to_colon(task["path"])
+                item = QListWidgetItem(task["text"])
+                item.setData(Qt.UserRole, task)
+                item.setToolTip(f"{page_name} · line {task['line']}")
+                item.setSizeHint(task_list.card_size())
+                task_list.addItem(item)
+                if task["board_key"] in selected:
+                    item.setSelected(True)
+                if task["board_key"] == current.get(lane):
+                    task_list.setCurrentItem(item, QItemSelectionModel.NoUpdate)
         self._refreshing = False
         if focused is not None:
             self.lists[focused].setFocus()
-        for heading, count in zip(self.headers, counts):
+        for heading, tasks_in_lane in zip(self.headers, columns):
             label = heading.text().split(" (")[0]
-            heading.setText(f"{label} ({count})")
+            heading.setText(f"{label} ({len(tasks_in_lane)})")
         self._last_revision = config.get_task_index_version()
         self.statusBar().showMessage(f"{len(self.tasks)} tasks · {self.vault_root.name}")
 

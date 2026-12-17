@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDateEdit, QCheckBox, QPushButton, QInputDialog
+from PySide6.QtWidgets import QApplication, QDateEdit, QCheckBox, QDialog, QPushButton, QInputDialog, QMenu, QToolButton
 
 from sp.app import config, indexer
 from sp.app.ui import task_board
@@ -270,23 +270,34 @@ def test_board_filter_presets_save_apply_delete_and_remember_last_filter(qapp, t
             board.save_filter_preset()
             assert config.load_task_board_filter_presets() == {"Project phase 1": "@projectx @phase1"}
             assert board.preset_combo.currentData() == "Project phase 1"
+            assert board.unsaved_filter_label.isHidden()
 
             board.filter_edit.setText("@other")
-            board._filter_timer.stop()
-            board._filter_changed()
-            assert board.preset_combo.currentData() is None
+            assert board.preset_combo.currentData() == "Project phase 1"
+            assert not board.unsaved_filter_label.isHidden()
+            assert config.load_task_board_filter_presets() == {"Project phase 1": "@projectx @phase1"}
+            board.filter_edit.setText("@projectx @phase1")
+            assert board.unsaved_filter_label.isHidden()
+            board.filter_edit.setText("@other")
+            board.preset_combo.setCurrentIndex(0)
+            assert board.unsaved_filter_label.isHidden()
             board.preset_combo.setCurrentIndex(1)
             assert board.filter_edit.text() == "@projectx @phase1"
             assert config.load_task_board_filter() == "@projectx @phase1"
 
+            board.filter_edit.setText("@other")
+            board.save_filter_button.click()
+            assert config.load_task_board_filter_presets() == {"Project phase 1": "@other"}
+            assert board.unsaved_filter_label.isHidden()
+
             board.delete_filter_preset()
             assert config.load_task_board_filter_presets() == {}
-            assert board.filter_edit.text() == "@projectx @phase1"
+            assert board.filter_edit.text() == "@other"
         finally:
             board.close()
         reopened = TaskBoardWindow(vault)
         try:
-            assert reopened.filter_edit.text() == "@projectx @phase1"
+            assert reopened.filter_edit.text() == "@other"
             assert reopened.preset_combo.count() == 1
         finally:
             reopened.close()
@@ -531,6 +542,156 @@ def card_texts(cards):
     return [cards.item(row).data(Qt.UserRole)["text"] for row in range(cards.count())]
 
 
+def test_column_sort_toggles_preserve_selection_and_manual_order(board_setup):
+    board, page, original = board_setup
+    content = original.replace("First @stage_next", "First @stage_next !!").replace(
+        "Third @stage_next", "Third @stage_next !!"
+    )
+    page.write_text(content)
+    indexer.index_page("/Project/Project.md", content)
+    board.refresh()
+    cards = board.lists[1]
+    doing = board.lists[2]
+    priority, dates, _ = cards.parentWidget().findChildren(QToolButton)
+    _, doing_dates, _ = doing.parentWidget().findChildren(QToolButton)
+    manual = config.load_task_board_order()
+    cards.item(0).setSelected(True)
+    cards.item(2).setSelected(True)
+
+    priority.click()
+    assert card_texts(cards) == ["First", "Third", "Second", "Fourth"]
+    dates.click()
+    assert dates.text() == "Date ↑"
+    assert card_texts(cards) == ["Third", "First", "Second", "Fourth"]
+    dates.click()
+    assert dates.text() == "Date ↓"
+    assert card_texts(cards) == ["First", "Third", "Second", "Fourth"]
+    assert card_texts(doing) == ["Doing"]
+    assert not doing_dates.isChecked()
+    priority.click()
+    assert card_texts(cards) == ["Second", "First", "Third", "Fourth"]
+    assert {item.text() for item in cards.selectedItems()} == {"First", "Third"}
+    dates.click()
+    assert not dates.isChecked()
+    assert card_texts(cards) == ["First", "Second", "Third", "Fourth"]
+    assert config.load_task_board_order() == manual
+
+
+def test_saved_board_filter_restores_text_and_date_filters(board_setup, monkeypatch):
+    board, _, _ = board_setup
+    today = date.today()
+    board.filter_edit.setText("@stage_next")
+    board.set_date_filter(today, today + timedelta(days=2))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Next by date", True))
+    board.save_filter_preset()
+    board.clear_filters()
+    board.set_date_filter(preset="unscheduled")
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Unscheduled", True))
+    board.save_filter_preset()
+
+    config.save_task_board_filter_presets({**config.load_task_board_filter_presets(), "Legacy": "@stage_doing"})
+    board._reload_filter_presets()
+    for name, expected in (
+        ("Next by date", {"First", "Second"}),
+        ("Unscheduled", {"Fourth"}),
+        ("Legacy", {"Doing"}),
+    ):
+        board.preset_combo.setCurrentIndex(board.preset_combo.findData(name))
+        assert {task["text"] for task in board.tasks.values()} == expected
+        assert board.preset_combo.currentData() == name
+        assert board.date_filter_button.isChecked() == (name != "Legacy")
+
+
+def test_calendar_changes_update_the_selected_saved_board_filter(board_setup, monkeypatch):
+    board, _, _ = board_setup
+    presets = {"Search": "ir @stage_next", "Doing": "@stage_doing"}
+    config.save_task_board_filter_presets(presets)
+    board._reload_filter_presets()
+    search_index = board.preset_combo.findData("Search")
+    board.preset_combo.setCurrentIndex(search_index)
+    assert card_texts(board.lists[1]) == ["First", "Third"]
+    assert board.unsaved_filter_label.isHidden()
+
+    board.open_date_filter()
+    next(button for button in board._date_dialog.findChildren(QPushButton) if button.text() == "Today").click()
+    assert board.preset_combo.currentData() == "Search"
+    assert board.filter_edit.text() == "ir @stage_next"
+    assert card_texts(board.lists[1]) == ["First"]
+    assert config.load_task_board_filter_presets() == presets
+    assert not board.unsaved_filter_label.isHidden()
+
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: pytest.fail("Updating prompted for a name"))
+    board.save_filter_button.click()
+    assert config.load_task_board_filter_presets() == {
+        **presets, "Search": {"text": "ir @stage_next", "date_preset": "today"},
+    }
+    assert board.preset_combo.currentData() == "Search"
+    assert board.unsaved_filter_label.isHidden()
+    board.preset_combo.setCurrentIndex(board.preset_combo.findData("Doing"))
+    assert not board.date_filter_button.isChecked()
+    board.preset_combo.setCurrentIndex(search_index)
+    assert board.date_filter_button.isChecked()
+    assert card_texts(board.lists[1]) == ["First"]
+
+    board.set_date_filter()
+    assert board.preset_combo.currentData() == "Search"
+    assert card_texts(board.lists[1]) == ["First", "Third"]
+    assert not board.unsaved_filter_label.isHidden()
+    board.save_filter_button.click()
+    assert config.load_task_board_filter_presets() == presets
+    assert board.unsaved_filter_label.isHidden()
+
+
+def test_column_date_filter_matches_selected_field_and_round_trips_in_preset(board_setup, monkeypatch):
+    board, page, original = board_setup
+    today = date.today()
+    content = original.replace("First @stage_next", f"First @stage_next >{today + timedelta(days=3)}")
+    page.write_text(content)
+    indexer.index_page("/Project/Project.md", content)
+    board.refresh()
+    column = board.lists[1]
+    button = next(
+        button for button in column.parentWidget().findChildren(QToolButton)
+        if button.accessibleName().endswith("Filter by date field")
+    )
+    sort_by_date = next(
+        button for button in column.parentWidget().findChildren(QToolButton)
+        if button.accessibleName().endswith("Sort by date")
+    )
+    all_dates, start_only, due_only = button.menu().actions()
+
+    start_only.trigger()
+    assert button.isChecked() and button.text() == "Start"
+    assert card_texts(column) == ["First", "Second"]
+    assert card_texts(board.lists[2]) == ["Doing"]
+    sort_by_date.click()
+    assert card_texts(column) == ["Second", "First"]
+    sort_by_date.click()
+    sort_by_date.click()
+    board.set_date_filter(today, today)
+    assert card_texts(column) == []
+    assert card_texts(board.lists[2]) == ["Doing"]
+    due_only.trigger()
+    assert button.text() == "Due"
+    assert card_texts(column) == ["First"]
+    board.set_date_filter()
+    assert card_texts(column) == ["First", "Third"]
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Next due dates", True))
+    board.save_filter_preset()
+
+    all_dates.trigger()
+    assert card_texts(column) == ["First", "Second", "Third", "Fourth"]
+    assert board.preset_combo.currentData() == "Next due dates"
+    assert not board.unsaved_filter_label.isHidden()
+    board.preset_combo.setCurrentIndex(0)
+    board.preset_combo.setCurrentIndex(board.preset_combo.findData("Next due dates"))
+    assert due_only.isChecked()
+    assert card_texts(column) == ["First", "Third"]
+    assert board.unsaved_filter_label.isHidden()
+    board.clear_filters()
+    assert all_dates.isChecked() and not button.isChecked()
+
+
 def test_shift_arrows_and_vi_select_ranges_and_survive_refresh(board_setup):
     board, _, _ = board_setup
     cards = board.lists[1]
@@ -644,6 +805,88 @@ def test_date_filters_and_escape_clear_from_cards_and_search(board_setup):
     assert len(board.tasks) == 6
     board.set_date_filter(today+timedelta(days=1), today+timedelta(days=3))
     assert [task["text"] for task in board.tasks.values()] == ["Second"]
+
+
+def test_calendar_context_menu_clears_only_the_date_filter(board_setup):
+    board, _, _ = board_setup
+    calendar = board.date_filter_button
+    calendar.customContextMenuRequested.emit(QPoint())
+    assert calendar.findChild(QMenu) is None
+
+    board.filter_edit.setText("@stage_next")
+    today = date.today()
+    board.set_date_filter(today, today, "today")
+    assert calendar.isChecked()
+    assert card_texts(board.lists[1]) == ["First"]
+    calendar.customContextMenuRequested.emit(QPoint())
+    menu = calendar.findChild(QMenu)
+    assert menu.isVisible()
+    assert [action.text() for action in menu.actions()] == ["Clear date filter"]
+    menu.actions()[0].trigger()
+    menu.close()
+    assert not calendar.isChecked()
+    assert board.filter_edit.text() == "@stage_next"
+    assert card_texts(board.lists[1]) == ["First", "Second", "Third", "Fourth"]
+
+
+def test_tab_from_search_focuses_first_filtered_card_without_waiting_for_debounce(board_setup):
+    board, _, _ = board_setup
+    board.show()
+    board.filter_edit.setFocus()
+    board.filter_edit.setText("Doing")
+    QTest.keyClick(board.filter_edit, Qt.Key_Tab)
+    assert board.lists[2].hasFocus()
+    assert board.lists[2].currentItem().text() == "Doing"
+    assert board.lists[2].currentItem().isSelected()
+
+    board.filter_edit.setFocus()
+    board.filter_edit.setText("")
+    QTest.keyClick(board.filter_edit, Qt.Key_Tab)
+    assert board.lists[1].hasFocus()
+    assert board.lists[1].currentItem().text() == "First"
+    QTest.keyClick(board.lists[1], Qt.Key_Down)
+    assert board.lists[1].currentItem().text() == "Second"
+
+
+def test_question_mark_opens_shortcuts_only_outside_search(board_setup):
+    board, _, _ = board_setup
+    board.show()
+    board.filter_edit.setFocus()
+    QApplication.processEvents()
+    QTest.keyClicks(board.filter_edit, "?")
+    assert board.filter_edit.text() == "?"
+    assert not board.findChildren(QDialog)
+
+    for widget, modifiers in ((board.lists[1], Qt.ShiftModifier), (board.save_filter_button, Qt.NoModifier)):
+        widget.setFocus()
+        QTest.keyClick(widget, Qt.Key_Question, modifiers)
+        dialog = next(dialog for dialog in board.findChildren(QDialog) if dialog.isVisible())
+        assert dialog.windowTitle() == "Task Board Shortcuts"
+        QTest.keyClick(dialog, Qt.Key_Escape)
+        assert not dialog.isVisible()
+    assert board.filter_edit.text() == "?"
+
+
+def test_board_fullscreen_button_and_shortcut_preserve_search_typing(board_setup):
+    board, _, _ = board_setup
+    board.show()
+    board.lists[1].setFocus()
+    QApplication.processEvents()
+    button = board.fullscreen_button
+    assert button.geometry().left() > board.undo_button.geometry().right()
+    assert not button.icon().isNull()
+
+    QTest.keyClick(board.lists[1], Qt.Key_F, Qt.ShiftModifier)
+    assert board.isFullScreen()
+    assert button.accessibleName() == "Exit fullscreen"
+    button.click()
+    assert not board.isFullScreen()
+    assert button.accessibleName() == "Enter fullscreen"
+
+    board.filter_edit.setFocus()
+    QTest.keyClick(board.filter_edit, Qt.Key_F, Qt.ShiftModifier)
+    assert board.filter_edit.text().casefold() == "f"
+    assert not board.isFullScreen()
 
 
 @pytest.mark.parametrize("focus", ["cards", "toolbar", "filter"])

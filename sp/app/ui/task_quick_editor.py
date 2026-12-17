@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from typing import Callable, Optional
 
 from PySide6.QtCore import QEvent, QModelIndex, QPoint, QRect, QStringListModel, Qt, QTimer
-from PySide6.QtGui import QColor, QFontDatabase, QKeySequence, QPalette, QShortcut, QTextCursor, QTextOption
+from PySide6.QtGui import QColor, QFontDatabase, QIcon, QKeySequence, QPalette, QPixmap, QShortcut, QTextCursor, QTextOption
 from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
@@ -32,6 +32,7 @@ from .keyboard_shortcuts import is_vi_navigation_chord, vi_navigation_sequences,
 from .task_text_editor import TaskTextEditor
 from .find_replace_bar import FindReplaceBar
 from .task_inspector_style import task_inspector_colors, task_source_location, task_label_color
+from .task_style import priority_brush
 
 
 def parse_date_shortcut(value: str, *, today: Optional[date] = None) -> str:
@@ -231,8 +232,11 @@ class TaskQuickEditor(QDialog):
         form.addRow("Status:", self.status)
 
         self.priority = QComboBox()
-        for level, label in enumerate(("None", "Low (!) ", "Medium (!!)", "High (!!!)")):
-            self.priority.addItem(label.strip(), level)
+        self.priority.addItem("None", 0)
+        for level, label in enumerate(("Low (!)", "Medium (!!)", "High (!!!)"), 1):
+            swatch = QPixmap(16, 16)
+            swatch.fill(priority_brush(level)["bg"])
+            self.priority.addItem(QIcon(swatch), label, level)
         self.priority.setCurrentIndex(max(0, min(int(item.get("priority") or 0), 3)))
         form.addRow("Priority:", self.priority)
 
