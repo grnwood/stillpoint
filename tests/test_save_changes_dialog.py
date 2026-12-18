@@ -80,8 +80,12 @@ def test_closing_the_confirmation_is_cancel(qapp):
     assert result == QMessageBox.Cancel
 
 
-@pytest.mark.parametrize("choice", [QMessageBox.Save, QMessageBox.Discard, QMessageBox.Cancel])
-def test_unsaved_task_prompt_supports_keyboard_choices(qtbot, choice):
+@pytest.mark.parametrize("keys,choice", [
+    ([], QMessageBox.Save),
+    ([Qt.Key_Tab], QMessageBox.Discard),
+    ([Qt.Key_Tab, Qt.Key_Backtab], QMessageBox.Save),
+])
+def test_unsaved_task_prompt_supports_keyboard_choices(qtbot, keys, choice):
     editor = TaskQuickEditor({"text": "Original"})
     qtbot.addWidget(editor)
     editor.text_edit.setPlainText("Changed")
@@ -92,11 +96,17 @@ def test_unsaved_task_prompt_supports_keyboard_choices(qtbot, choice):
             assert isinstance(box, SaveChangesDialog)
             QTest.qWait(20)
             assert box.testOption(QMessageBox.DontUseNativeDialog)
+            save = box.button(QMessageBox.Save)
+            forget = box.button(QMessageBox.Discard)
+            assert len(box.buttons()) == 2
+            assert save.text() == "Save changes"
+            assert forget.text() == "Forget changes"
+            assert box.button(QMessageBox.Cancel) is None
+            assert box.defaultButton() is save
+            assert save.hasFocus()
             target = box.button(choice)
-            for _ in range(len(box.buttons())):
-                if target.hasFocus():
-                    break
-                QTest.keyClick(QApplication.focusWidget(), Qt.Key_J)
+            for key in keys:
+                QTest.keyClick(QApplication.focusWidget(), key)
             assert target.hasFocus()
             QTest.keyClick(target, Qt.Key_Return)
         except BaseException as exc:
@@ -108,9 +118,44 @@ def test_unsaved_task_prompt_supports_keyboard_choices(qtbot, choice):
     if errors:
         editor.accept()
         raise errors[0]
-    if choice == QMessageBox.Cancel:
-        assert editor.isVisible()
-    else:
-        assert not editor.isVisible()
-        assert editor.result() == (QDialog.Accepted if choice == QMessageBox.Save else QDialog.Rejected)
+    assert not editor.isVisible()
+    assert editor.result() == (QDialog.Accepted if choice == QMessageBox.Save else QDialog.Rejected)
     editor.accept()
+
+
+@pytest.mark.parametrize("tab_to_forget", [False, True])
+def test_escape_dismisses_task_confirmation_and_keeps_editor_changes(qtbot, tab_to_forget):
+    editor = TaskQuickEditor({"text": "Original", "notes": "\tOriginal comment"})
+    qtbot.addWidget(editor)
+    editor.text_edit.load_task_text("Changed title")
+    editor.notes_edit.load_task_text("Changed comment")
+    changed = editor.values()
+    errors = []
+
+    def escape_prompt():
+        box = QApplication.activeModalWidget()
+        try:
+            assert isinstance(box, SaveChangesDialog)
+            QTest.qWait(20)
+            assert len(box.buttons()) == 2
+            save = box.button(QMessageBox.Save)
+            assert save.hasFocus()
+            if tab_to_forget:
+                QTest.keyClick(save, Qt.Key_Tab)
+                assert box.button(QMessageBox.Discard).hasFocus()
+            QTest.keyClick(QApplication.focusWidget(), Qt.Key_Escape)
+            assert not box.isVisible()
+            assert box.clickedButton() is None
+        except BaseException as error:
+            errors.append(error)
+            box.done(QMessageBox.Cancel)
+
+    QTimer.singleShot(0, escape_prompt)
+    editor.reject()
+    try:
+        assert not errors
+        assert editor.isVisible()
+        assert editor.result() == QDialog.Rejected
+        assert editor.values() == changed
+    finally:
+        editor.accept()

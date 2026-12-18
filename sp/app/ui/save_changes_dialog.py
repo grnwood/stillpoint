@@ -68,3 +68,30 @@ class SaveChangesDialog(QMessageBox):
                             selected.click()
                 return True
         return super().eventFilter(watched, event)
+
+
+class TaskSaveChangesDialog(SaveChangesDialog):
+    """The task editor's two explicit save-or-forget choices."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet("QPushButton:focus { border: 2px solid palette(highlight); }")
+
+    def eventFilter(self, watched, event):
+        if (event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
+                and event.key() == Qt.Key_Escape and not (event.modifiers() & ~Qt.KeypadModifier)):
+            event.accept()
+            if event.type() == QEvent.KeyPress and not event.isAutoRepeat():
+                self.done(QMessageBox.Cancel)
+            return True
+        return super().eventFilter(watched, event)
+
+    def showEvent(self, event):
+        save = self.button(QMessageBox.Save)
+        forget = self.button(QMessageBox.Discard)
+        if save is not None and forget is not None:
+            save.setText("Save changes")
+            forget.setText("Forget changes")
+            self.setDefaultButton(save)
+            self.setTabOrder(save, forget)
+        super().showEvent(event)

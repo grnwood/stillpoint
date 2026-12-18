@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -25,15 +26,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sp.app.ui.save_changes_dialog import SaveChangesDialog
+from sp.app import config
+from sp.app.ui.save_changes_dialog import TaskSaveChangesDialog
 from .date_insert_dialog import DateInsertDialog
 from .date_input import DateInputCompletion
 from .screen_positioning import clamp_popup_top_left, popup_available_geometry, fit_size_to_bounds
 from .keyboard_shortcuts import is_vi_navigation_chord, vi_navigation_sequences, shortcut_hint
-from .task_text_editor import TaskTextEditor
+from .task_text_editor import TaskTextEditor, flat_note_text
 from .find_replace_bar import FindReplaceBar
 from .task_inspector_style import task_inspector_colors, task_source_location, task_label_color, task_checkbox_color
 from .task_style import priority_brush
+from .theme import theme_value
 
 
 def parse_date_shortcut(value: str, *, today: Optional[date] = None) -> str:
@@ -153,8 +156,7 @@ class TaskQuickEditor(QDialog):
         self._has_destination = self.triage or self._destination_required
         self._focus_inputs: list[QWidget] = []
         self._combo_views: list[QWidget] = []
-        self._task_vi_edit_mode = not self._vi_mode or self.triage
-        self.task_mode_hint: Optional[QLabel] = None
+        self.notes_edit = None
         inspector = self._inspector_colors = task_inspector_colors(parent or self, vault_accent_color)
         self._accent_color = inspector.ACCENT
         self._label_color = task_label_color()
@@ -179,6 +181,16 @@ class TaskQuickEditor(QDialog):
         header = QLabel("▸ CAPTURE // PROCESS" if triage else "▸ TASK // EDIT")
         header.setObjectName("taskInspectorHeader")
         layout.addWidget(header)
+        self.font_zoom_out = QToolButton(self)
+        self.font_zoom_in = QToolButton(self)
+        for button, text, step, name in (
+            (self.font_zoom_out, "−", -1, "Decrease task editor font size"),
+            (self.font_zoom_in, "+", 1, "Increase task editor font size"),
+        ):
+            button.setText(text)
+            button.setAccessibleName(name)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(lambda _checked=False, delta=step: self._zoom_editor(delta))
         ancestors = self.item.get("ancestors") or []
         self.ancestry_label = QLabel(self)
         self.ancestry_label.setObjectName("taskAncestryPath")
@@ -231,18 +243,21 @@ class TaskQuickEditor(QDialog):
                 reason.setStyleSheet(f"color: {inspector.MUTED};")
                 form.addRow("", reason)
         else:
-            self.text_edit = TaskTextEditor(self)
-            notes = str(item.get("notes") or "")
-            self.text_edit.load_task_text(str(item.get("text") or "") + ("\n" + notes if notes else ""))
+            self.text_edit = TaskTextEditor(self, role="title")
+            self.text_edit.setAccessibleName("Task title")
+            self.text_edit.setPlaceholderText("What needs to be done?")
+            self.text_edit.load_task_text(str(item.get("text") or ""))
             self.text_edit.setLineWrapMode(QTextEdit.WidgetWidth)
             self.text_edit.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-            self.text_edit.setTabChangesFocus(False)
+            self.text_edit.setTabChangesFocus(True)
             self.text_edit.setTabStopDistance(self.text_edit.fontMetrics().horizontalAdvance(" ") * 4)
-            self.text_edit.setMinimumHeight(150)
-            self.text_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.MinimumExpanding)
+            self.text_edit.setMinimumHeight(64)
+            self.text_edit.setMaximumHeight(100)
+            self.text_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
             self.text_edit.cursorPositionChanged.connect(self._update_task_nav_cursor)
-            self.text_edit.viInsertModeChanged.connect(self._update_task_mode_hint)
-            self.text_edit.insertDateRequested.connect(self._insert_note_date)
+            self.text_edit.viInsertModeChanged.connect(self._update_vi_badge)
+            self.text_edit.insertDateRequested.connect(lambda: self._insert_note_date(self.text_edit))
+            self.text_edit.notesRequested.connect(self._focus_notes)
             self.task_checkbox = QToolButton(self)
             self.task_checkbox.setObjectName("taskCompletionCheckbox")
             self.task_checkbox.setCheckable(True)
@@ -258,27 +273,44 @@ class TaskQuickEditor(QDialog):
             task_layout.setSpacing(6)
             task_layout.addWidget(self.task_checkbox, 0, Qt.AlignTop)
             task_layout.addWidget(self.text_edit, 1)
-            form.addRow("Task\n+ Notes", task_field)
+            form.addRow("Task", task_field)
+            self.notes_edit = TaskTextEditor(self, role="notes")
+            self.notes_edit.setAccessibleName("Task notes")
+            self.notes_edit.setPlaceholderText("Add a comment or more context…")
+            self.notes_edit.setLineWrapMode(QTextEdit.WidgetWidth)
+            self.notes_edit.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+            self.notes_edit.setTabChangesFocus(True)
+            self._original_notes = str(item.get("notes") or "")
+            self._notes_display_original = self._notes_for_display(self._original_notes)
+            self.notes_edit.load_task_text(self._notes_display_original)
+            self._notes_display_original = self.notes_edit.task_text()
+            self.notes_edit.setMinimumHeight(115)
+            self.notes_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.MinimumExpanding)
+            self.notes_edit.cursorPositionChanged.connect(self._update_task_nav_cursor)
+            self.notes_edit.insertDateRequested.connect(lambda: self._insert_note_date(self.notes_edit))
+            notes_panel = QFrame(self)
+            notes_panel.setObjectName("taskNotesPanel")
+            notes_layout = QVBoxLayout(notes_panel)
+            notes_layout.setContentsMargins(48, 3, 0, 3)
+            notes_layout.addWidget(self.notes_edit)
+            form.addRow("Notes", notes_panel)
             self.task_text_error = QLabel("Enter a task on the first line before saving.")
             self.task_text_error.setStyleSheet(f"color: {inspector.ERROR};")
             self.task_text_error.setVisible(False)
             form.addRow("", self.task_text_error)
             self.find_bar = FindReplaceBar(self, palette_source=self.text_edit)
+            self._search_editor = self.text_edit
             self.find_bar.findNextRequested.connect(lambda query, backwards, sensitive:
-                self.text_edit.search_find_next(query, backwards=backwards, case_sensitive=sensitive))
-            self.find_bar.replaceRequested.connect(self.text_edit.search_replace_current)
+                self._search_editor.search_find_next(query, backwards=backwards, case_sensitive=sensitive))
+            self.find_bar.replaceRequested.connect(lambda replacement: self._search_editor.search_replace_current(replacement))
             self.find_bar.replaceAllRequested.connect(lambda query, replacement, sensitive:
-                self.text_edit.search_replace_all(query, replacement, case_sensitive=sensitive))
-            self.find_bar.closed.connect(self.text_edit.setFocus)
-            self.text_edit.findBarRequested.connect(lambda replace, backwards, query:
-                self.find_bar.show_bar(replace=replace, backwards=backwards, query=query))
+                self._search_editor.search_replace_all(query, replacement, case_sensitive=sensitive))
+            self.find_bar.closed.connect(lambda: self._search_editor.setFocus())
+            for field in (self.text_edit, self.notes_edit):
+                field.findBarRequested.connect(lambda replace, backwards, query, target=field:
+                    self._show_field_search(target, replace, backwards, query))
             form.addRow("", self.find_bar)
-            if self._vi_mode:
-                self.task_mode_hint = QLabel(self.text_edit)
-                self.task_mode_hint.setAccessibleName("Task editing mode")
-                self.task_mode_hint.setStyleSheet(f"color: {inspector.LABEL}; background: {inspector.SURFACE}; font-size: 11px; padding: 0 3px;")
-                self.task_mode_hint.setAttribute(Qt.WA_TransparentForMouseEvents)
-                self.text_edit.setViewportMargins(0, 0, 0, 18)
+            self.notes_edit.viInsertModeChanged.connect(self._update_vi_badge)
             self.outcome = None
         self._text_original_value = self._task_text()
 
@@ -385,13 +417,24 @@ class TaskQuickEditor(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.buttons.button(QDialogButtonBox.Save).setObjectName("taskInspectorSave")
-        footer = QHBoxLayout()
+        self.status_bar = QFrame(self)
+        self.status_bar.setObjectName("taskEditorStatusBar")
+        footer = QHBoxLayout(self.status_bar)
+        footer.setContentsMargins(0, 6, 0, 0)
         hint = QLabel(shortcut_hint("Ctrl-Enter saves"))
         hint.setObjectName("taskInspectorHint")
         footer.addWidget(hint)
         footer.addStretch()
+        self._vi_status_label = QLabel("INS", self.status_bar)
+        self._vi_status_label.setObjectName("viStatusLabel")
+        self._vi_status_label.setAccessibleName("Vi insert mode indicator")
+        self._vi_status_label.setToolTip("Shows when vi insert mode is active")
+        footer.addWidget(self._vi_status_label)
+        footer.addWidget(self.font_zoom_out)
+        footer.addWidget(self.font_zoom_in)
         footer.addWidget(self.buttons)
-        layout.addLayout(footer)
+        layout.addWidget(self.status_bar)
+        self._update_vi_badge()
 
         self._shortcuts = []
         for sequence in ("Ctrl+Return", "Ctrl+Enter", "Meta+Return", "Meta+Enter"):
@@ -403,11 +446,12 @@ class TaskQuickEditor(QDialog):
             focus_destination.activated.connect(self.destination.setFocus)
             self._shortcuts.append(focus_destination)
         if not self.triage:
-            for sequence in ("Ctrl+D", "Meta+D"):
-                shortcut = QShortcut(QKeySequence(sequence), self.text_edit)
-                shortcut.setContext(Qt.WidgetShortcut)
-                shortcut.activated.connect(self._insert_note_date)
-                self._shortcuts.append(shortcut)
+            for field in (self.text_edit, self.notes_edit):
+                for sequence in ("Ctrl+D", "Meta+D"):
+                    shortcut = QShortcut(QKeySequence(sequence), field)
+                    shortcut.setContext(Qt.WidgetShortcut)
+                    shortcut.activated.connect(lambda target=field: self._insert_note_date(target))
+                    self._shortcuts.append(shortcut)
         for sequence, direction in (("Ctrl+Shift+J", 1), ("Ctrl+Shift+K", -1)):
             shortcut = QShortcut(QKeySequence(sequence), self)
             shortcut.activated.connect(lambda step=direction: self._handle_vi_focus_or_dropdown(step)
@@ -428,6 +472,8 @@ class TaskQuickEditor(QDialog):
             self._shortcuts.extend([destination_next, destination_previous])
 
         self._focus_inputs = [self.text_edit]
+        if self.notes_edit is not None:
+            self._focus_inputs.append(self.notes_edit)
         if self.outcome is not None:
             self._focus_inputs.append(self.outcome)
         self._focus_inputs.extend(
@@ -454,17 +500,47 @@ class TaskQuickEditor(QDialog):
 
         if self._vi_mode and not self.triage:
             self._set_task_vi_edit_mode(False)
+            self._set_task_vi_edit_mode(False, editor=self.notes_edit)
 
         focus_map = {
             "text": self.text_edit,
+            "notes": self.notes_edit,
             "tags": self.tags,
             "destination": self.destination,
             "due": self.due,
             "start": self.start,
         }
         initial = focus_map.get(focus_field or "text", self.text_edit)
+        default_size = self.text_edit.font().pointSize()
+        self.editor_font_size = config.load_panel_font_size("task_editor_font_size", max(6, default_size))
+        self._apply_editor_font_size()
         (initial if initial in self._focus_inputs else self.text_edit).setFocus()
+        self._update_vi_badge()
         self._initial_edit_state = self._edit_state()
+
+    def _zoom_editor(self, delta):
+        self.editor_font_size = max(6, min(32, self.editor_font_size + delta))
+        config.save_panel_font_size("task_editor_font_size", self.editor_font_size)
+        self._apply_editor_font_size()
+
+    def _apply_editor_font_size(self):
+        for field in (self.text_edit, self.notes_edit):
+            if field is None:
+                continue
+            if isinstance(field, TaskTextEditor):
+                if field.font().pointSize() != self.editor_font_size:
+                    field.set_font_point_size(self.editor_font_size)
+            else:
+                font = field.font()
+                font.setPointSize(self.editor_font_size)
+                field.setFont(font)
+            field.setTabStopDistance(field.fontMetrics().horizontalAdvance(" ") * 4)
+        if not self.triage:
+            self.text_edit.setMaximumHeight(max(64, self.text_edit.fontMetrics().lineSpacing() * 2 + 22))
+        self.font_zoom_out.setEnabled(self.editor_font_size > 6)
+        self.font_zoom_in.setEnabled(self.editor_font_size < 32)
+        self.font_zoom_out.setToolTip(f"Decrease task editor font size ({self.editor_font_size} pt)")
+        self.font_zoom_in.setToolTip(f"Increase task editor font size ({self.editor_font_size} pt)")
 
     @staticmethod
     def _configure_completer(completer: QCompleter) -> None:
@@ -482,6 +558,8 @@ class TaskQuickEditor(QDialog):
                 border: 1px solid {inspector.ACCENT};
             }}
             QDialog#taskQuickEditor QLabel {{ color: {inspector.TEXT}; background: transparent; border: none; }}
+            QFrame#taskNotesPanel {{ border: none; border-left: 2px solid {inspector.DIVIDER}; }}
+            QFrame#taskEditorStatusBar {{ border: none; border-top: 1px solid {inspector.DIVIDER}; }}
             QDialog#taskQuickEditor QLabel#taskInspectorHeader {{ color: {self._label_color}; font-size: 12px; font-weight: bold; padding: 3px 0 7px; }}
             QDialog#taskQuickEditor QLabel#taskAncestryPath {{ color: {inspector.MUTED}; font-size: 11px; padding-bottom: 3px; }}
             QDialog#taskQuickEditor QLabel#taskInspectorKey {{ color: {self._label_color}; font-size: 11px; padding-top: 7px; }}
@@ -534,52 +612,85 @@ class TaskQuickEditor(QDialog):
 
     def _task_text(self):
         if isinstance(self.text_edit, TaskTextEditor):
-            return self.text_edit.task_text()
+            title = self.text_edit.task_text()
+            notes = self._notes_text()
+            return title + ("\n" + notes if notes else "")
         return self.text_edit.toPlainText()
 
-    def _set_task_vi_edit_mode(self, editing: bool, *, append: bool = False) -> None:
+    @staticmethod
+    def _notes_for_display(notes):
+        return flat_note_text(notes)
+
+    def _notes_text(self):
+        display = self.notes_edit.task_text()
+        if display == self._notes_display_original:
+            return self._original_notes
+        return "\n".join("\t" + line if line.strip() else "" for line in flat_note_text(display).split("\n"))
+
+    def _focus_notes(self, pasted=""):
+        if pasted:
+            cursor = self.notes_edit.textCursor()
+            cursor.movePosition(QTextCursor.End)
+            cursor.insertText(("\n" if self.notes_edit.task_text() else "") + self._notes_for_display(pasted))
+            self.notes_edit.setTextCursor(cursor)
+        self.notes_edit.setFocus()
+        self._set_task_vi_edit_mode(bool(pasted) or not self.notes_edit.task_text().strip(), editor=self.notes_edit)
+
+    def _show_field_search(self, field, replace, backwards, query):
+        self._search_editor = field
+        self.find_bar.show_bar(replace=replace, backwards=backwards, query=query)
+
+    def _set_task_vi_edit_mode(self, editing: bool, *, append: bool = False, editor=None) -> None:
         if not self._vi_mode or self.triage:
             return
-        self.text_edit.set_vi_mode_enabled(True)
-        self.text_edit._vi_pending_activation = False
+        editor = editor or self.text_edit
+        editor.set_vi_mode_enabled(True)
+        editor._vi_pending_activation = False
         if append and editing:
-            cursor = self.text_edit.textCursor()
+            cursor = editor.textCursor()
             cursor.movePosition(QTextCursor.Right)
-            self.text_edit.setTextCursor(cursor)
+            editor.setTextCursor(cursor)
         if editing:
-            self.text_edit._enter_vi_insert_mode()
+            editor._enter_vi_insert_mode()
         else:
-            self.text_edit._enter_vi_navigation_mode(force_emit=True)
-        self.text_edit.setViewportMargins(0, 0, 0, 18)
+            editor._enter_vi_navigation_mode(force_emit=True)
 
-    def _update_task_mode_hint(self, editing):
-        self._task_vi_edit_mode = bool(editing)
-        if self.task_mode_hint is not None:
-            self.task_mode_hint.setText("INSERT" if editing else "NAV")
-            self._position_task_mode_hint()
-
-    def _position_task_mode_hint(self):
-        if self.task_mode_hint is not None:
-            self.task_mode_hint.adjustSize()
-            self.task_mode_hint.move(self.text_edit.width() - self.task_mode_hint.width() - 7,
-                                     self.text_edit.height() - self.task_mode_hint.height() - 3)
-            self.task_mode_hint.raise_()
+    def _update_vi_badge(self, *_args):
+        if not hasattr(self, "_vi_status_label"):
+            return
+        self._vi_status_label.setVisible(self._vi_mode and not self.triage)
+        field = self.focusWidget()
+        editing = field in (self.text_edit, self.notes_edit) and bool(getattr(field, "_vi_insert_mode", False))
+        style = (
+            f"border: 1px solid {theme_value('main_window.badge.border', '#666666')}; "
+            "padding: 2px 6px; border-radius: 3px;"
+        )
+        if editing:
+            style += (
+                f"background-color: {theme_value('main_window.vi_badge.active_bg', '#ffd54d')}; "
+                f"color: {theme_value('main_window.vi_badge.active_text', '#000000')};"
+            )
+        else:
+            style += "background-color: transparent;"
+        self._vi_status_label.setStyleSheet(style)
 
     def _update_task_nav_cursor(self) -> None:
-        if isinstance(self.text_edit, TaskTextEditor):
-            self.text_edit._maybe_update_vi_cursor()
+        for field in (self.text_edit, self.notes_edit):
+            if isinstance(field, TaskTextEditor):
+                field._maybe_update_vi_cursor()
 
-    def _handle_task_vi_key(self, event) -> bool:
+    def _handle_task_vi_key(self, event, editor=None) -> bool:
         if not self._vi_mode or self.triage or event.key() != Qt.Key_Escape:
             return False
-        if self.text_edit._pending_task_delete:
-            self.text_edit._pending_task_delete = False
-        elif self.text_edit._vi_pending_prefix:
-            self.text_edit._clear_vi_prefix()
-        elif self.text_edit._vi_insert_mode:
-            self._set_task_vi_edit_mode(False)
-        elif self.text_edit.textCursor().positionInBlock() > 0:
-            self.text_edit._move_to_line_start_on_escape()
+        editor = editor or self.text_edit
+        if editor._pending_task_delete:
+            editor._pending_task_delete = False
+        elif editor._vi_pending_prefix:
+            editor._clear_vi_prefix()
+        elif editor._vi_insert_mode:
+            self._set_task_vi_edit_mode(False, editor=editor)
+        elif editor.textCursor().positionInBlock() > 0:
+            editor._move_to_line_start_on_escape()
         else:
             self.reject()
         event.accept()
@@ -619,19 +730,20 @@ class TaskQuickEditor(QDialog):
                 target.setFocus()
                 target.selectAll()
 
-    def _insert_note_date(self):
-        cursor = self.text_edit.textCursor()
-        anchor = self.text_edit.viewport().mapToGlobal(self.text_edit.cursorRect().bottomRight())
+    def _insert_note_date(self, field=None):
+        field = field or self.text_edit
+        cursor = field.textCursor()
+        anchor = field.viewport().mapToGlobal(field.cursorRect().bottomRight())
         picker = DateInsertDialog(self, anchor_pos=anchor, accept_on_double_click=True,
             accept_on_enter=True, allow_nav_keys=True, use_vi_keys=self._vi_mode,
             keep_edit_focus=True, vault_accent_color=self._accent_color)
         if picker.exec() == QDialog.Accepted:
             text = picker.selected_date_text()
             if text:
-                self._set_task_vi_edit_mode(True)
+                self._set_task_vi_edit_mode(True, editor=field)
                 cursor.insertText(text)
-                self.text_edit.setTextCursor(cursor)
-        self.text_edit.setFocus()
+                field.setTextCursor(cursor)
+        field.setFocus()
 
     def _complete_tag(self, _text: str) -> None:
         self._tags_dirty = self.tags.text() != self._tags_original_value
@@ -800,22 +912,22 @@ class TaskQuickEditor(QDialog):
                 self._reset_combo(combo)
                 return True
             return False
-        if watched is self.text_edit:
-            changed = self._task_text() != self._text_original_value
+        if watched in (self.text_edit, self.notes_edit):
+            original = (self._notes_display_original if watched is self.notes_edit else
+                        str(self.item.get("text") or ""))
+            current = watched.task_text() if isinstance(watched, TaskTextEditor) else watched.toPlainText()
+            changed = current != original
             if changed:
-                cursor_position = min(
-                    self.text_edit.textCursor().position(),
-                    len(self._text_original_value),
-                )
-                if isinstance(self.text_edit, TaskTextEditor):
-                    self.text_edit.load_task_text(self._text_original_value)
+                cursor_position = min(watched.textCursor().position(), len(original))
+                if isinstance(watched, TaskTextEditor):
+                    watched.load_task_text(original)
                 else:
-                    self.text_edit.setPlainText(self._text_original_value)
-                cursor = self.text_edit.textCursor()
+                    watched.setPlainText(original)
+                cursor = watched.textCursor()
                 cursor.setPosition(cursor_position)
-                self.text_edit.setTextCursor(cursor)
+                watched.setTextCursor(cursor)
                 if self._vi_mode and not self.triage:
-                    self._set_task_vi_edit_mode(False)
+                    self._set_task_vi_edit_mode(False, editor=watched)
                 return True
             return False
         if watched is self.tags:
@@ -869,6 +981,13 @@ class TaskQuickEditor(QDialog):
         self._cycle_editor_focus(direction)
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Tab, Qt.Key_Backtab)):
+            backwards = event.key() == Qt.Key_Backtab or bool(event.modifiers() & Qt.ShiftModifier)
+            if (watched is self.notes_edit or (not self.triage and (
+                    (watched is self.text_edit and not backwards) or (watched is self.status and backwards)))):
+                self._cycle_editor_focus(-1 if backwards else 1)
+                event.accept()
+                return True
         if ((watched in self._focus_inputs or watched in self._combo_views
                 or watched in getattr(self, "_completion_views", []))
                 and event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
@@ -892,11 +1011,14 @@ class TaskQuickEditor(QDialog):
                 else:
                     self._cycle_editor_focus(direction)
             return True
-        if watched is self.text_edit and event.type() == QEvent.Resize:
-            self._position_task_mode_hint()
         if watched in self._focus_inputs and event.type() == QEvent.FocusIn:
             self._last_focus_input = watched
-        if watched is self.text_edit and event.type() in (QEvent.FocusIn, QEvent.FocusOut):
+            if not self.triage and watched in (self.text_edit, self.notes_edit):
+                self._search_editor = watched
+            self._update_vi_badge()
+        if watched in self._focus_inputs and event.type() == QEvent.FocusOut:
+            QTimer.singleShot(0, self._update_vi_badge)
+        if watched in (self.text_edit, self.notes_edit) and event.type() in (QEvent.FocusIn, QEvent.FocusOut):
             QTimer.singleShot(0, self._update_task_nav_cursor)
         if (watched in self._focus_inputs or watched in self._combo_views) and event.type() == QEvent.KeyPress:
             key = event.key()
@@ -923,13 +1045,13 @@ class TaskQuickEditor(QDialog):
                     self._reset_tags()
                 elif watched is self.destination and self._destination_completer.popup().isVisible():
                     self._reset_destination()
-                elif watched is self.text_edit and self._handle_task_vi_key(event):
+                elif watched in (self.text_edit, self.notes_edit) and self._handle_task_vi_key(event, watched):
                     return True
                 else:
                     self.reject()
                 event.accept()
                 return True
-            if watched is self.text_edit and self._handle_task_vi_key(event):
+            if watched in (self.text_edit, self.notes_edit) and self._handle_task_vi_key(event, watched):
                 return True
             if watched in (self.start, self.due) and key in (Qt.Key_Return, Qt.Key_Enter) and not event.modifiers():
                 picker = self.start_picker if watched is self.start else self.due_picker
@@ -939,7 +1061,7 @@ class TaskQuickEditor(QDialog):
             if key == Qt.Key_Escape and self._restore_focused_field(watched):
                 event.accept()
                 return True
-            if watched is self.text_edit and key == Qt.Key_Escape:
+            if watched in (self.text_edit, self.notes_edit) and key == Qt.Key_Escape:
                 self.reject()
                 event.accept()
                 return True
@@ -958,7 +1080,7 @@ class TaskQuickEditor(QDialog):
                     self._reset_combo(watched)
                     event.accept()
                     return True
-            if watched is self.text_edit and key in (Qt.Key_Up, Qt.Key_Down) and not event.modifiers():
+            if watched in (self.text_edit, self.notes_edit) and key in (Qt.Key_Up, Qt.Key_Down) and not event.modifiers():
                 return False
             completion_popup_open = (
                 (watched is self.tags and self._tag_completer.popup().isVisible())
@@ -1104,9 +1226,9 @@ class TaskQuickEditor(QDialog):
     def reject(self) -> None:
         if (not self.triage and hasattr(self, "_initial_edit_state")
                 and self._edit_state() != self._initial_edit_state):
-            choice = SaveChangesDialog.question(
+            choice = TaskSaveChangesDialog.question(
                 self, "Unsaved task edits", "Save changes to this task?",
-                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+                QMessageBox.Save | QMessageBox.Discard, QMessageBox.Save)
             if choice == QMessageBox.Save:
                 self.accept()
                 return

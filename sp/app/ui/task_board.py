@@ -687,6 +687,8 @@ class TaskBoardWindow(QMainWindow):
         self.vault_root = vault_root
         self._appearance_signature = None
         self._sync_appearance()
+        self._base_card_font_size = max(6, self.font().pointSize() if self.font().pointSize() > 0 else 12)
+        self.card_font_size = config.load_panel_font_size("task_board_card_font_size", self._base_card_font_size)
         self.stages = config.load_task_board_stages()
         self.tasks: dict[str, dict] = {}
         self._task_lanes: dict[str, int] = {}
@@ -776,6 +778,16 @@ class TaskBoardWindow(QMainWindow):
         refresh_button = QPushButton("Refresh")
         refresh_button.clicked.connect(self.refresh)
         toolbar.addWidget(refresh_button)
+        self.card_zoom_out = QToolButton()
+        self.card_zoom_in = QToolButton()
+        for button, text, step, name in (
+            (self.card_zoom_out, "−", -1, "Decrease card font size"),
+            (self.card_zoom_in, "+", 1, "Increase card font size"),
+        ):
+            button.setText(text)
+            button.setAccessibleName(name)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(lambda _checked=False, delta=step: self._zoom_cards(delta))
         self.show_done = QCheckBox("Show done")
         self.show_done.setChecked(config.load_task_board_show_done())
         self.show_done.setToolTip("Load and show completed tasks")
@@ -793,6 +805,9 @@ class TaskBoardWindow(QMainWindow):
         self.hint.setWordWrap(True)
         hint_row = QHBoxLayout()
         hint_row.addWidget(self.hint, 1)
+        hint_row.addWidget(QLabel("Cards"))
+        hint_row.addWidget(self.card_zoom_out)
+        hint_row.addWidget(self.card_zoom_in)
         hint_row.addWidget(self.show_done)
         layout.addLayout(hint_row)
         self.scroll = QScrollArea()
@@ -1154,6 +1169,29 @@ class TaskBoardWindow(QMainWindow):
             self.lists.append(task_list)
         self._sync_column_date_buttons()
         self._sync_done_column()
+        self._apply_card_font_size()
+
+    def _zoom_cards(self, delta):
+        self.card_font_size = max(6, min(32, self.card_font_size + delta))
+        config.save_panel_font_size("task_board_card_font_size", self.card_font_size)
+        self._apply_card_font_size()
+
+    def _apply_card_font_size(self):
+        font = QFont(self.font())
+        font.setPointSize(self.card_font_size)
+        width = max(180, round(230 * self.card_font_size / self._base_card_font_size))
+        for cards in self.lists:
+            cards.setFont(font)
+            cards.parentWidget().setMinimumWidth(width)
+            for row in range(cards.count()):
+                item = cards.item(row)
+                item.setSizeHint(cards.card_size(item.data(Qt.UserRole)))
+            cards.updateGeometry()
+            cards.viewport().update()
+        self.card_zoom_out.setEnabled(self.card_font_size > 6)
+        self.card_zoom_in.setEnabled(self.card_font_size < 32)
+        self.card_zoom_out.setToolTip(f"Decrease card font size ({self.card_font_size} pt)")
+        self.card_zoom_in.setToolTip(f"Increase card font size ({self.card_font_size} pt)")
 
     def _column_date_filter_button(self, key: str, label: str) -> QToolButton:
         button = QToolButton()
@@ -1362,6 +1400,8 @@ class TaskBoardWindow(QMainWindow):
                 self._sync_column_date_buttons()
             self._vault_accent_color = accent
             self._appearance_signature = signature
+            if hasattr(self, "lists"):
+                self._apply_card_font_size()
 
     def _poll(self):
         self._sync_appearance()

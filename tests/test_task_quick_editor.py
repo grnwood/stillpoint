@@ -29,6 +29,130 @@ def test_task_editor_save_hint_names_the_platform_modifier(qtbot, monkeypatch, s
     assert editor.findChild(QLabel, "taskInspectorHint").text() == expected
 
 
+@pytest.mark.parametrize("triage", [False, True])
+def test_task_font_zoom_preserves_buffer_and_restores_after_cancel(qtbot, monkeypatch, tmp_path, triage):
+    from PySide6.QtGui import QTextCursor
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    config.save_panel_font_size("task_editor_font_size", 12)
+    config.save_panel_font_size("task_board_card_font_size", 17)
+    task = {"text": "Task title", "notes": "\tIndented note with **emphasis**"}
+    editor = TaskQuickEditor(task, triage=triage)
+    qtbot.addWidget(editor)
+    original = editor.values()
+    cursor = editor.text_edit.textCursor()
+    cursor.setPosition(1)
+    cursor.setPosition(4, QTextCursor.KeepAnchor)
+    editor.text_edit.setTextCursor(cursor)
+    QTest.mouseClick(editor.font_zoom_in, Qt.LeftButton)
+    QTest.mouseClick(editor.font_zoom_in, Qt.LeftButton)
+    QTest.mouseClick(editor.font_zoom_out, Qt.LeftButton)
+    assert editor.text_edit.font().pointSize() == 13
+    if not triage:
+        assert editor.notes_edit.font().pointSize() == 13
+    assert editor.text_edit.textCursor().anchor() == 1
+    assert editor.text_edit.textCursor().position() == 4
+    assert editor.values() == original
+    assert editor._edit_state() == editor._initial_edit_state
+    editor.reject()
+    reopened = TaskQuickEditor(task, triage=triage)
+    qtbot.addWidget(reopened)
+    assert reopened.text_edit.font().pointSize() == 13
+    if not triage:
+        assert reopened.notes_edit.font().pointSize() == 13
+    if not triage:
+        assert reopened.text_edit.highlighter._base_font_size == 13
+    assert reopened.values() == original
+    assert config.load_panel_font_size("task_board_card_font_size") == 17
+
+
+@pytest.mark.parametrize("indent", ["\t", "    "])
+def test_task_and_notes_are_separate_and_roundtrip_existing_indent(qtbot, indent):
+    notes = indent + "First comment\n" + indent + "\tNested comment\n\n" + indent + "Last comment"
+    editor = TaskQuickEditor({"text": "Task title", "notes": notes})
+    qtbot.addWidget(editor)
+    assert editor.text_edit.toPlainText() == "Task title"
+    assert editor.notes_edit.toPlainText() == "First comment\nNested comment\n\nLast comment"
+    assert editor.notes_edit.mapTo(editor, QPoint()).x() > editor.text_edit.mapTo(editor, QPoint()).x()
+    assert editor.notes_edit.mapTo(editor, QPoint()).y() > editor.text_edit.mapTo(editor, QPoint()).y()
+    editor.text_edit.load_task_text("Renamed task")
+    assert editor.values()["notes"] == notes
+    editor.notes_edit.load_task_text("First comment\n\tNested comment\n\nUpdated comment")
+    values = editor.values()
+    assert values["text"] == "Renamed task"
+    assert values["notes"] == "\tFirst comment\n\tNested comment\n\n\tUpdated comment"
+    assert values["expected_notes"] == notes
+
+
+def test_separate_task_notes_save_as_indented_markdown_without_changing_child_tasks(qtbot, tmp_path):
+    from sp.app.task_mutations import TaskMutationTarget, task_editor_notes, mutate_task
+    page = tmp_path / "Page" / "Page.md"
+    page.parent.mkdir()
+    content = "\t- [ ] Parent\n\t\tOriginal note\n\t\t- [ ] Child\n\t\t\tChild note\n- [ ] Sibling\n"
+    page.write_text(content)
+    target = TaskMutationTarget("/Page/Page.md", 1, "Parent", "todo")
+    editor = TaskQuickEditor({"text": "Parent", "notes": task_editor_notes(content, target)})
+    qtbot.addWidget(editor)
+    editor.notes_edit.load_task_text("A comment\n\tMore detail")
+    values = editor.values()
+    mutate_task(tmp_path, target, text=values["text"], notes=values["notes"], expected_notes=values["expected_notes"])
+    assert page.read_text() == "\t- [ ] Parent\n\t\tA comment\n\t\tMore detail\n\t\t- [ ] Child\n\t\t\tChild note\n- [ ] Sibling\n"
+
+
+@pytest.mark.parametrize("vi_mode", [False, True])
+def test_notes_tab_moves_focus_without_adding_indentation(qtbot, qapp, vi_mode):
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tA comment"}, vi_mode=vi_mode)
+    qtbot.addWidget(editor)
+    editor.notes_edit.setFocus()
+    if vi_mode:
+        QTest.keyClick(editor.notes_edit, Qt.Key_I)
+    QTest.keyClick(editor.notes_edit, Qt.Key_Tab)
+    assert editor.status.hasFocus()
+    assert editor.notes_edit.toPlainText() == "A comment"
+    assert editor.values()["notes"] == "\tA comment"
+    QTest.keyClick(editor.status, Qt.Key_Tab, Qt.ShiftModifier)
+    assert editor.notes_edit.hasFocus()
+    QTest.keyClick(editor.notes_edit, Qt.Key_Tab, Qt.ShiftModifier)
+    assert editor.text_edit.hasFocus()
+
+
+@pytest.mark.parametrize("mime_type", ["text/plain", "text/markdown", "application/x-stillpoint-markdown"])
+@pytest.mark.parametrize("vi_paste", [False, True])
+def test_notes_paste_flattens_extra_indents_and_internal_tabs(qtbot, qapp, mime_type, vi_paste):
+    from PySide6.QtCore import QMimeData
+    text = "\tFirst comment\n\t\tSecond\tcomment\n    Third comment"
+    mime = QMimeData()
+    mime.setData(mime_type, text.encode())
+    editor = TaskQuickEditor({"text": "Task"}, vi_mode=vi_paste)
+    qtbot.addWidget(editor)
+    editor.notes_edit.setFocus()
+    if vi_paste:
+        qapp.clipboard().setMimeData(mime)
+        QTest.keyClick(editor.notes_edit, Qt.Key_P)
+    else:
+        editor.notes_edit.insertFromMimeData(mime)
+    assert editor.notes_edit.toPlainText().rstrip("\n") == "First comment\nSecond comment\nThird comment"
+    assert editor.values()["notes"] == "\tFirst comment\n\tSecond comment\n\tThird comment"
+
+
+def test_enter_and_multiline_paste_from_title_go_to_notes(qtbot, qapp):
+    from PySide6.QtCore import QMimeData
+    editor = TaskQuickEditor({"text": "Call Sarah"})
+    qtbot.addWidget(editor)
+    editor.text_edit.setFocus()
+    QTest.keyClick(editor.text_edit, Qt.Key_Return)
+    assert editor.notes_edit.hasFocus()
+    QTest.keyClicks(editor.notes_edit, "A comment")
+    assert editor.values()["text"] == "Call Sarah"
+    assert editor.values()["notes"] == "\tA comment"
+    editor.text_edit.selectAll()
+    mime = QMimeData()
+    mime.setText("Call Bob\n\tAnother comment")
+    editor.text_edit.insertFromMimeData(mime)
+    assert editor.notes_edit.hasFocus()
+    assert editor.values()["text"] == "Call Bob"
+    assert editor.values()["notes"] == "\tA comment\n\tAnother comment"
+
+
 @pytest.mark.parametrize("status,symbol", [("todo", "☐"), ("done", "☑")])
 def test_completion_checkbox_tracks_status_without_editing_task_text(qtbot, status, symbol):
     editor = TaskQuickEditor({"text": "Task title", "notes": "\tA note", "status": status})
@@ -125,7 +249,7 @@ def test_command_shift_j_k_cycle_fields_in_visual_order(qtbot, qapp, vi_mode):
     editor = TaskQuickEditor({"text": "alpha beta"}, vi_mode=vi_mode)
     qtbot.addWidget(editor)
     editor.text_edit.setFocus()
-    fields = [editor.text_edit, editor.status, editor.priority, editor.start,
+    fields = [editor.text_edit, editor.notes_edit, editor.status, editor.priority, editor.start,
               editor.due, editor.tags]
     for field in fields[1:] + fields[:1]:
         QTest.keyClick(editor.focusWidget(), Qt.Key_J, Qt.ControlModifier | Qt.ShiftModifier)
@@ -163,30 +287,86 @@ def test_vi_escape_keeps_inserted_text_and_indicator_inside_box(qtbot, qapp):
     assert editor.text_edit.textCursor().position() == position
     assert editor.text_edit.toPlainText() == changed
     assert not editor.text_edit._vi_insert_mode
-    assert editor.task_mode_hint.parent() is editor.text_edit
-    assert editor.task_mode_hint.text() == "NAV"
-    assert editor.text_edit.rect().contains(editor.task_mode_hint.geometry())
+    assert editor._vi_status_label.parent() is editor.status_bar
+    assert editor._vi_status_label.text() == "INS"
+    assert "background-color: transparent" in editor._vi_status_label.styleSheet()
     QTest.keyClick(editor.text_edit, Qt.Key_Escape)
     assert editor.text_edit.textCursor().positionInBlock() == 0
     assert editor.isVisible()
 
 
-@pytest.mark.parametrize("keys", [(Qt.Key_D, Qt.Key_D), (Qt.Key_Delete,), (Qt.Key_Backspace,)])
+@pytest.mark.parametrize("field_name", ["text_edit", "notes_edit"])
+@pytest.mark.parametrize("position", [0, 3, 100])
+def test_backspace_in_navigation_mode_does_not_clear_task_or_notes(qtbot, field_name, position):
+    editor = TaskQuickEditor({"text": "Task title", "notes": "\tA comment"}, vi_mode=True)
+    qtbot.addWidget(editor)
+    field = getattr(editor, field_name)
+    field.setFocus()
+    cursor = field.textCursor()
+    cursor.setPosition(min(position, len(field.toPlainText())))
+    field.setTextCursor(cursor)
+    original = editor.values()
+    QTest.keyClick(field, Qt.Key_Backspace)
+    assert editor.values() == original
+    assert not field._vi_insert_mode
+
+
+@pytest.mark.parametrize("vi_mode", [False, True])
+@pytest.mark.parametrize("field_name,expected", [("text_edit", "Tas title"), ("notes_edit", "Coment")])
+def test_backspace_in_edit_mode_deletes_only_one_character(qtbot, vi_mode, field_name, expected):
+    editor = TaskQuickEditor({"text": "Task title", "notes": "\tComment"}, vi_mode=vi_mode)
+    qtbot.addWidget(editor)
+    field = getattr(editor, field_name)
+    field.setFocus()
+    if vi_mode:
+        QTest.keyClick(field, Qt.Key_I)
+    cursor = field.textCursor()
+    cursor.setPosition(4)
+    field.setTextCursor(cursor)
+    QTest.keyClick(field, Qt.Key_Backspace)
+    assert field.toPlainText() == expected
+    assert editor.values()["notes" if field_name == "text_edit" else "text"] == (
+        "\tComment" if field_name == "text_edit" else "Task title")
+
+
+@pytest.mark.parametrize("vi_mode", [False, True])
+def test_title_tab_moves_to_notes_and_pasted_tabs_become_spaces(qtbot, vi_mode):
+    from PySide6.QtCore import QMimeData
+    editor = TaskQuickEditor({"text": "Task title", "notes": "\tComment"}, vi_mode=vi_mode)
+    qtbot.addWidget(editor)
+    editor.text_edit.setFocus()
+    if vi_mode:
+        QTest.keyClick(editor.text_edit, Qt.Key_I)
+    editor.text_edit.selectAll()
+    QTest.keyClick(editor.text_edit, Qt.Key_Tab)
+    assert editor.notes_edit.hasFocus()
+    assert editor.values()["text"] == "Task title"
+    QTest.keyClick(editor.notes_edit, Qt.Key_Tab, Qt.ShiftModifier)
+    assert editor.text_edit.hasFocus()
+    assert editor.values()["text"] == "Task title"
+    mime = QMimeData()
+    mime.setText("Changed\ttitle")
+    editor.text_edit.insertFromMimeData(mime)
+    assert editor.values()["text"] == "Changed title"
+    assert editor.values()["notes"] == "\tComment"
+
+
+@pytest.mark.parametrize("keys", [(Qt.Key_D, Qt.Key_D), (Qt.Key_Delete,)])
 @pytest.mark.parametrize("line", [1, 2])
 def test_vi_delete_removes_current_note_line_and_can_undo(qtbot, keys, line):
     notes = "\tA long note " + "wrapped text " * 60 + "\n\tLast note"
     editor = TaskQuickEditor({"text": "Task", "notes": notes}, vi_mode=True)
     qtbot.addWidget(editor)
-    editor.text_edit.setFocus()
-    cursor = editor.text_edit.textCursor()
-    cursor.setPosition(editor.text_edit.document().findBlockByNumber(line).position() + 2)
-    editor.text_edit.setTextCursor(cursor)
+    editor.notes_edit.setFocus()
+    cursor = editor.notes_edit.textCursor()
+    cursor.setPosition(editor.notes_edit.document().findBlockByNumber(line - 1).position() + 2)
+    editor.notes_edit.setTextCursor(cursor)
     for key in keys:
-        QTest.keyClick(editor.text_edit, key)
+        QTest.keyClick(editor.notes_edit, key)
     expected_notes = "\tLast note" if line == 1 else notes.split("\n")[0]
     assert editor.values()["text"] == "Task"
     assert editor.values()["notes"] == expected_notes
-    QTest.keyClick(editor.text_edit, Qt.Key_U)
+    QTest.keyClick(editor.notes_edit, Qt.Key_U)
     assert editor.values()["notes"] == notes
 
 
@@ -206,22 +386,22 @@ def test_task_editor_keeps_markdown_links_when_deleting_and_undoing_notes(qtbot)
     editor = TaskQuickEditor({"text": "Task", "notes": notes}, vi_mode=True)
     qtbot.addWidget(editor)
     assert editor.values()["notes"] == notes
-    cursor = editor.text_edit.textCursor()
-    cursor.setPosition(editor.text_edit.document().findBlockByNumber(1).position())
-    editor.text_edit.setTextCursor(cursor)
-    QTest.keyClicks(editor.text_edit, "dd")
+    cursor = editor.notes_edit.textCursor()
+    cursor.setPosition(0)
+    editor.notes_edit.setTextCursor(cursor)
+    QTest.keyClicks(editor.notes_edit, "dd")
     assert editor.values()["notes"] == "\tKeep this"
-    QTest.keyClick(editor.text_edit, Qt.Key_U)
+    QTest.keyClick(editor.notes_edit, Qt.Key_U)
     assert editor.values()["notes"] == notes
 
 
 def test_task_editor_vi_search_opens_find_and_replaces_within_task(qtbot):
     editor = TaskQuickEditor({"text": "Task", "notes": "\tOld note"}, vi_mode=True)
     qtbot.addWidget(editor)
-    QTest.keyClick(editor.text_edit, Qt.Key_Slash)
+    QTest.keyClick(editor.notes_edit, Qt.Key_Slash)
     assert editor.find_bar.isVisible()
-    assert editor.text_edit.search_find_next("Old")
-    assert editor.text_edit.search_replace_current("New")
+    assert editor.notes_edit.search_find_next("Old")
+    assert editor.notes_edit.search_replace_current("New")
     assert editor.values()["notes"] == "\tNew note"
 
 
@@ -270,7 +450,7 @@ def test_task_editor_round_trips_fields(qtbot) -> None:
 
 
 @pytest.mark.parametrize("modifier", [Qt.ControlModifier, Qt.MetaModifier])
-def test_task_comments_allow_newline_tab_and_date_popup(qtbot, monkeypatch, modifier):
+def test_task_comments_allow_newline_and_date_popup_with_implied_indent(qtbot, monkeypatch, modifier):
     from PySide6.QtGui import QTextCursor
     class Calendar:
         def __init__(self, *args, **kwargs): pass
@@ -279,21 +459,20 @@ def test_task_comments_allow_newline_tab_and_date_popup(qtbot, monkeypatch, modi
     monkeypatch.setattr(task_quick_editor, "DateInsertDialog", Calendar)
     editor = TaskQuickEditor({"text": "Call Sarah", "notes": "\tExisting note"})
     qtbot.addWidget(editor)
-    editor.text_edit.setFocus()
-    cursor = editor.text_edit.textCursor()
+    editor.notes_edit.setFocus()
+    cursor = editor.notes_edit.textCursor()
     cursor.movePosition(QTextCursor.End)
-    editor.text_edit.setTextCursor(cursor)
-    QTest.keyClick(editor.text_edit, Qt.Key_Return)
+    editor.notes_edit.setTextCursor(cursor)
+    QTest.keyClick(editor.notes_edit, Qt.Key_Return)
     assert editor.isVisible()
-    assert editor.text_edit.toPlainText().endswith("\n\t")
-    QTest.keyClick(editor.text_edit, Qt.Key_Tab)
-    QTest.keyClick(editor.text_edit, Qt.Key_D, modifier)
-    QTest.keyClicks(editor.text_edit, " Called, waiting for reply")
+    assert editor.notes_edit.toPlainText().endswith("\n")
+    QTest.keyClick(editor.notes_edit, Qt.Key_D, modifier)
+    QTest.keyClicks(editor.notes_edit, " Called, waiting for reply")
     values = editor.values()
     assert values["text"] == "Call Sarah"
-    assert values["notes"] == "\tExisting note\n\t\t2026-11-30 Called, waiting for reply"
+    assert values["notes"] == "\tExisting note\n\t2026-11-30 Called, waiting for reply"
     assert values["expected_notes"] == "\tExisting note"
-    assert editor.text_edit.hasFocus()
+    assert editor.notes_edit.hasFocus()
 
 
 def test_vi_o_opens_indented_note_and_enters_insert_mode(qtbot):
@@ -301,29 +480,81 @@ def test_vi_o_opens_indented_note_and_enters_insert_mode(qtbot):
     qtbot.addWidget(editor)
     editor.text_edit.setFocus()
     QTest.keyClick(editor.text_edit, Qt.Key_O)
-    assert editor.text_edit._vi_insert_mode
-    assert editor.task_mode_hint.text() == "INSERT"
-    assert editor.text_edit.toPlainText() == "Call Sarah\n\t"
-    QTest.keyClicks(editor.text_edit, "A note")
-    QTest.keyClick(editor.text_edit, Qt.Key_Escape)
-    QTest.keyClick(editor.text_edit, Qt.Key_O)
-    assert editor.text_edit.toPlainText() == "Call Sarah\n\tA note\n\t"
-    QTest.keyClicks(editor.text_edit, "Another note")
+    assert editor.notes_edit._vi_insert_mode
+    assert "background-color: transparent" not in editor._vi_status_label.styleSheet()
+    assert editor.text_edit.toPlainText() == "Call Sarah"
+    assert editor.notes_edit.toPlainText() == ""
+    QTest.keyClicks(editor.notes_edit, "A note")
+    QTest.keyClick(editor.notes_edit, Qt.Key_Escape)
+    QTest.keyClick(editor.notes_edit, Qt.Key_O)
+    assert editor.notes_edit.toPlainText() == "A note\n"
+    QTest.keyClicks(editor.notes_edit, "Another note")
     assert editor.values()["notes"] == "\tA note\n\tAnother note"
+
+
+@pytest.mark.parametrize("notes,insert", [("", True), ("\t  ", True), ("\tFirst comment\n\tSecond comment", False)])
+def test_title_o_focuses_notes_in_the_appropriate_mode(qtbot, notes, insert):
+    editor = TaskQuickEditor({"text": "Task", "notes": notes}, vi_mode=True)
+    qtbot.addWidget(editor)
+    editor.text_edit.setFocus()
+    QTest.keyClick(editor.text_edit, Qt.Key_O)
+    assert editor.notes_edit.hasFocus()
+    assert editor.notes_edit._vi_insert_mode == insert
+    assert editor.values()["notes"] == notes
+    assert ("background-color: transparent" not in editor._vi_status_label.styleSheet()) == insert
+    if not insert:
+        QTest.keyClick(editor.notes_edit, Qt.Key_J)
+        assert editor.notes_edit.textCursor().blockNumber() == 1
+        assert editor.values()["notes"] == notes
+        QTest.keyClick(editor.notes_edit, Qt.Key_I)
+        assert editor.notes_edit._vi_insert_mode
+        assert "background-color: transparent" not in editor._vi_status_label.styleSheet()
+
+
+def test_task_status_bar_uses_the_shared_ins_badge_and_tracks_focused_field(qtbot, qapp, monkeypatch, tmp_path):
+    from PySide6.QtGui import QColor, QPalette
+    from sp.app.ui.theme import theme_value
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tComment"}, vi_mode=True)
+    qtbot.addWidget(editor)
+    badge = editor._vi_status_label
+    assert badge.text() == "INS"
+    assert editor.status_bar.isAncestorOf(editor.font_zoom_in)
+    assert editor.status_bar.isAncestorOf(editor.font_zoom_out)
+    assert editor.status_bar.y() > editor.notes_edit.mapTo(editor, QPoint()).y()
+    assert not any(label.text() in ("NAV", "INSERT") for label in editor.findChildren(QLabel))
+    assert editor.text_edit.viewportMargins().bottom() == 0
+    assert editor.notes_edit.viewportMargins().bottom() == 0
+    editor.text_edit.setFocus()
+    QTest.keyClick(editor.text_edit, Qt.Key_I)
+    qapp.processEvents()
+    assert badge.palette().color(QPalette.Window) == QColor(theme_value("main_window.vi_badge.active_bg", "#ffd54d"))
+    editor.notes_edit.setFocus()
+    qapp.processEvents()
+    assert "background-color: transparent" in badge.styleSheet()
+    QTest.keyClick(editor.notes_edit, Qt.Key_I)
+    QTest.mouseClick(editor.font_zoom_in, Qt.LeftButton)
+    assert editor.notes_edit.hasFocus()
+    assert "background-color: transparent" not in badge.styleSheet()
+    editor.text_edit.setFocus()
+    assert "background-color: transparent" not in badge.styleSheet()
+    QTest.keyClick(editor.text_edit, Qt.Key_Escape)
+    assert "background-color: transparent" in badge.styleSheet()
 
 
 def test_vi_uppercase_o_opens_line_above_note_and_preserves_title(qtbot):
     from PySide6.QtGui import QTextCursor
     editor = TaskQuickEditor({"text": "Task", "notes": "\tOriginal note"}, vi_mode=True)
     qtbot.addWidget(editor)
-    editor.text_edit.setFocus()
-    cursor = editor.text_edit.textCursor()
+    editor.notes_edit.setFocus()
+    cursor = editor.notes_edit.textCursor()
     cursor.movePosition(QTextCursor.End)
-    editor.text_edit.setTextCursor(cursor)
-    QTest.keyClick(editor.text_edit, Qt.Key_O, Qt.ShiftModifier)
-    QTest.keyClicks(editor.text_edit, "New note")
-    assert editor.text_edit.toPlainText() == "Task\n\tNew note\n\tOriginal note"
-    assert editor.task_mode_hint.text() == "INSERT"
+    editor.notes_edit.setTextCursor(cursor)
+    QTest.keyClick(editor.notes_edit, Qt.Key_O, Qt.ShiftModifier)
+    QTest.keyClicks(editor.notes_edit, "New note")
+    assert editor.text_edit.toPlainText() == "Task"
+    assert editor.notes_edit.toPlainText() == "New note\nOriginal note"
+    assert "background-color: transparent" not in editor._vi_status_label.styleSheet()
 
 
 def test_task_editor_uses_colon_source_and_wrapping_task_field(qtbot) -> None:
@@ -345,9 +576,10 @@ def test_task_editor_uses_colon_source_and_wrapping_task_field(qtbot) -> None:
     assert isinstance(editor.text_edit, QTextEdit)
     assert editor.text_edit.lineWrapMode() == QTextEdit.WidgetWidth
 
-    editor.text_edit.setPlainText("first visual line\nsecond visual line")
+    editor.text_edit.setPlainText("first visual line")
+    editor.notes_edit.setPlainText("second visual line")
     assert editor.values()["text"] == "first visual line"
-    assert editor.values()["notes"] == "second visual line"
+    assert editor.values()["notes"] == "\tsecond visual line"
 
 
 def test_arrow_and_vi_keys_cycle_editor_inputs(qtbot, qapp) -> None:
@@ -359,6 +591,8 @@ def test_arrow_and_vi_keys_cycle_editor_inputs(qtbot, qapp) -> None:
     qapp.processEvents()
     assert editor.text_edit.hasFocus()
     QTest.keyClick(editor.text_edit, Qt.Key_J, Qt.ControlModifier | Qt.ShiftModifier)
+    assert editor.notes_edit.hasFocus()
+    QTest.keyClick(editor.notes_edit, Qt.Key_J, Qt.ControlModifier | Qt.ShiftModifier)
     assert editor.status.hasFocus()
 
     QTest.keyClick(editor.status, Qt.Key_J)
@@ -537,7 +771,7 @@ def test_vi_shortcuts_cycle_fields_when_destination_dropdown_is_inactive(qtbot) 
 
     editor.text_edit.setFocus()
     shortcuts[forward_sequence].activated.emit()
-    assert editor.status.hasFocus()
+    assert editor.notes_edit.hasFocus()
     shortcuts[backward_sequence].activated.emit()
     assert editor.text_edit.hasFocus()
 
@@ -579,8 +813,8 @@ def test_task_text_uses_vi_navigation_and_requires_insert_mode(qtbot, qapp, monk
     editor.text_edit.setTextCursor(cursor)
 
     assert not editor.text_edit._vi_insert_mode
-    assert editor.task_mode_hint is not None
-    assert editor.task_mode_hint.text().startswith("NAV")
+    assert editor._vi_status_label.text() == "INS"
+    assert "background-color: transparent" in editor._vi_status_label.styleSheet()
     qapp.processEvents()
     nav_cursor = editor.text_edit.extraSelections()
     assert len(nav_cursor) == 1
@@ -597,7 +831,7 @@ def test_task_text_uses_vi_navigation_and_requires_insert_mode(qtbot, qapp, monk
 
     QTest.keyClick(editor.text_edit, Qt.Key_I)
     assert editor.text_edit._vi_insert_mode
-    assert editor.task_mode_hint.text().startswith("INSERT")
+    assert "background-color: transparent" not in editor._vi_status_label.styleSheet()
     assert editor.text_edit.extraSelections() == []
     QTest.keyClicks(editor.text_edit, "z")
     assert editor.text_edit.toPlainText() != original
@@ -605,7 +839,7 @@ def test_task_text_uses_vi_navigation_and_requires_insert_mode(qtbot, qapp, monk
     QTest.keyClick(editor.text_edit, Qt.Key_Escape)
     qapp.processEvents()
     assert not editor.text_edit._vi_insert_mode
-    assert editor.task_mode_hint.text().startswith("NAV")
+    assert "background-color: transparent" in editor._vi_status_label.styleSheet()
     assert len(editor.text_edit.extraSelections()) == 1
     assert editor.result() == 0
 

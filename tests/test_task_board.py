@@ -15,6 +15,68 @@ from sp.app.ui.task_board import TaskBoardWindow, moved_tags, parse_filter, plac
 from sp.app.ui.task_panel import TaskPanel
 
 
+def test_card_font_zoom_resizes_and_persists_without_changing_tasks(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    config.save_panel_font_size("task_board_card_font_size", 12)
+    config.save_panel_font_size("task_editor_font_size", 19)
+    vault = tmp_path / "vault"
+    page = vault / "Tasks" / "Tasks.md"
+    page.parent.mkdir(parents=True)
+    content = "- [ ] Parent\n\t- [ ] Child\n"
+    page.write_text(content)
+    token = config.push_active_vault_context(str(vault))
+    try:
+        indexer.index_page("/Tasks/Tasks.md", content)
+        board = TaskBoardWindow(vault)
+        qtbot.addWidget(board)
+        cards = board.lists[0]
+        item = cards.item(1)
+        cards.setCurrentItem(item)
+        item.setSelected(True)
+        cards.setFocus()
+        old_height = item.sizeHint().height()
+        old_width = cards.parentWidget().minimumWidth()
+        before = item.data(Qt.UserRole)
+        QTest.mouseClick(board.card_zoom_in, Qt.LeftButton)
+        QTest.mouseClick(board.card_zoom_in, Qt.LeftButton)
+        assert item.sizeHint().height() > old_height
+        assert cards.parentWidget().minimumWidth() > old_width
+        assert cards.currentItem() is item and item.isSelected()
+        assert item.data(Qt.UserRole) == before
+        QTest.mouseClick(board.card_zoom_out, Qt.LeftButton)
+        assert cards.font().pointSize() == 13
+        board.refresh()
+        assert cards.font().pointSize() == 13
+        assert all(cards.item(row).sizeHint() == cards.card_size(cards.item(row).data(Qt.UserRole))
+                   for row in range(cards.count()))
+        board.close()
+        reopened = TaskBoardWindow(vault)
+        qtbot.addWidget(reopened)
+        assert all(lane.font().pointSize() == 13 for lane in reopened.lists)
+        assert config.load_panel_font_size("task_editor_font_size") == 19
+        assert page.read_text() == content
+        reopened.close()
+    finally:
+        config.reset_active_vault_context(token)
+
+
+@pytest.mark.parametrize("size", [6, 32])
+def test_card_font_zoom_limits(qtbot, tmp_path, monkeypatch, size):
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
+    config.save_panel_font_size("task_board_card_font_size", size)
+    token = config.push_active_vault_context(str(tmp_path))
+    try:
+        board = TaskBoardWindow(tmp_path)
+        qtbot.addWidget(board)
+        assert board.card_zoom_out.isEnabled() == (size > 6)
+        assert board.card_zoom_in.isEnabled() == (size < 32)
+        QTest.mouseClick(board.card_zoom_out if size == 6 else board.card_zoom_in, Qt.LeftButton)
+        assert all(cards.font().pointSize() == size for cards in board.lists)
+        board.close()
+    finally:
+        config.reset_active_vault_context(token)
+
+
 def test_board_restores_window_geometry_after_relaunch(qtbot, tmp_path):
     vault = tmp_path / "vault"
     vault.mkdir()
