@@ -1,2 +1,4 @@
 Faker>=25.0
 pyinstaller>=5.13
+# Portal protocol tests also run on macOS/Windows without a desktop D-Bus service.
+dbus-next>=0.2.3

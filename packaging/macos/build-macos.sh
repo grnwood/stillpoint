@@ -106,9 +106,10 @@ fi
 "$VENV_PYTHON" -m pip install pyinstaller
 "$VENV_PYTHON" -m pip install --no-binary charset_normalizer -r ../../sp/requirements.txt
 # Upgrading an existing 6.11 environment can remove shared package files when
-# old Addons is uninstalled after new Essentials. Repair before freezing it.
-if ! "$VENV_PYTHON" -c 'import PySide6; assert PySide6.__version__ == "6.12.1"'; then
-  "$VENV_PYTHON" -m pip install --force-reinstall --no-deps PySide6_Essentials==6.12.1
+# old Addons is uninstalled after the new split packages. Repair before freezing.
+if ! "$VENV_PYTHON" -c 'import PySide6; from PySide6 import QtPdf, QtPdfWidgets, QtWebEngineWidgets; assert PySide6.__version__ == "6.12.1"'; then
+  "$VENV_PYTHON" -m pip install --force-reinstall --no-deps \
+    PySide6_Essentials==6.12.1 PySide6_Pdf==6.12.1.140 PySide6_WebEngine==6.12.1.140
 fi
 "$VENV_PYTHON" -m pip check
 

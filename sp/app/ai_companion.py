@@ -43,6 +43,10 @@ class AICompanion(PanelCompanion):
                      chat_font_family=config.load_ai_chat_font_family())
         return state
 
+    def refresh(self):
+        self.state = self.snapshot(self.owner)
+        self._send_state()
+
     def _command(self, name, *args):
         message = dict(type="chat_command", name=name, args=pack(args))
         if self.channel is None:

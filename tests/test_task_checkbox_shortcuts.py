@@ -55,3 +55,47 @@ def test_webserver_renders_paren_checkbox_shortcut() -> None:
     rendered = WebServer._rewrite_task_and_dash_markers("() follow up")
     assert 'md-checkbox md-checkbox--unchecked' in rendered
     assert rendered.endswith("follow up")
+
+
+@pytest.mark.parametrize("vi", [False, True])
+def test_typing_paren_task_keeps_spaces_and_produces_an_indexable_task(qtbot, vi):
+    from sp.app import indexer
+
+    editor = MarkdownEditor()
+    qtbot.addWidget(editor)
+    editor.set_vi_mode_enabled(vi)
+    if vi:
+        editor._enter_vi_insert_mode()
+    QTest.keyClicks(editor, "()")
+    assert editor.toPlainText() == "()"
+    QTest.keyClick(editor, Qt.Key_Space)
+    assert editor.toPlainText().startswith("☐ ")
+    position = editor.textCursor().position()
+    QTest.keyClicks(editor, "  ")
+    assert editor.textCursor().position() == position + 2
+    QTest.keyClicks(editor, "First task with spaces")
+    markdown = editor.to_markdown()
+    assert markdown.splitlines()[0] == "- [ ] First task with spaces"
+    assert indexer.extract_tasks("/Page.md", markdown)[0]["text"] == "First task with spaces"
+
+
+@pytest.mark.parametrize("marker", ["☐", "☑"])
+def test_compact_checkbox_is_saved_with_required_task_separator(qtbot, marker):
+    from sp.app import indexer
+
+    editor = MarkdownEditor()
+    qtbot.addWidget(editor)
+    editor.setPlainText(marker + "Task without a separator")
+    assert editor.toPlainText() == marker + " Task without a separator"
+    task = indexer.extract_tasks("/Page.md", editor.to_markdown())[0]
+    assert task["text"] == "Task without a separator"
+    assert task["status"] == ("done" if marker == "☑" else "todo")
+
+
+def test_empty_task_conversion_preserves_following_lines(qtbot):
+    editor = MarkdownEditor()
+    qtbot.addWidget(editor)
+    editor.set_markdown("- [ ] \n\nParagraph\n- [ ] Later task\n")
+    lines = editor.to_markdown().splitlines()
+    assert lines[0].strip() == "- [ ]"
+    assert lines[1:] == ["", "Paragraph", "- [ ] Later task"]

@@ -1043,8 +1043,10 @@ class ScreenCaptureOverlay(QWidget):
         except OSError as exc:
             QMessageBox.warning(self, "Could not save capture", str(exc))
             return
-        # Let the native save panel finish unwinding before closing its owner.
-        QTimer.singleShot(0, self, self.close)
+        # Remove the interactive layer immediately. Native save-panel cleanup
+        # must not leave a live selector waiting on a queued close callback.
+        self.hide()
+        self.close()
 
     def save_attachment(self):
         image = self.rendered_image()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QPalette, QTextCursor
 from PySide6.QtTest import QTest
@@ -115,6 +116,26 @@ def test_non_vi_ctrl_alt_e_requests_editor_for_task_on_cursor_line(qtbot, qapp) 
     QTest.keyClick(editor, Qt.Key_E, Qt.ControlModifier | Qt.AltModifier)
 
     assert requested and requested[0][0] == 1
+
+
+@pytest.mark.parametrize("marker", ["☐", "☑", "()", "(x)", "(*)"])
+def test_new_compact_task_opens_shared_editor_without_lookup_warning(qtbot, marker):
+    from types import SimpleNamespace
+    from sp.app.ui.main_window import MainWindow
+
+    editor = MarkdownEditor()
+    qtbot.addWidget(editor)
+    editor.setPlainText(marker + "New task with spaces")
+    editor.document().setModified(False)
+    opened = []
+    panel = SimpleNamespace(edit_task=lambda task, **kwargs: opened.append(task))
+    owner = SimpleNamespace(editor=editor, current_path="/Page/Page.md", _dirty_flag=False,
+                            right_panel=SimpleNamespace(task_panel=panel))
+    MainWindow._edit_task_from_main_editor(owner, 0, QPoint(10, 10))
+    assert len(opened) == 1
+    assert opened[0]["text"] == "New task with spaces"
+    assert opened[0]["line"] == 1
+    assert opened[0]["status"] == ("todo" if marker in ("☐", "()") else "done")
 
 
 def test_vi_space_toggles_task_on_cursor_line(qtbot, qapp) -> None:

@@ -897,6 +897,9 @@ def test_save_as_closes_capture_only_after_success(qtbot, monkeypatch, tmp_path,
     save_as = next(button for button in widget.toolbar.findChildren(screen_capture.QPushButton)
                    if button.accessibleName().startswith("Save As"))
     QTest.mouseClick(save_as, Qt.LeftButton)
+    if outcome == "saved":
+        assert not widget.isVisible()
+        assert closed == [True]
     QTest.qWait(5)
     if outcome == "saved":
         assert not QImage(str(destination)).isNull()

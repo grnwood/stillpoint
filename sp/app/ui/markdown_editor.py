@@ -206,15 +206,15 @@ TASK_PATTERN = QRegularExpression(
     r"(?P<body>\s+.*)$"
 )
 TASK_LINE_PATTERN = re.compile(
-    r"^(\s*)([-*])\s*\[(?P<state>[ xX])\](\s+)(?P<body>.*)$",
+    r"^([ \t]*)([-*])[ \t]*\[(?P<state>[ xX])\]([ \t]+)(?P<body>.*)$",
     re.MULTILINE,
 )
 PAREN_TASK_LINE_PATTERN = re.compile(
-    r"^(\s*)\(\s*(?P<state>[xX*]?)\s*\)(\s+)(?P<body>.*)$",
+    r"^([ \t]*)\([ \t]*(?P<state>[xX*]?)[ \t]*\)([ \t]+)(?P<body>.*)$",
     re.MULTILINE,
 )
 SYMBOL_TASK_LINE_PATTERN = re.compile(
-    r"^(\s*)([☐☑])(\s+)(?P<body>.*)$",
+    r"^([ \t]*)([☐☑])([ \t]*)(?P<body>.*)$",
     re.MULTILINE,
 )
 TASK_TAG_RE = re.compile(r"(?<![\w.+-])@[A-Za-z0-9_]+")
@@ -9349,6 +9349,13 @@ class MarkdownEditor(QTextEdit):
 
         restored = WIKI_LINK_DUPLICATE_TAIL_PATTERN.sub(_dedupe_tail, restored)
         restored = HEADING_DISPLAY_PATTERN.sub(self._decode_heading, restored)
+        # Compact parenthesized tasks are recognized by the editing UI too.
+        # Normalize them for task lookup even before a space expands the marker.
+        restored = re.sub(
+            r"^([ \t]*)\([ \t]*([xX*]?)[ \t]*\)[ \t]*(.*)$",
+            lambda m: f"{m.group(1)}- [{'x' if m.group(2).lower() in ('x', '*') else ' '}] {m.group(3)}",
+            restored, flags=re.MULTILINE,
+        )
         restored = SYMBOL_TASK_LINE_PATTERN.sub(
             lambda m: f"{m.group(1)}- [{'x' if m.group(2) == '☑' else ' '}] {m.group('body')}",
             restored,
@@ -9887,10 +9894,12 @@ class MarkdownEditor(QTextEdit):
 
             def symbol_repl(match: re.Match[str]) -> str:
                 symbol = _symbol_for("x" if match.group(2) == "☑" else " ")
-                return _format_task_symbol(match.group(1), symbol, match.group("body"))
+                # Keep spaces the user is typing after a checkbox. Only repair
+                # a missing separator so storage and task lookup agree.
+                return f"{match.group(1)}{symbol}{match.group(3) or ' '}{match.group('body')}"
 
             line = original
-            shortcut_match = re.match(r"^(\s*)\(\s*(?P<state>[xX*]?)\s*\)\s*(?P<body>.*)$", line)
+            shortcut_match = PAREN_TASK_LINE_PATTERN.match(line)
             if shortcut_match:
                 symbol = _symbol_for(shortcut_match.group("state") or " ")
                 line = _format_task_symbol(

@@ -2004,12 +2004,21 @@ class MermaidEditorWindow(QMainWindow):
         except RuntimeError:
             return
 
+        size = self.preview_pixmap.size()
+        if self._preview_fit_mode and not size.isEmpty():
+            # Rendering can replace the raster after Fit was requested. Fit
+            # the current image, rather than retaining the old image's scale.
+            viewport = self.preview_scroll_area.viewport().size()
+            self._preview_fit_scale = max(
+                0.01,
+                min(max(1, viewport.width() - 4) / size.width(),
+                    max(1, viewport.height() - 4) / size.height()),
+            )
         zoom_factor = (
             self._preview_fit_scale
             if self._preview_fit_mode
             else 1.0 + (self.preview_zoom_level * 0.1)
         )
-        size = self.preview_pixmap.size()
         new_size = QSize(max(1, int(size.width() * zoom_factor)), max(1, int(size.height() * zoom_factor)))
         self.preview_label.set_diagram(self.preview_pixmap, new_size)
 
@@ -2180,13 +2189,6 @@ class MermaidEditorWindow(QMainWindow):
         image = self.preview_pixmap.size()
         if viewport.width() <= 0 or viewport.height() <= 0 or image.isEmpty():
             return
-        self._preview_fit_scale = max(
-            0.01,
-            min(
-                max(1, viewport.width() - 4) / max(1, image.width()),
-                max(1, viewport.height() - 4) / max(1, image.height()),
-            ),
-        )
         try:
             self._update_preview_display()
         except RuntimeError:
