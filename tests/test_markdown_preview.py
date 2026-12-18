@@ -445,6 +445,72 @@ def test_main_reading_toggle_keeps_visible_passage_with_caret_offscreen(main_win
     window.current_path = None
 
 
+@pytest.mark.parametrize("vi_state", ["off", "navigation", "insert"])
+def test_main_reading_alt_navigation_matches_editor(main_window, monkeypatch, qapp, vi_state):
+    window = main_window
+    window.current_path = "/PageA/PageA.md"
+    window.editor._current_path = window.current_path
+    source = "# Page\n\nReading should keep page navigation available."
+    window.editor.set_markdown(source)
+    window._vi_enabled = vi_state != "off"
+    window.editor.set_vi_mode_enabled(window._vi_enabled)
+    if vi_state == "insert":
+        window.editor._enter_vi_insert_mode()
+    navigated = []
+    for action in ("history_back", "hierarchy_down", "hierarchy_up", "history_forward"):
+        monkeypatch.setattr(window, f"_navigate_{action}", lambda action=action: navigated.append(action))
+    window.activateWindow()
+    window.editor.setFocus()
+    qapp.processEvents()
+    keys = (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L)
+    for key in keys:
+        QTest.keyClick(window.editor, key, Qt.AltModifier)
+    editor_navigation = navigated[:]
+    navigated.clear()
+    source_before_reading = window.editor.to_markdown()
+    window.editor.document().setModified(False)
+    window._dirty_flag = False
+
+    window._set_reading_view_enabled(True)
+    qapp.processEvents()
+    cursor_position = window.reading_view.browser._reading_cursor.position()
+    for key in keys:
+        QTest.keyClick(window.reading_view.browser, key, Qt.AltModifier)
+
+    expected = [] if vi_state == "off" else [
+        "history_back", "hierarchy_down", "hierarchy_up", "history_forward",
+    ]
+    assert editor_navigation == navigated == expected
+    assert window._reading_view_enabled
+    assert window.reading_view.browser.hasFocus()
+    assert window.reading_view.browser._reading_cursor.position() == cursor_position
+    assert window.editor.to_markdown() == source_before_reading
+    window.editor.document().setModified(False)
+    window._dirty_flag = False
+
+
+@pytest.mark.parametrize("blocked", ["no_page", "navigation_disabled"])
+def test_reading_alt_navigation_respects_editor_guards(main_window, monkeypatch, qapp, blocked):
+    window = main_window
+    window.current_path = "/PageA/PageA.md"
+    window.editor._current_path = None if blocked == "no_page" else window.current_path
+    window.editor.set_page_navigation_enabled(blocked != "navigation_disabled")
+    window.editor.set_markdown("# Page")
+    window._vi_enabled = True
+    window.editor.set_vi_mode_enabled(True)
+    navigated = []
+    for action in ("history_back", "hierarchy_down", "hierarchy_up", "history_forward"):
+        monkeypatch.setattr(window, f"_navigate_{action}", lambda: navigated.append(True))
+    window._set_reading_view_enabled(True)
+    qapp.processEvents()
+    for key in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L):
+        QTest.keyClick(window.reading_view.browser, key, Qt.AltModifier)
+    assert not navigated
+    assert window._reading_view_enabled
+    window.editor.document().setModified(False)
+    window._dirty_flag = False
+
+
 def test_reading_view_supports_vi_document_navigation(qtbot, qapp) -> None:
     view = MarkdownReadingView()
     qtbot.addWidget(view)
@@ -491,6 +557,157 @@ def test_reading_view_supports_vi_document_navigation(qtbot, qapp) -> None:
     assert scrollbar.value() > scrollbar.minimum()
     assert not view.browser.extraSelections()
     assert not view.browser.vi_rail_rect().isEmpty()
+
+
+@pytest.fixture
+def link_reader(qtbot, qapp):
+    def build(source, *, vi=True, width=700):
+        view = MarkdownReadingView()
+        qtbot.addWidget(view)
+        view.set_header_visible(False)
+        view.resize(width, 400)
+        view.set_markdown(source)
+        view.set_vi_enabled(vi)
+        view.focus_reader()
+        qapp.processEvents()
+        qapp.processEvents()
+        return view
+    return build
+
+
+@pytest.mark.parametrize("vi,forward,backward", [
+    (True, Qt.Key_L, Qt.Key_H),
+    (True, Qt.Key_Right, Qt.Key_Left),
+    (False, Qt.Key_Right, Qt.Key_Left),
+])
+def test_reading_horizontal_keys_cycle_current_line_links(link_reader, vi, forward, backward):
+    view = link_reader("Lead [First](https://example.com/one) and [Second](https://example.com/two)", vi=vi)
+    reader = view.browser
+    initial_position = reader._reading_cursor.position()
+    initial_text = reader.toPlainText()
+
+    def highlighted_text():
+        selections = reader.extraSelections()
+        assert len(selections) == 1
+        assert selections[0].format.background().style() != Qt.NoBrush
+        assert reader.vi_rail_rect().isEmpty()
+        return selections[0].cursor.selectedText()
+
+    QTest.keyClick(reader, forward)
+    assert highlighted_text() == "First"
+    QTest.keyClick(reader, forward)
+    assert highlighted_text() == "Second"
+    QTest.keyClick(reader, forward)
+    assert highlighted_text() == "First"
+    QTest.keyClick(reader, backward)
+    assert highlighted_text() == "Second"
+    QTest.keyClick(reader, Qt.Key_Escape)
+    assert not reader.extraSelections()
+    assert not reader.vi_rail_rect().isEmpty()
+    QTest.keyClick(reader, backward)
+    assert highlighted_text() == "Second"
+    assert reader._reading_cursor.position() == initial_position
+    assert reader.toPlainText() == initial_text
+
+
+@pytest.mark.parametrize("source,expected", [
+    ("Lead [:Target|A vault page]", ":Target"),
+    ("Lead [Website](https://example.com/path?q=one&v=two)", "https://example.com/path?q=one&v=two"),
+])
+@pytest.mark.parametrize("enter", [Qt.Key_Return, Qt.Key_Enter])
+def test_reading_enter_activates_highlighted_link_through_existing_route(link_reader, source, expected, enter):
+    view = link_reader(source)
+    activated = []
+    view.linkActivated.connect(activated.append)
+    QTest.keyClick(view.browser, enter)
+    assert not activated
+    QTest.keyClick(view.browser, Qt.Key_Right)
+    QTest.keyClick(view.browser, enter)
+    assert activated == [expected]
+
+
+@pytest.mark.parametrize("href", ["other.md", "#section", "other.md#section"])
+def test_reading_keyboard_link_resolves_like_mouse_click(link_reader, tmp_path, qapp, href):
+    view = link_reader("A placeholder")
+    view.set_markdown(f"Lead [A link]({href})", base_directory=tmp_path)
+    qapp.processEvents()
+    activated = []
+    view.linkActivated.connect(activated.append)
+    reader = view.browser
+    cursor = reader.document().find("A link")
+    point = reader.cursorRect(cursor).center()
+    point.setX(point.x() - reader.fontMetrics().horizontalAdvance("k") // 2)
+    QTest.mouseClick(reader.viewport(), Qt.LeftButton, pos=point)
+    assert len(activated) == 1
+    QTest.keyClick(reader, Qt.Key_Right)
+    QTest.keyClick(reader, Qt.Key_Return)
+    assert len(activated) == 2
+    assert activated[0] == activated[1]
+
+
+@pytest.mark.parametrize("key", [Qt.Key_J, Qt.Key_K, Qt.Key_Down, Qt.Key_Up])
+def test_reading_vertical_navigation_returns_link_focus_to_rail(link_reader, key):
+    view = link_reader("Before\n\nLead [First](https://example.com/one) and [Second](https://example.com/two)\n\nAfter")
+    reader = view.browser
+    reader._reading_cursor = QTextCursor(reader.document().find("Lead").block())
+    reader.refresh_reading_cursor()
+    QTest.keyClick(reader, Qt.Key_L)
+    QTest.keyClick(reader, Qt.Key_L)
+    assert reader.extraSelections()[0].cursor.selectedText() == "Second"
+    original_position = reader._reading_cursor.position()
+    activated = []
+    view.linkActivated.connect(activated.append)
+
+    QTest.keyClick(reader, key)
+
+    assert reader._reading_cursor.position() != original_position
+    assert not reader.extraSelections()
+    assert not reader.vi_rail_rect().isEmpty()
+    QTest.keyClick(reader, Qt.Key_Return)
+    assert not activated
+    QTest.keyClick(reader, Qt.Key_K if key in (Qt.Key_J, Qt.Key_Down) else Qt.Key_J)
+    QTest.keyClick(reader, Qt.Key_L)
+    assert reader.extraSelections()[0].cursor.selectedText() == "First"
+
+
+def test_reading_link_focus_stays_on_rendered_line_of_wrapped_paragraph(link_reader):
+    view = link_reader("[First](https://example.com/one) " + "middle words " * 35
+                       + "[Last](https://example.com/two)", width=420)
+    reader = view.browser
+    first = reader.document().find("First")
+    last = reader.document().find("Last")
+    assert first.block() == last.block()
+    assert reader.cursorRect(first).top() < reader.cursorRect(last).top()
+    reader._reading_cursor = QTextCursor(first)
+    reader._reading_cursor.clearSelection()
+    for _ in range(3):
+        QTest.keyClick(reader, Qt.Key_Right)
+        assert reader.extraSelections()[0].cursor.selectedText() == "First"
+    reader._clear_link_focus()
+    reader._reading_cursor = QTextCursor(last)
+    reader._reading_cursor.clearSelection()
+    QTest.keyClick(reader, Qt.Key_Left)
+    assert reader.extraSelections()[0].cursor.selectedText() == "Last"
+
+
+def test_reading_link_focus_joins_bold_fragments_and_clears_on_new_page(link_reader, qapp):
+    view = link_reader("Lead [A **bold** link](https://example.com/one) and [Other](https://example.com/two)")
+    reader = view.browser
+    QTest.keyClick(reader, Qt.Key_Right)
+    assert reader.extraSelections()[0].cursor.selectedText() == "A bold link"
+    qapp.processEvents()
+    assert reader.extraSelections()[0].cursor.selectedText() == "A bold link"
+    QTest.keyClick(reader, Qt.Key_Right)
+    assert reader.extraSelections()[0].cursor.selectedText() == "Other"
+    view.set_markdown("A new page without links")
+    qapp.processEvents()
+    activated = []
+    view.linkActivated.connect(activated.append)
+    QTest.keyClick(reader, Qt.Key_Right)
+    QTest.keyClick(reader, Qt.Key_Return)
+    assert not activated
+    assert not reader.extraSelections()
+    assert not reader.vi_rail_rect().isEmpty()
 
 
 def test_reading_view_arrows_reveal_navigation_cursor_without_vi(qtbot, qapp) -> None:

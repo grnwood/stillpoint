@@ -10,25 +10,27 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QDate, QEvent, QItemSelectionModel, QMimeData, QPoint, QRect, QSignalBlocker, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QDate, QEvent, QItemSelectionModel, QMimeData, QPoint, QRect, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QActionGroup, QColor, QCursor, QFont, QIcon, QKeySequence, QShortcut, QDrag, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QStyledItemDelegate,
-    QStyle, QToolButton, QVBoxLayout, QWidget,
+    QStyle, QStyleOptionViewItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .keyboard_shortcuts import shortcut_hint
 from sp.app import config, indexer
 from sp.app.task_mutations import TAG_RE, TaskConflictError, TaskMutationTarget, mutate_task, undo_file_mutation, task_editor_notes
+from sp.app.task_hierarchy import add_task_hierarchy, task_ancestors_from_content
 from sp.server.adapters import files
 from .task_quick_editor import TaskQuickEditor
-from .task_hover_preview import TaskHoverPreview, read_task_notes
+from .task_hover_preview import TaskHoverPreview, read_task_details
 from .task_context_menu import build_task_context_menu
 from .task_style import priority_brush
 from .path_utils import path_to_colon
 from .task_board_navigation import launch_stillpoint_page, request_open_page
 from .task_board_instance import TaskBoardInstance, activate_running_board, surface_board
+from .diagram_editor_icons import configure_diagram_editor_application, configure_diagram_editor_process, get_diagram_editor_icon
 from .theme import apply_qt_palette, reload_theme
 
 MIME = "application/x-stillpoint-board-task"
@@ -87,30 +89,7 @@ def tinted_board_pixmap(asset: str, size: int, color: QColor) -> QPixmap:
 
 
 def board_icon() -> QIcon:
-    base = QIcon(str(ASSET_DIR / "icons" / "linux-png" / "stillpoint-512x512.png"))
-    badge = QIcon(str(ASSET_DIR / "kanban.svg"))
-    result = QIcon()
-    for size in (32, 48, 64, 128, 256):
-        pixmap = QPixmap(size, size)
-        pixmap.fill(Qt.transparent)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.drawPixmap(0, 0, base.pixmap(QSize(size, size)))
-        edge = round(size*.46)
-        offset = size-edge
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#18312d"))
-        painter.drawRoundedRect(offset, offset, edge, edge, size*.06, size*.06)
-        inset = max(2, round(size*.04))
-        mark = badge.pixmap(QSize(edge-2*inset, edge-2*inset))
-        tint = QPainter(mark)
-        tint.setCompositionMode(QPainter.CompositionMode_SourceIn)
-        tint.fillRect(mark.rect(), Qt.white)
-        tint.end()
-        painter.drawPixmap(offset+inset, offset+inset, mark)
-        painter.end()
-        result.addPixmap(pixmap)
-    return result
+    return get_diagram_editor_icon("kanban")
 
 
 class SavedFilterChoices(QListWidget):
@@ -178,6 +157,22 @@ def order_key(path: str, text: str, occurrence: int) -> str:
 class BoardCardDelegate(QStyledItemDelegate):
     """Paint raised cards and a card-sized insertion target."""
 
+    parentRequested = Signal(dict)
+
+    @staticmethod
+    def parent_rect(option):
+        return option.rect.adjusted(21, 15, -21, 0).intersected(
+            QRect(option.rect.left(), option.rect.top() + 15, option.rect.width(), option.fontMetrics.height() + 4))
+
+    def editorEvent(self, event, model, option, index):
+        task = index.data(Qt.UserRole) or {}
+        if (event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton
+                and task.get("ancestors") and self.parent_rect(option).contains(event.position().toPoint())):
+            self.parentRequested.emit(dict(task["ancestors"][-1]))
+            event.accept()
+            return True
+        return super().editorEvent(event, model, option, index)
+
     def paint(self, painter: QPainter, option, index):
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
@@ -202,7 +197,7 @@ class BoardCardDelegate(QStyledItemDelegate):
 
         # Several soft, offset shapes give depth without requiring a native
         # graphics effect on every task item or changing the drag surface.
-        for offset, alpha in ((5, 13), (3, 20), (1, 24)):
+        for offset, alpha in ((6, 28), (4, 25), (2, 30)):
             shadow = QPainterPath()
             shadow.addRoundedRect(card.translated(0, offset), 9, 9)
             painter.fillPath(shadow, QColor(0, 0, 0, alpha))
@@ -218,15 +213,25 @@ class BoardCardDelegate(QStyledItemDelegate):
             background = background.lighter(106)
         dark = background.lightness() < 128
         fill = QLinearGradient(card.topLeft(), card.bottomLeft())
-        fill.setColorAt(0, background.lighter(116 if dark else 102))
-        fill.setColorAt(1, background.lighter(104) if dark else background.darker(106))
+        fill.setColorAt(0, background.lighter(140 if dark else 104))
+        fill.setColorAt(1, background.lighter(108) if dark else background.darker(108))
         painter.fillPath(path, fill)
         selection_outline = accent.lighter(155) if dark else accent.darker(130)
-        border = selection_outline if selected else option.palette.color(QPalette.Mid)
-        painter.setPen(QPen(border, 3 if selected else 1.25))
+        ink = option.palette.color(QPalette.Text)
+        rim = QColor(*(round(ink.getRgb()[i] * .32 + background.getRgb()[i] * .68) for i in range(3)))
+        border = selection_outline if selected else rim
+        painter.setPen(QPen(border, 3 if selected else 1.5))
         painter.drawPath(path)
-        top_edge = QColor(255, 255, 255, 85 if dark else 205)
-        bottom_edge = QColor(0, 0, 0, 70 if dark else 46)
+        painter.save()
+        painter.setClipPath(path)
+        chrome_top = card.bottom() - option.fontMetrics.lineSpacing() * 2 - 12
+        painter.fillRect(QRect(card.left(), chrome_top, card.width(), card.bottom() - chrome_top + 1),
+                         QColor(0, 0, 0, 22 if dark else 9))
+        painter.setPen(QColor(255, 255, 255, 16 if dark else 100))
+        painter.drawLine(card.left() + 1, chrome_top, card.right() - 1, chrome_top)
+        painter.restore()
+        top_edge = QColor(255, 255, 255, 110 if dark else 235)
+        bottom_edge = QColor(0, 0, 0, 115 if dark else 65)
         painter.setPen(QPen(top_edge, 1))
         painter.drawLine(card.left() + 12, card.top() + 2, card.right() - 12, card.top() + 2)
         painter.setPen(QPen(bottom_edge, 1))
@@ -236,6 +241,17 @@ class BoardCardDelegate(QStyledItemDelegate):
         title = str(index.data(Qt.DisplayRole) or "").split("\n", 1)[0]
         text_rect = card.adjusted(13, 10, -13, -8)
         width = text_rect.width()
+        small_font = QFont(option.font)
+        small_font.setPointSizeF(max(8, small_font.pointSizeF() - 1))
+        ancestors = task.get("ancestors") or []
+        if ancestors:
+            painter.setFont(small_font)
+            muted = QColor(*(round(ink.getRgb()[i] * .7 + background.getRgb()[i] * .3) for i in range(3)))
+            painter.setPen(muted)
+            parent_label = "↳ " + str(ancestors[-1]["text"])
+            painter.drawText(self.parent_rect(option), Qt.AlignLeft | Qt.AlignVCenter,
+                             painter.fontMetrics().elidedText(parent_label, Qt.ElideRight, width))
+            text_rect.setTop(text_rect.top() + option.fontMetrics.height() + 5)
         painter.setPen(option.palette.color(QPalette.Text))
         title_font = QFont(option.font)
         title_font.setBold(True)
@@ -243,6 +259,21 @@ class BoardCardDelegate(QStyledItemDelegate):
         title_metrics = painter.fontMetrics()
         painter.drawText(text_rect.left(), text_rect.top() + title_metrics.ascent(),
                          title_metrics.elidedText(title, Qt.ElideRight, width))
+        count = int(task.get("open_subtasks") or 0)
+        if count:
+            painter.setFont(small_font)
+            label = f"{count} open subtask" + ("s" if count != 1 else "")
+            badge_metrics = painter.fontMetrics()
+            badge = QRect(text_rect.left(), text_rect.top() + title_metrics.height() + 7,
+                          min(width, badge_metrics.horizontalAdvance(label) + 20), badge_metrics.height() + 6)
+            tint = QColor(accent)
+            tint.setAlpha(35 if dark else 22)
+            painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 95), 1))
+            painter.setBrush(tint)
+            painter.drawRoundedRect(badge, 5, 5)
+            painter.setPen(option.palette.color(QPalette.Text))
+            painter.drawText(badge.adjusted(7, 0, -7, 0), Qt.AlignVCenter | Qt.AlignLeft,
+                             badge_metrics.elidedText(label, Qt.ElideRight, max(1, badge.width() - 14)))
         painter.setFont(option.font)
         metrics = painter.fontMetrics()
         priority = int(task.get("priority") or 0)
@@ -281,7 +312,9 @@ class BoardList(QListWidget):
         self.setSelectionMode(QListWidget.ExtendedSelection)
         self.itemSelectionChanged.connect(self._selection_changed)
         self.setMouseTracking(True)
-        self.setItemDelegate(BoardCardDelegate(self))
+        delegate = BoardCardDelegate(self)
+        delegate.parentRequested.connect(lambda task: board.go_to_page(task))
+        self.setItemDelegate(delegate)
         self._placeholder: QListWidgetItem | None = None
         self._drop_index: int | None = None
         self._drag_y: int | None = None
@@ -292,8 +325,11 @@ class BoardList(QListWidget):
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_menu)
         self.task_preview = TaskHoverPreview(self,
-            lambda task: read_task_notes(task, root=self.board.vault_root),
+            lambda task: read_task_details(task, root=self.board.vault_root),
             lambda task: self.board.headers[self.lane].text().rsplit(" (", 1)[0])
+        self.task_preview.pageRequested.connect(lambda task: self.board.go_to_page(task))
+        self.task_preview.completionRequested.connect(
+            lambda task: self.board.task_command(task, "reopen" if task.get("status") == "done" else "complete"))
 
     def _current_card(self):
         item = self.currentItem()
@@ -310,6 +346,18 @@ class BoardList(QListWidget):
     def focusInEvent(self, event):
         self.board._last_board_lane = self.lane
         super().focusInEvent(event)
+
+    def mouseMoveEvent(self, event):
+        index = self.indexAt(event.position().toPoint())
+        task = index.data(Qt.UserRole) or {}
+        option = QStyleOptionViewItem()
+        option.rect = self.visualRect(index)
+        option.fontMetrics = self.fontMetrics()
+        if task.get("ancestors") and BoardCardDelegate.parent_rect(option).contains(event.position().toPoint()):
+            self.viewport().setCursor(Qt.PointingHandCursor)
+        else:
+            self.viewport().unsetCursor()
+        super().mouseMoveEvent(event)
 
     def keyPressEvent(self, event):
         key = event.key()
@@ -331,7 +379,7 @@ class BoardList(QListWidget):
             if event.isAutoRepeat():
                 return
             destination = self.lane + (1 if key in (Qt.Key_Right, Qt.Key_L) else -1)
-            if 0 <= destination < len(self.board.lists):
+            if 0 <= destination < len(self.board.lists) and not self.board.lists[destination].isHidden():
                 items = sorted(self.selectedItems(), key=self.row)
                 task_ids = [item.data(Qt.UserRole)["id"] for item in items if item.data(Qt.UserRole)]
                 if task_ids:
@@ -440,9 +488,13 @@ class BoardList(QListWidget):
         drag.setPixmap(pixmap)
         pointer = self.viewport().mapFromGlobal(QCursor.pos()) - rect.topLeft()
         drag.setHotSpot(pointer + QPoint(10, 6))
-        drag.exec(Qt.MoveAction)
-        for task_list in self.board.lists:
-            task_list._clear_placeholder()
+        self.board.done_drop_target.present(len(tasks))
+        try:
+            drag.exec(Qt.MoveAction)
+        finally:
+            self.board.done_drop_target.hide()
+            for task_list in self.board.lists:
+                task_list._clear_placeholder()
 
     def _clear_placeholder(self):
         self._scroll_timer.stop()
@@ -480,8 +532,13 @@ class BoardList(QListWidget):
         self._placeholder = placeholder
         self._drop_index = index
 
-    def card_size(self):
-        return QSize(200, self.fontMetrics().lineSpacing() * 3 + 34)
+    def card_size(self, task=None):
+        height = self.fontMetrics().lineSpacing() * 4 + 34
+        if task and task.get("ancestors"):
+            height += self.fontMetrics().height() + 5
+        if task and task.get("open_subtasks"):
+            height += self.fontMetrics().height() + 13
+        return QSize(200, height)
 
     def _autoscroll(self):
         if self._drag_y is None:
@@ -532,6 +589,95 @@ class BoardList(QListWidget):
             event.acceptProposedAction()
         except (ValueError, KeyError, TypeError):
             self._clear_placeholder()
+            event.ignore()
+
+
+class DoneDropTarget(QFrame):
+    """A temporary completion target that never loads the Done column."""
+
+    def __init__(self, board):
+        super().__init__(board.scroll.viewport())
+        self.board = board
+        self._idle_text = "Drop to mark complete"
+        self.setObjectName("doneDropTarget")
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setAccessibleName("Move dragged tasks to Done")
+        layout = QVBoxLayout(self)
+        layout.addStretch()
+        self.title = QLabel("✓\nMove to Done")
+        self.title.setAlignment(Qt.AlignCenter)
+        self.title.setWordWrap(True)
+        self.title.setStyleSheet("font-size: 16px; font-weight: bold;")
+        self.detail = QLabel("Drop to mark complete")
+        self.detail.setAlignment(Qt.AlignCenter)
+        self.detail.setWordWrap(True)
+        for label in (self.title, self.detail):
+            label.setAttribute(Qt.WA_TransparentForMouseEvents)
+            layout.addWidget(label)
+        layout.addStretch()
+        self.hide()
+
+    def _highlight(self, active):
+        palette = self.board.palette()
+        accent = palette.color(QPalette.Highlight)
+        background = palette.color(QPalette.Base)
+        text = palette.color(QPalette.Text)
+        if active:
+            background = background.lighter(120) if background.lightness() < 128 else background.darker(105)
+        self.setStyleSheet(
+            f"QFrame#doneDropTarget {{ background:{background.name()}; border: {3 if active else 2}px "
+            f"{'solid' if active else 'dashed'} {accent.name()}; border-radius:10px; }}"
+            f"QFrame#doneDropTarget QLabel {{ background:transparent; color:{text.name()}; border:none; }}"
+        )
+        self.detail.setText("Release to mark complete" if active else self._idle_text)
+
+    def present(self, count):
+        if self.board.show_done.isChecked():
+            return
+        self._idle_text = "Drop to mark complete" if count == 1 else f"Drop to complete {count} tasks"
+        bounds = self.parentWidget().rect().adjusted(8, 8, -8, -8)
+        width = min(176, bounds.width())
+        self.setGeometry(bounds.right() - width + 1, bounds.top(), width, bounds.height())
+        self._highlight(False)
+        self.show()
+        self.raise_()
+
+    def _task_ids(self, event):
+        if self.board.show_done.isChecked() or not event.mimeData().hasFormat(MIME):
+            return []
+        try:
+            payload = json.loads(bytes(event.mimeData().data(MIME)))
+            ids = payload.get("ids", [payload.get("id")])
+            if not isinstance(ids, list) or not ids or not all(isinstance(task_id, str) and task_id in self.board.tasks for task_id in ids):
+                return []
+            return list(dict.fromkeys(ids))
+        except (ValueError, TypeError, AttributeError):
+            return []
+
+    def dragEnterEvent(self, event):
+        if self._task_ids(event):
+            for cards in self.board.lists:
+                cards._clear_placeholder()
+            self._highlight(True)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dragLeaveEvent(self, event):
+        self._highlight(False)
+        event.accept()
+
+    def dropEvent(self, event):
+        ids = self._task_ids(event)
+        self.hide()
+        if ids:
+            self.board.move_tasks(ids, len(self.board.lists) - 1)
+            event.acceptProposedAction()
+        else:
             event.ignore()
 
 
@@ -630,6 +776,10 @@ class TaskBoardWindow(QMainWindow):
         refresh_button = QPushButton("Refresh")
         refresh_button.clicked.connect(self.refresh)
         toolbar.addWidget(refresh_button)
+        self.show_done = QCheckBox("Show done")
+        self.show_done.setChecked(config.load_task_board_show_done())
+        self.show_done.setToolTip("Load and show completed tasks")
+        self.show_done.toggled.connect(self._show_done_changed)
         self.undo_button = QPushButton("Undo move")
         self.undo_button.setEnabled(False)
         self.undo_button.clicked.connect(self.undo_move)
@@ -641,7 +791,10 @@ class TaskBoardWindow(QMainWindow):
         layout.addLayout(toolbar)
         self.hint = QLabel(shortcut_hint("←/→ or h/l skips empty columns · ↑/↓ or j/k cards · Shift+Up/Down selects · Ctrl+Shift+←/→ or H/L moves selected · Enter edits · Type @tag to filter · Ctrl+F search · f saved filters · Esc clears filters and selects first card · ? shortcuts"))
         self.hint.setWordWrap(True)
-        layout.addWidget(self.hint)
+        hint_row = QHBoxLayout()
+        hint_row.addWidget(self.hint, 1)
+        hint_row.addWidget(self.show_done)
+        layout.addLayout(hint_row)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         layout.addWidget(self.scroll, 1)
@@ -651,6 +804,7 @@ class TaskBoardWindow(QMainWindow):
         self.scroll.setWidget(self.columns)
         self.lists: list[BoardList] = []
         self._build_columns()
+        self.done_drop_target = DoneDropTarget(self)
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
         self._filter_timer.setInterval(300)
@@ -661,7 +815,7 @@ class TaskBoardWindow(QMainWindow):
         self._refresh_timer.timeout.connect(self._poll)
         self._refresh_timer.start()
         self.refresh()
-        for button in self.findChildren(QPushButton) + self.findChildren(QToolButton):
+        for button in self.findChildren(QPushButton) + self.findChildren(QToolButton) + self.findChildren(QCheckBox):
             button.installEventFilter(self)
         first_lane = next((cards for cards in self.lists if cards.count()), self.lists[0])
         if first_lane.count():
@@ -686,7 +840,7 @@ class TaskBoardWindow(QMainWindow):
                 if self._focus_first_card(Qt.TabFocusReason):
                     return True
             return super().eventFilter(watched, event)
-        if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Space and isinstance(watched, QToolButton):
+        if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Space and isinstance(watched, (QToolButton, QCheckBox)):
             return super().eventFilter(watched, event)
         if (event.type() == QEvent.KeyPress and watched.window() is self
                 and event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L,
@@ -814,6 +968,26 @@ class TaskBoardWindow(QMainWindow):
         if not self._focus_first_card(Qt.ShortcutFocusReason):
             self.lists[0].setFocus(Qt.ShortcutFocusReason)
             self.scroll.ensureWidgetVisible(self.lists[0])
+
+    def _sync_done_column(self):
+        visible = self.show_done.isChecked()
+        self.lists[-1].setVisible(visible)
+        self.lists[-1].parentWidget().setVisible(visible)
+
+    def _show_done_changed(self, visible):
+        config.save_task_board_show_done(visible)
+        self.done_drop_target.hide()
+        done = self.lists[-1]
+        had_focus = done.hasFocus()
+        done.task_preview.hide()
+        done.task_preview.browser.clear()
+        done.task_preview._task = {}
+        if not visible and getattr(self, "_last_board_lane", 0) == done.lane:
+            self._last_board_lane = 0
+        self._sync_done_column()
+        self.refresh()
+        if not visible and had_focus:
+            self._focus_first_card(Qt.OtherFocusReason)
 
     def _focus_first_card(self, reason: Qt.FocusReason) -> bool:
         first = next((cards for cards in self.lists if not cards.isHidden() and cards.count()), None)
@@ -979,6 +1153,7 @@ class TaskBoardWindow(QMainWindow):
             self.headers.append(heading)
             self.lists.append(task_list)
         self._sync_column_date_buttons()
+        self._sync_done_column()
 
     def _column_date_filter_button(self, key: str, label: str) -> QToolButton:
         button = QToolButton()
@@ -1053,6 +1228,7 @@ class TaskBoardWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._filter_timer.stop()
+        config.save_task_board_show_done(self.show_done.isChecked())
         config.save_task_board_filter(self.filter_edit.text())
         config.save_dialog_geometry("task_board", self.saveGeometry().toBase64().data().decode("ascii"))
         super().closeEvent(event)
@@ -1220,10 +1396,14 @@ class TaskBoardWindow(QMainWindow):
         query, tags = parse_filter(self.filter_edit.text())
         # The index preserves tag spelling; compare case-insensitively so a
         # filter behaves the same way as the Tasks search box.
-        rows = config.fetch_tasks(include_done=True)
+        show_done = self.show_done.isChecked()
+        # Do not retain a second copy of completed tasks in the shared cache.
+        rows = config.fetch_tasks(include_done=show_done, use_cache=False)
+        add_task_hierarchy(rows, source_loader=lambda path: files.read_file(self.vault_root, path, create_missing=False))
         occurrences: dict[tuple[str, str], int] = {}
         keys_by_id: dict[str, str] = {}
-        for task in rows:
+        # Open-card identities stay stable when the Done column is toggled.
+        for task in sorted(rows, key=lambda task: task["status"] == "done"):
             identity = (task["path"], task["text"])
             ordinal = occurrences.get(identity, 0)
             occurrences[identity] = ordinal + 1
@@ -1233,7 +1413,8 @@ class TaskBoardWindow(QMainWindow):
         # A board saved by the first v1 build used path:line task IDs. Read it
         # once and migrate matching cards to line-independent keys.
         migrated = [keys_by_id.get(key, key) for key in self._order_keys]
-        current_order = list(dict.fromkeys(key for key in migrated if key in all_keys))
+        # Hidden completed cards still have saved positions, without loading them.
+        current_order = list(dict.fromkeys(key for key in migrated if not show_done or key in all_keys))
         seen = set(current_order)
         for task in rows:
             if task["board_key"] not in seen:
@@ -1287,8 +1468,13 @@ class TaskBoardWindow(QMainWindow):
                 page_name = path_to_colon(task["path"])
                 item = QListWidgetItem(task["text"])
                 item.setData(Qt.UserRole, task)
-                item.setToolTip(f"{page_name} · line {task['line']}")
-                item.setSizeHint(task_list.card_size())
+                tooltip = f"{page_name} · line {task['line']}"
+                if task.get("ancestors"):
+                    tooltip += "\nParent: " + " › ".join(parent["text"] for parent in task["ancestors"])
+                if task.get("open_subtasks"):
+                    tooltip += f"\n{task['open_subtasks']} open subtasks"
+                item.setToolTip(tooltip)
+                item.setSizeHint(task_list.card_size(task))
                 task_list.addItem(item)
                 if task["board_key"] in selected:
                     item.setSelected(True)
@@ -1421,8 +1607,10 @@ class TaskBoardWindow(QMainWindow):
             QMessageBox.warning(self, "Task changed", str(exc))
             self.refresh()
             return
-        editable = dict(task, tags=own_tags(line), notes=notes)
+        editable = dict(task, tags=own_tags(line), notes=notes,
+                        ancestors=task_ancestors_from_content(content, task))
         dialog = TaskQuickEditor(editable, self, focus_field=focus_field,
+            open_page=self.go_to_page,
             vi_mode=config.load_vi_mode_enabled(),
             vault_accent_color=self._vault_accent_color,
             known_tags=sorted({tag for tag, _count in config.fetch_task_tags()} |
@@ -1453,8 +1641,9 @@ class TaskBoardWindow(QMainWindow):
             target = (self.vault_root / page_path.lstrip("/")).resolve()
             if not target.is_file() or not target.is_relative_to(self.vault_root.resolve()):
                 raise FileNotFoundError(f"Page is unavailable: {path_to_colon(page_path)}")
-            if not request_open_page(self.vault_root, page_path):
-                launch_stillpoint_page(self.vault_root, page_path)
+            line = max(1, int(task.get("line") or 1))
+            if not request_open_page(self.vault_root, page_path, line=line):
+                launch_stillpoint_page(self.vault_root, page_path, line=line)
             self.statusBar().showMessage(f"Opening {path_to_colon(page_path)}", 3000)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Could not open page", str(exc))
@@ -1488,7 +1677,9 @@ def main(argv: list[str] | None = None) -> int:
     vault_root = Path(args.vault).expanduser().resolve()
     if not vault_root.is_dir():
         parser.error("Vault folder does not exist")
+    configure_diagram_editor_process("kanban")
     app = QApplication([])
+    configure_diagram_editor_application(app, "kanban")
     from sp.app.gui_gc import install_gui_gc
     install_gui_gc(app)
     instance = TaskBoardInstance(app)

@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QLabel, QPlainTextEdit, QTextEdit
+from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPlainTextEdit, QTextEdit
 
 from sp.app.ui.save_changes_dialog import SaveChangesDialog
 from sp.app import config
@@ -27,6 +27,38 @@ def test_task_editor_save_hint_names_the_platform_modifier(qtbot, monkeypatch, s
     editor = TaskQuickEditor({"text": "Task"})
     qtbot.addWidget(editor)
     assert editor.findChild(QLabel, "taskInspectorHint").text() == expected
+
+
+@pytest.mark.parametrize("status,symbol", [("todo", "☐"), ("done", "☑")])
+def test_completion_checkbox_tracks_status_without_editing_task_text(qtbot, status, symbol):
+    editor = TaskQuickEditor({"text": "Task title", "notes": "\tA note", "status": status})
+    qtbot.addWidget(editor)
+    checkbox = editor.task_checkbox
+    assert checkbox.text() == symbol
+    assert checkbox.isChecked() == (status == "done")
+    assert checkbox.mapTo(editor, QPoint()).x() < editor.text_edit.mapTo(editor, QPoint()).x()
+    QTest.mouseClick(checkbox, Qt.LeftButton)
+    expected = "todo" if status == "done" else "done"
+    assert editor.status.currentData() == expected
+    assert editor.values()["status"] == expected
+    assert editor.values()["text"] == "Task title"
+    assert editor.values()["notes"] == "\tA note"
+    editor.status.setCurrentIndex(editor.status.findData(status))
+    assert checkbox.text() == symbol
+    assert checkbox.isChecked() == (status == "done")
+
+
+def test_completion_checkbox_supports_keyboard_and_counts_as_unsaved_edit(qtbot, monkeypatch):
+    editor = TaskQuickEditor({"text": "Task", "status": "todo"})
+    qtbot.addWidget(editor)
+    editor.task_checkbox.setFocus()
+    QTest.keyClick(editor.task_checkbox, Qt.Key_Space)
+    assert editor.task_checkbox.text() == "☑"
+    prompts = []
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: prompts.append(args) or QMessageBox.Cancel)
+    editor.reject()
+    assert prompts and editor.isVisible()
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
 
 
 @pytest.mark.parametrize("screen_left", [0, -1920])
@@ -726,6 +758,58 @@ def test_task_editor_is_chromeless_and_source_is_informational(qtbot):
         widget.ensurePolished()
         assert widget.palette().color(QPalette.WindowText).name() == expected
     assert "border-bottom" not in editor.styleSheet()
+
+
+@pytest.mark.parametrize("keyboard", [False, True])
+def test_task_source_link_opens_page_after_closing_editor(qtbot, qapp, keyboard):
+    opened = []
+    task = {"text": "Task", "path": "/Projects/R&D/R&D.md", "line": 12}
+    editor = TaskQuickEditor(task, open_page=lambda item: opened.append((item, editor.isVisible())))
+    qtbot.addWidget(editor)
+    source = editor.findChild(QLabel, "taskSourcePath")
+    assert "Go to page" in source.toolTip()
+    assert "R&amp;D" in source.text()
+    if keyboard:
+        source.setFocus()
+        QTest.keyClick(source, Qt.Key_Return)
+    else:
+        QTest.mouseClick(source, Qt.LeftButton, pos=QPoint(20, source.height() // 2))
+    assert not editor.isVisible()
+    assert opened == []
+    qapp.processEvents()
+    assert opened == [(task, False)]
+    assert editor.result() == QDialog.Rejected
+
+
+@pytest.mark.parametrize("choice", [QMessageBox.Save, QMessageBox.Discard, QMessageBox.Cancel])
+def test_task_source_link_respects_unsaved_edits(qtbot, qapp, monkeypatch, choice):
+    opened = []
+    editor = TaskQuickEditor({"text": "Task", "path": "/Page/Page.md"}, open_page=opened.append)
+    qtbot.addWidget(editor)
+    editor.text_edit.load_task_text("Changed task")
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: choice)
+    source = editor.findChild(QLabel, "taskSourcePath")
+    QTest.mouseClick(source, Qt.LeftButton, pos=QPoint(20, source.height() // 2))
+    qapp.processEvents()
+    assert editor.isVisible() == (choice == QMessageBox.Cancel)
+    assert bool(opened) == (choice != QMessageBox.Cancel)
+    if choice == QMessageBox.Save:
+        assert editor.result() == QDialog.Accepted
+        assert editor.values()["text"] == "Changed task"
+
+
+def test_task_source_link_stays_in_editor_when_save_is_invalid(qtbot, qapp, monkeypatch):
+    opened = []
+    editor = TaskQuickEditor({"text": "Task", "path": "/Page/Page.md"}, open_page=opened.append)
+    qtbot.addWidget(editor)
+    editor.text_edit.load_task_text("")
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Save)
+    editor.findChild(QLabel, "taskSourcePath").linkActivated.emit("source")
+    qapp.processEvents()
+    assert editor.isVisible()
+    assert editor.task_text_error.isVisible()
+    assert opened == []
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
 
 
 @pytest.mark.parametrize("field", ["status", "priority"])

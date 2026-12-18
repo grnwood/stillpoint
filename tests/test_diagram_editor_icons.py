@@ -36,7 +36,7 @@ def test_editor_icon_path_prefers_native_platform_format(
     assert selected.name == expected_name
 
 
-@pytest.mark.parametrize("editor", ["plantuml", "mermaid", "excalidraw", "mindmap", "focus", "audience", "link_navigator", "tasks", "calendar", "ai"])
+@pytest.mark.parametrize("editor", ["plantuml", "mermaid", "excalidraw", "mindmap", "focus", "audience", "link_navigator", "tasks", "calendar", "kanban", "ai"])
 def test_generated_editor_icon_assets_exist_and_load(qapp, editor: str) -> None:
     icon_path = icons.get_diagram_editor_icon_path(editor)
 
@@ -45,7 +45,7 @@ def test_generated_editor_icon_assets_exist_and_load(qapp, editor: str) -> None:
     assert not icons.get_diagram_editor_icon(editor).isNull()
 
 
-@pytest.mark.parametrize("slug,stem", [("mindmap", "Mindmap"), ("focus", "Focus"), ("audience", "Audience")])
+@pytest.mark.parametrize("slug,stem", [("mindmap", "Mindmap"), ("focus", "Focus"), ("audience", "Audience"), ("kanban", "Kanban")])
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
 @pytest.mark.parametrize("layout", ["sp/assets/icons", "_internal/sp/assets/icons"])
 def test_mode_icon_resolves_from_frozen_bundle(tmp_path, monkeypatch, slug, stem, platform, layout):
@@ -58,7 +58,7 @@ def test_mode_icon_resolves_from_frozen_bundle(tmp_path, monkeypatch, slug, stem
     assert icons.get_diagram_editor_icon_path(slug) == expected
 
 
-@pytest.mark.parametrize("slug,stem", [("mindmap", "Mindmap"), ("focus", "Focus"), ("audience", "Audience")])
+@pytest.mark.parametrize("slug,stem", [("mindmap", "Mindmap"), ("focus", "Focus"), ("audience", "Audience"), ("kanban", "Kanban")])
 def test_mode_icon_assets_cover_platforms_and_resolutions(qapp, slug, stem):
     from PySide6.QtGui import QImage
     directory = Path(__file__).resolve().parents[1] / "sp/assets/icons"
@@ -69,7 +69,7 @@ def test_mode_icon_assets_cover_platforms_and_resolutions(qapp, slug, stem):
         assert image.width() == image.height() == size
 
 
-@pytest.mark.parametrize("editor", ["excalidraw", "mindmap", "focus", "audience"])
+@pytest.mark.parametrize("editor", ["excalidraw", "mindmap", "focus", "audience", "kanban"])
 def test_standalone_editor_uses_native_macos_icon(qapp, tmp_path, monkeypatch, editor) -> None:
     from sp.app.folder_navigator import icon as folder_icon
 
@@ -89,7 +89,8 @@ def test_standalone_editor_uses_native_macos_icon(qapp, tmp_path, monkeypatch, e
     assert native_calls == [icon_path]
 
 
-def test_standalone_editor_sets_distinct_windows_app_id(monkeypatch) -> None:
+@pytest.mark.parametrize("editor", ["plantuml", "kanban"])
+def test_standalone_editor_sets_distinct_windows_app_id(monkeypatch, editor) -> None:
     app_ids = []
     shell32 = SimpleNamespace(
         SetCurrentProcessExplicitAppUserModelID=app_ids.append
@@ -99,9 +100,9 @@ def test_standalone_editor_sets_distinct_windows_app_id(monkeypatch) -> None:
         icons.ctypes, "windll", SimpleNamespace(shell32=shell32), raising=False
     )
 
-    icons.configure_diagram_editor_process("plantuml")
+    icons.configure_diagram_editor_process(editor)
 
-    assert app_ids == ["com.stillpoint.plantuml"]
+    assert app_ids == [f"com.stillpoint.{editor}"]
 
 
 def test_linux_editor_process_command_has_separate_module_identity(tmp_path, monkeypatch) -> None:

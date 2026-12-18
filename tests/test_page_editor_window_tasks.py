@@ -6,7 +6,7 @@ import pytest
 from datetime import date
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
+from PySide6.QtWidgets import QDialog, QLabel, QMenu, QMessageBox
 
 from sp.app.ui import page_editor_window as page_editor_module
 from sp.app.ui.page_editor_window import PageEditorWindow
@@ -30,6 +30,39 @@ def test_page_editor_enables_its_own_vi_task_rail(qtbot, monkeypatch) -> None:
 
     assert window.editor._task_hover_edit_enabled is True
     assert window.editor.viewportMargins().left() == window.editor.TASK_HOVER_RAIL_WIDTH
+
+
+def test_detached_page_task_editor_receives_document_ancestry(qtbot, monkeypatch):
+    window = _new_window(monkeypatch)
+    qtbot.addWidget(window)
+    window.editor.set_markdown("- [ ] Root\n\t- [ ] Parent\n\t\t- [ ] Child\n")
+    window._last_saved_content = window.editor.to_markdown()
+    seen = []
+    def inspect(dialog):
+        seen.append(dialog.ancestry_label.toolTip())
+        return QDialog.Rejected
+    monkeypatch.setattr(page_editor_module.TaskQuickEditor, "exec", inspect)
+    window._edit_task_from_page_editor(2, QPoint(120, 80))
+    assert seen == ["Root › Parent"]
+
+
+def test_page_editor_task_source_link_opens_page_in_main(qtbot, qapp, monkeypatch):
+    opened = []
+    window = _new_window(monkeypatch, callback=lambda path: opened.append(path))
+    qtbot.addWidget(window)
+    window.editor.set_markdown("- [ ] Task\n")
+    window._last_saved_content = window.editor.to_markdown()
+
+    def follow_source(dialog):
+        dialog.show()
+        dialog.findChild(QLabel, "taskSourcePath").linkActivated.emit("source")
+        return dialog.result()
+
+    monkeypatch.setattr(page_editor_module.TaskQuickEditor, "exec", follow_source)
+    window._edit_task_from_page_editor(0, QPoint(120, 80))
+    qapp.processEvents()
+    assert opened == ["/Page/Page.md"]
+    assert window._task_editor is None
 
 
 def test_page_editor_owns_inline_task_editor_and_mutation(qtbot, monkeypatch) -> None:

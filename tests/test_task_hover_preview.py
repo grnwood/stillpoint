@@ -1,10 +1,10 @@
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QThreadPool
 from PySide6.QtGui import QHelpEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QMainWindow, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout
 
 from sp.app.ui.task_hover_preview import TaskHoverPreview, read_task_notes, task_inspector_html
 from sp.app.ui import task_hover_preview
@@ -29,6 +29,74 @@ def test_inspector_escapes_content_and_includes_complete_metadata():
     assert "PAGE / LINE" in rendered
     assert ":Projects:Launch · line 1" in rendered
     assert ">LINE</td>" not in rendered
+    assert 'href="task-source"' in rendered
+
+
+@pytest.mark.parametrize("detached", [False, True])
+@pytest.mark.parametrize("status,symbol,target", [("todo", "☐", "done"), ("done", "☑", "todo")])
+def test_hover_checkbox_toggles_task_via_panel_mutation(qtbot, qapp, monkeypatch, detached, status, symbol, target):
+    from sp.app.ui.task_panel import TaskPanel
+
+    panel = TaskPanel(font_size_key="task_font_size_detached" if detached else "task_font_size_tabbed")
+    qtbot.addWidget(panel)
+    task = dict(task_record(), text="Task title", status=status)
+    changed = []
+    monkeypatch.setattr(panel, "_apply_task_mutation", lambda tasks, **changes: changed.append((tasks, changes)) or True)
+    preview = panel.task_preview
+    preview.loader_factory = lambda: lambda _task: "Notes"
+    preview.show_task(task, panel.task_tree.geometry(), pointer=QPoint(100, 100))
+    preview._hover_timer.stop()
+    QThreadPool.globalInstance().waitForDone(1000)
+    qapp.processEvents()
+    cursor = preview.browser.document().find(symbol)
+    assert cursor.charFormat().anchorHref() == "task-completion"
+    cursor.setPosition(cursor.selectionStart())
+    preview.browser.setTextCursor(cursor)
+    preview.browser.ensureCursorVisible()
+    point = preview.browser.cursorRect(cursor).center() + QPoint(3, 0)
+    assert preview.browser.anchorAt(point) == "task-completion"
+    QTest.mouseClick(preview.browser.viewport(), Qt.LeftButton, pos=point)
+    assert changed == [([task], {"status": target})]
+    assert not preview.isVisible()
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_task_panel_hover_source_link_activates_exact_task(qtbot, qapp, detached):
+    from sp.app.panel_companion import PanelHost
+    from sp.app.ui.task_panel import TaskPanel
+
+    host = QMainWindow()
+    panel = TaskPanel(font_size_key="task_font_size_detached" if detached else "task_font_size_tabbed")
+    host.setCentralWidget(panel)
+    host.resize(720, 680)
+    qtbot.addWidget(host)
+    opened = []
+    if detached:
+        bridge = SimpleNamespace(panel=panel, request=lambda *args: opened.append(args))
+        panel.taskActivated.connect(lambda *args: PanelHost._activate(bridge, "task", args))
+    else:
+        panel.taskActivated.connect(lambda path, line: opened.append((path, line)))
+    task = dict(task_record(), text="Second task", path="/Projects/R&D/R&D.md", line=19)
+    preview = panel.task_preview
+    preview.loader_factory = lambda: lambda _task: "Task notes"
+    preview.show_task(task, panel.task_tree.geometry(), pointer=QPoint(100, 100))
+    preview._hover_timer.stop()
+    QThreadPool.globalInstance().waitForDone(1000)
+    qapp.processEvents()
+    cursor = preview.browser.document().find(":Projects:R&D")
+    assert not cursor.isNull()
+    assert cursor.charFormat().anchorHref() == "task-source"
+    cursor.setPosition(cursor.selectionStart() + 2)
+    preview.browser.setTextCursor(cursor)
+    preview.browser.ensureCursorVisible()
+    point = preview.browser.cursorRect(cursor).center()
+    assert preview.browser.anchorAt(point) == "task-source"
+    QTest.mouseClick(preview.browser.viewport(), Qt.LeftButton, pos=point)
+    if detached:
+        assert opened == [("activate", "task", [task["path"], 19], "keyboard")]
+    else:
+        assert opened == [(task["path"], 19)]
+    assert not preview.isVisible()
 
 
 @pytest.mark.parametrize("remote", [False, True])

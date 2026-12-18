@@ -55,3 +55,8 @@ def task_label_color():
     app = QApplication.instance()
     light = app is not None and app.palette().color(QPalette.Base).lightness() >= 128
     return theme_color("markdown_editor.syntax.link", "#2563eb" if light else "#4fa3ff").name()
+
+
+def task_checkbox_color(background):
+    light = QColor(background).lightness() >= 128
+    return theme_color("markdown_editor.syntax.checkbox", "#374151" if light else "#c8c8c8").name()

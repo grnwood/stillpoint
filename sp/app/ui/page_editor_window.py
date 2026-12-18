@@ -592,6 +592,8 @@ class PageEditorWindow(QMainWindow):
             from sp.app.task_mutations import TaskMutationTarget, task_editor_notes
             task["notes"] = task_editor_notes(self.editor.to_markdown(),
                 TaskMutationTarget(self._source_path, line_index + 1, task["text"], task["status"]))
+            from sp.app.task_hierarchy import task_ancestors_from_content
+            task["ancestors"] = task_ancestors_from_content(self.editor.to_markdown(), task)
         except Exception as exc:
             QMessageBox.warning(self, "Edit Task", str(exc))
             return
@@ -601,6 +603,7 @@ class PageEditorWindow(QMainWindow):
             self,
             focus_field=focus_field,
             known_tags=self._task_editor_known_tags(),
+            open_page=lambda task: self._open_in_main(task["path"]),
             anchor_pos=anchor_pos if isinstance(anchor_pos, QPoint) else None,
             vi_mode=bool(self._vi_enabled),
             vault_accent_color=getattr(self.editor, "_vault_accent_color", None),

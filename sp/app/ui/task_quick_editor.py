@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import re
 from datetime import date, timedelta
 from typing import Callable, Optional
@@ -31,7 +32,7 @@ from .screen_positioning import clamp_popup_top_left, popup_available_geometry, 
 from .keyboard_shortcuts import is_vi_navigation_chord, vi_navigation_sequences, shortcut_hint
 from .task_text_editor import TaskTextEditor
 from .find_replace_bar import FindReplaceBar
-from .task_inspector_style import task_inspector_colors, task_source_location, task_label_color
+from .task_inspector_style import task_inspector_colors, task_source_location, task_label_color, task_checkbox_color
 from .task_style import priority_brush
 
 
@@ -82,21 +83,41 @@ def parse_date_shortcut(value: str, *, today: Optional[date] = None) -> str:
 
 
 class _SourceLocationLabel(QLabel):
-    def __init__(self, text, parent):
-        super().__init__(text, parent)
+    def __init__(self, text, parent, *, clickable=False):
+        super().__init__(parent)
         self._full_text = text
+        self._clickable = clickable
         self.setObjectName("taskSourcePath")
-        self.setTextFormat(Qt.PlainText)
-        self.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.setFocusPolicy(Qt.NoFocus)
+        self.setTextFormat(Qt.RichText if clickable else Qt.PlainText)
+        self.setTextInteractionFlags(
+            Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard
+            if clickable else Qt.TextSelectableByMouse
+        )
+        self.setFocusPolicy(Qt.StrongFocus if clickable else Qt.NoFocus)
+        if clickable:
+            self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setWordWrap(False)
-        self.setToolTip(f"{text}\nSource location · read only")
+        self.setToolTip(f"{text}\nGo to page" if clickable else f"{text}\nSource location · read only")
         self.setAccessibleName(text)
+        self._set_display_text(text)
+
+    def _set_display_text(self, text):
+        self.setText(
+            f'<a href="source" style="color: {self.parentWidget()._label_color};">{html.escape(text)}</a>'
+            if self._clickable else text
+        )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.setText(self.fontMetrics().elidedText(self._full_text, Qt.ElideMiddle, max(1, self.contentsRect().width() - 16)))
+        self._set_display_text(self.fontMetrics().elidedText(self._full_text, Qt.ElideMiddle, max(1, self.contentsRect().width() - 16)))
+
+    def keyPressEvent(self, event):
+        if self._clickable and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) and not event.modifiers():
+            self.linkActivated.emit("source")
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class TaskQuickEditor(QDialog):
@@ -116,9 +137,11 @@ class TaskQuickEditor(QDialog):
         vault_accent_color: Optional[str] = None,
         destination_required: bool = False,
         dialog_title: Optional[str] = None,
+        open_page: Optional[Callable[[dict], None]] = None,
     ) -> None:
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.item = dict(item)
+        self._open_page = open_page
         self.triage = bool(triage)
         self.save_and_next = False
         self._anchor_pos = anchor_pos
@@ -156,7 +179,26 @@ class TaskQuickEditor(QDialog):
         header = QLabel("▸ CAPTURE // PROCESS" if triage else "▸ TASK // EDIT")
         header.setObjectName("taskInspectorHeader")
         layout.addWidget(header)
-        source = _SourceLocationLabel(task_source_location(item), self)
+        ancestors = self.item.get("ancestors") or []
+        self.ancestry_label = QLabel(self)
+        self.ancestry_label.setObjectName("taskAncestryPath")
+        self.ancestry_label.setAccessibleName("Parent tasks")
+        self.ancestry_label.setWordWrap(True)
+        self.ancestry_label.setTextFormat(Qt.RichText)
+        self.ancestry_label.setToolTip(" › ".join(str(parent["text"]) for parent in ancestors))
+        if open_page:
+            self.ancestry_label.setText("↳ " + " › ".join(
+                f'<a href="{i}" style="color:{self._label_color};">{html.escape(str(parent["text"]))}</a>'
+                for i, parent in enumerate(ancestors)))
+            self.ancestry_label.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
+            self.ancestry_label.linkActivated.connect(self._open_ancestor_page)
+        else:
+            self.ancestry_label.setText("↳ " + html.escape(self.ancestry_label.toolTip()))
+        self.ancestry_label.setVisible(bool(ancestors))
+        layout.addWidget(self.ancestry_label)
+        source = _SourceLocationLabel(task_source_location(item), self,
+                                      clickable=bool(item.get("path") and open_page))
+        source.linkActivated.connect(lambda _url: self._open_source_page())
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignLeft | Qt.AlignTop)
         form.setRowWrapPolicy(QFormLayout.DontWrapRows)
@@ -201,7 +243,22 @@ class TaskQuickEditor(QDialog):
             self.text_edit.cursorPositionChanged.connect(self._update_task_nav_cursor)
             self.text_edit.viInsertModeChanged.connect(self._update_task_mode_hint)
             self.text_edit.insertDateRequested.connect(self._insert_note_date)
-            form.addRow("Task\n+ Notes", self.text_edit)
+            self.task_checkbox = QToolButton(self)
+            self.task_checkbox.setObjectName("taskCompletionCheckbox")
+            self.task_checkbox.setCheckable(True)
+            self.task_checkbox.setAccessibleName("Task complete")
+            self.task_checkbox.setCursor(Qt.PointingHandCursor)
+            self.task_checkbox.setFixedSize(24, 28)
+            checkbox_font = self.text_edit.font()
+            checkbox_font.setFamily(self.text_edit.highlighter.checkbox_format.fontFamily())
+            self.task_checkbox.setFont(checkbox_font)
+            task_field = QWidget(self)
+            task_layout = QHBoxLayout(task_field)
+            task_layout.setContentsMargins(0, 0, 0, 0)
+            task_layout.setSpacing(6)
+            task_layout.addWidget(self.task_checkbox, 0, Qt.AlignTop)
+            task_layout.addWidget(self.text_edit, 1)
+            form.addRow("Task\n+ Notes", task_field)
             self.task_text_error = QLabel("Enter a task on the first line before saving.")
             self.task_text_error.setStyleSheet(f"color: {inspector.ERROR};")
             self.task_text_error.setVisible(False)
@@ -229,6 +286,11 @@ class TaskQuickEditor(QDialog):
         self.status.addItem("Open", "todo")
         self.status.addItem("Complete", "done")
         self.status.setCurrentIndex(1 if item.get("status") == "done" else 0)
+        if not triage:
+            self.task_checkbox.toggled.connect(
+                lambda checked: self.status.setCurrentIndex(self.status.findData("done" if checked else "todo")))
+            self.status.currentIndexChanged.connect(self._sync_task_checkbox)
+            self._sync_task_checkbox()
         form.addRow("Status:", self.status)
 
         self.priority = QComboBox()
@@ -421,6 +483,7 @@ class TaskQuickEditor(QDialog):
             }}
             QDialog#taskQuickEditor QLabel {{ color: {inspector.TEXT}; background: transparent; border: none; }}
             QDialog#taskQuickEditor QLabel#taskInspectorHeader {{ color: {self._label_color}; font-size: 12px; font-weight: bold; padding: 3px 0 7px; }}
+            QDialog#taskQuickEditor QLabel#taskAncestryPath {{ color: {inspector.MUTED}; font-size: 11px; padding-bottom: 3px; }}
             QDialog#taskQuickEditor QLabel#taskInspectorKey {{ color: {self._label_color}; font-size: 11px; padding-top: 7px; }}
             QDialog#taskQuickEditor QLabel#taskInspectorSourceKey {{ color: {inspector.MUTED}; font-size: 11px; padding-top: 7px; }}
             QDialog#taskQuickEditor QLabel#taskSourcePath {{
@@ -444,6 +507,12 @@ class TaskQuickEditor(QDialog):
                 border: 2px solid {inspector.DIVIDER}; border-radius: 4px; padding: 6px 12px;
             }}
             QDialog#taskQuickEditor QPushButton:hover, QDialog#taskQuickEditor QToolButton:hover {{ border-color: {inspector.ACCENT}; }}
+            QDialog#taskQuickEditor QToolButton#taskCompletionCheckbox {{
+                background: transparent; border: 1px solid transparent; border-radius: 3px;
+                padding: 0; font-size: 18px; color: {task_checkbox_color(inspector.BACKGROUND)};
+            }}
+            QDialog#taskQuickEditor QToolButton#taskCompletionCheckbox:hover,
+            QDialog#taskQuickEditor QToolButton#taskCompletionCheckbox:focus {{ border-color: {inspector.ACCENT}; }}
             QDialog#taskQuickEditor QPushButton#taskInspectorSave {{ background: {accent}; color: {inspector.ON_ACCENT}; border-color: {accent}; font-weight: bold; }}
             QDialog#taskQuickEditor QLineEdit:focus,
             QDialog#taskQuickEditor QTextEdit:focus,
@@ -1001,6 +1070,29 @@ class TaskQuickEditor(QDialog):
     def _save_from_shortcut(self) -> None:
         self.save_and_next = self.triage
         self.accept()
+
+    def _sync_task_checkbox(self) -> None:
+        done = self.status.currentData() == "done"
+        self.task_checkbox.setChecked(done)
+        self.task_checkbox.setText("☑" if done else "☐")
+        self.task_checkbox.setToolTip("Reopen task" if done else "Mark task complete")
+
+    def _open_ancestor_page(self, link) -> None:
+        ancestors = self.item.get("ancestors") or []
+        if link.isdigit() and int(link) < len(ancestors):
+            self._open_source_page(ancestors[int(link)])
+
+    def _open_source_page(self, target=None) -> None:
+        item = dict(self.item if target is None else target)
+        if self._open_page is None or not item.get("path"):
+            return
+        self.reject()
+        if self.isVisible():
+            return  # Unsaved-edits prompt or save validation kept the dialog open.
+        # Let the caller finish handling the modal result (including saving edits)
+        # before navigating to the source page.
+        open_page = self._open_page
+        QTimer.singleShot(0, lambda: open_page(item))
 
     def _edit_state(self):
         # Compare raw fields so incomplete dates and whitespace edits are safe

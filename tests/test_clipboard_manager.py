@@ -122,7 +122,7 @@ def test_picker_pin_hit_target_does_not_copy(qtbot, qapp):
 
 def test_picker_hover_previews_plain_text_and_keeps_the_pin_tooltip(qtbot, qapp, monkeypatch):
     history = manager.ClipboardHistory()
-    text = "<sample>\n" + "A longer line for more context. " * 50
+    text = "<sample>\n" + "A longer line for more context. " * 250
     entry = _text_entry(text)
     history.add(entry)
     history.set_pinned(entry, True)
@@ -138,13 +138,32 @@ def test_picker_hover_previews_plain_text_and_keeps_the_pin_tooltip(qtbot, qapp,
     qapp.sendEvent(viewport, QHelpEvent(QEvent.ToolTip, position, viewport.mapToGlobal(position)))
     preview = QTextDocumentFragment.fromHtml(tips.pop()).toPlainText()
     assert preview.startswith("<sample>\nA longer line")
-    assert len(preview) > 300
+    assert len(preview) > 700
     assert preview.endswith("…")
     assert len(preview) < len(text)
 
     position = picker.rows.pin_rect(row).center()
     qapp.sendEvent(viewport, QHelpEvent(QEvent.ToolTip, position, viewport.mapToGlobal(position)))
     assert tips == ["Unpin"]
+
+
+def test_buffer_preview_preserves_full_text_and_code_spacing():
+    text = "<buffer> & text\n\n    indented = True\n" + "short line\n" * 20
+    preview = QTextDocumentFragment.fromHtml(manager._text_preview_tooltip(text)).toPlainText()
+    assert preview == text.rstrip("\n")
+
+    text = "x" * 1200
+    preview = QTextDocumentFragment.fromHtml(manager._text_preview_tooltip(text)).toPlainText()
+    assert preview.replace("\n", "") == text
+    assert not preview.endswith("…")
+
+
+def test_buffer_preview_marks_line_and_character_limits():
+    for text in ("line\n" * 100, "x" * 8000):
+        preview = QTextDocumentFragment.fromHtml(manager._text_preview_tooltip(text)).toPlainText()
+        assert preview.endswith("\n…")
+        assert len(preview.splitlines()) <= 33
+        assert len(preview) < len(text)
 
 
 def test_picker_caps_pins_and_recent_clips_at_two_pages(qtbot):

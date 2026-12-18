@@ -13675,12 +13675,15 @@ class MainWindow(QMainWindow):
         menu.exec(global_pos)
 
     @measure_performance("vault.initial_file")
-    def _auto_load_initial_file(self, preferred_path: Optional[str] = None) -> None:
+    def _auto_load_initial_file(self, preferred_path: Optional[str] = None, *, source_line: Optional[int] = None) -> None:
         """Open the requested, last-opened, or home page for a new vault view."""
         if not self.vault_root or not self.vault_root_name or self.current_path:
             return
         if preferred_path:
-            self._open_file(preferred_path)
+            if source_line is None:
+                self._open_file(preferred_path)
+            else:
+                self._open_file(preferred_path, source_line=source_line)
             if self.current_path:
                 return
         
@@ -15268,6 +15271,7 @@ class MainWindow(QMainWindow):
         cursor_at_end: bool = False,
         restore_history_cursor: bool = False,
         sync_calendar: bool = True,
+        source_line: Optional[int] = None,
     ) -> bool:
         if self.property("_sp_closing"):
             return False
@@ -15275,12 +15279,12 @@ class MainWindow(QMainWindow):
             path = self._normalize_root_page_path(path)
         self._close_git_diff_editor()
         self._clear_pending_tree_open()
-        if not path or (path == self.current_path and not force):
+        if not path or (path == self.current_path and not force and source_line is None):
             return
         if getattr(self, "_mode_window", None) and not getattr(self, "_mode_window_pending", False):
             # Commit the overlay buffer before replacing the page it belongs to.
             # Resume after closeEvent has restored the base editor's state.
-            self._pending_mode_navigation = (path, retry, add_to_history, force, cursor_at_end, restore_history_cursor, sync_calendar)
+            self._pending_mode_navigation = (path, retry, add_to_history, force, cursor_at_end, restore_history_cursor, sync_calendar, source_line)
             self._mode_window_pending = True
             self._mode_window.close()
             return
@@ -15288,8 +15292,12 @@ class MainWindow(QMainWindow):
             # Defer while a mode overlay is opening/closing to avoid scene clears during teardown.
             QTimer.singleShot(
                 100,
-                lambda p=path, r=retry, a=add_to_history, f=force, c=cursor_at_end, rh=restore_history_cursor, sc=sync_calendar: self._open_file(p, r, a, f, c, rh, sc),
+                lambda p=path, r=retry, a=add_to_history, f=force, c=cursor_at_end, rh=restore_history_cursor, sc=sync_calendar, sl=source_line: self._open_file(p, r, a, f, c, rh, sc, sl),
             )
+            return
+        if path == self.current_path and not force:
+            self._goto_line(max(1, source_line), select_line=True)
+            self._focus_editor()
             return
         # If there is a deferred nav-tree refresh (e.g. from a newly created journal page) for
         # a path other than the one we are about to open, discard it now.  Keeping it alive lets
@@ -15443,7 +15451,7 @@ class MainWindow(QMainWindow):
         restored_history_cursor = False
         final_cursor_pos = None
         def _restore_scroll_position(value: int | None) -> None:
-            if value is None:
+            if value is None or source_line is not None:
                 return
             load_token = self.editor.current_load_token()
 
@@ -15516,6 +15524,10 @@ class MainWindow(QMainWindow):
             final_cursor_pos = cursor.position()
         elif not restored_history_cursor:
             self.editor.moveCursor(QTextCursor.Start)
+            final_cursor_pos = self.editor.textCursor().position()
+        if source_line is not None:
+            self._goto_line(max(1, source_line), select_line=True)
+            self._focus_editor()
             final_cursor_pos = self.editor.textCursor().position()
         self._suspend_cursor_history = False
         if remember_cursor_positions and final_cursor_pos is not None:

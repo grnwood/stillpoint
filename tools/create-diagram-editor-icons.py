@@ -28,6 +28,7 @@ EDITORS = {
     "link_navigator": (ASSETS / "link-navigator.svg", "LinkNavigator"),
     "tasks": (ASSETS / "complete-task.svg", "Tasks"),
     "calendar": (ASSETS / "calendar-days.svg", "Calendar"),
+    "kanban": (ASSETS / "kanban.svg", "Kanban"),
     "ai": (ASSETS / "ai.svg", "AIChat"),
 }
 
@@ -116,6 +117,24 @@ def write_editor_assets(slug: str, display_name: str, master: Image.Image) -> No
     master.save(ICON_DIR / f"{display_name}.icns", format="ICNS")
 
 
+def composite_kanban(mark_path: Path) -> Image.Image:
+    """Keep the board's existing dark badge and white Kanban mark."""
+    base = Image.open(BASE).convert("RGBA")
+    size = base.width
+    edge = round(size * .46)
+    offset = size - edge
+    inset = max(2, round(size * .04))
+    badge = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    ImageDraw.Draw(badge).rounded_rectangle(
+        (offset, offset, size, size), radius=round(size * .06), fill=(24, 49, 45, 255))
+    base.alpha_composite(badge)
+    mark = Image.open(mark_path).convert("RGBA").resize((edge - 2 * inset, edge - 2 * inset), Image.Resampling.LANCZOS)
+    white = Image.new("RGBA", mark.size, (255, 255, 255, 255))
+    white.putalpha(mark.getchannel("A"))
+    base.alpha_composite(white, (offset + inset, offset + inset))
+    return base
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--editor", action="append", choices=EDITORS, help="Generate only this icon set (repeatable).")
@@ -135,7 +154,8 @@ def main() -> None:
                     mark = Image.new("RGBA", source.size, (18, 61, 112, 255))
                     mark.putalpha(source.convert("RGBA").getchannel("A"))
                     mark.save(rendered)
-            write_editor_assets(slug, display_name, composite(rendered))
+            master = composite_kanban(rendered) if slug == "kanban" else composite(rendered)
+            write_editor_assets(slug, display_name, master)
     print(f"Created diagram editor icons in {ICON_DIR}")
 
 

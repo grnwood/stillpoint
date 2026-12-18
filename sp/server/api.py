@@ -1286,6 +1286,11 @@ class AttachmentRenamePayload(BaseModel):
     name: str
 
 
+class AttachmentCopyPayload(BaseModel):
+    page_path: str
+    attachment_paths: List[str] = Field(..., min_length=1)
+
+
 class AttachmentMovePayload(BaseModel):
     page_path: str
     target_page_path: str
@@ -6080,6 +6085,32 @@ def rename_file_attachment(
         config.delete_attachment_entry(old_path)
     config.upsert_attachment_entry(page, new_path, str(destination))
     return {"ok": True, "attachment_path": new_path}
+
+
+@app.post("/files/copy")
+def copy_file_attachments(
+    payload: AttachmentCopyPayload,
+    user: AuthModels.UserInfo = Depends(require_write_user),
+) -> dict:
+    from sp.attachment_ops import copy_attachments
+
+    root = _get_vault_root().resolve()
+    page = _vault_relative_path(payload.page_path)
+    try:
+        copied = copy_attachments(root, page, payload.attachment_paths)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    results = []
+    for source, destination in copied:
+        source_path = "/" + source.relative_to(root).as_posix()
+        new_path = "/" + destination.relative_to(root).as_posix()
+        config.upsert_attachment_entry(page, new_path, str(destination))
+        results.append({"from": source_path, "to": new_path})
+    return {"ok": True, "copies": results}
 
 
 @app.post("/files/move")

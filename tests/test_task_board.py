@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDateEdit, QCheckBox, QDialog, QPushButton, QInputDialog, QMenu, QToolButton
+from PySide6.QtWidgets import QApplication, QDateEdit, QCheckBox, QDialog, QLabel, QMessageBox, QPushButton, QInputDialog, QMenu, QToolButton
 
 from sp.app import config, indexer
 from sp.app.ui import task_board
@@ -237,6 +237,7 @@ def test_board_filters_moves_and_undoes_markdown_tasks(qapp, tmp_path: Path, mon
             board.move_task(task_id, 4)
             assert "- [x] Draft plan" in page.read_text(encoding="utf-8")
             assert "@stage_next" not in page.read_text(encoding="utf-8")
+            board.show_done.setChecked(True)
             board.move_task(task_id, 1)
             assert "- [ ] Draft plan" in page.read_text(encoding="utf-8")
             assert "@stage_next" in page.read_text(encoding="utf-8")
@@ -495,14 +496,14 @@ def test_go_to_page_uses_running_window_then_starts_stillpoint(qapp, tmp_path: P
             menu = board.lists[0]._card_menu(task)
             assert "Go to page" in [action.text() for action in menu.actions()]
             requests, launches = [], []
-            monkeypatch.setattr(task_board, "request_open_page", lambda root, path: requests.append((root, path)) or True)
-            monkeypatch.setattr(task_board, "launch_stillpoint_page", lambda root, path: launches.append((root, path)))
+            monkeypatch.setattr(task_board, "request_open_page", lambda root, path, **kwargs: requests.append((root, path, kwargs)) or True)
+            monkeypatch.setattr(task_board, "launch_stillpoint_page", lambda root, path, **kwargs: launches.append((root, path, kwargs)))
             board.go_to_page(task)
-            assert requests == [(vault, "/app/page/page.md")]
+            assert requests == [(vault, "/app/page/page.md", {"line": 1})]
             assert launches == []
-            monkeypatch.setattr(task_board, "request_open_page", lambda root, path: False)
+            monkeypatch.setattr(task_board, "request_open_page", lambda root, path, **kwargs: False)
             board.go_to_page(task)
-            assert launches == [(vault, "/app/page/page.md")]
+            assert launches == [(vault, "/app/page/page.md", {"line": 1})]
         finally:
             board.close()
     finally:
@@ -530,6 +531,7 @@ def board_setup(qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "load_task_board_filter", lambda: "")
     try:
         indexer.index_page("/Project/Project.md", original)
+        config.save_task_board_show_done(True)
         board = TaskBoardWindow(vault)
         qtbot.addWidget(board)
         yield board, page, original
@@ -540,6 +542,48 @@ def board_setup(qtbot, tmp_path, monkeypatch):
 
 def card_texts(cards):
     return [cards.item(row).data(Qt.UserRole)["text"] for row in range(cards.count())]
+
+
+@pytest.mark.parametrize("status,target", [("todo", "done"), ("done", "todo")])
+def test_board_hover_checkbox_persists_completion_and_supports_undo(board_setup, status, target):
+    board, page, original = board_setup
+    if status == "done":
+        board.show_done.setChecked(True)
+    task = next(task for task in board.tasks.values() if task["status"] == status)
+    board.lists[0].task_preview.completionRequested.emit(task)
+    expected = "[x]" if target == "done" else "[ ]"
+    assert expected in page.read_text().splitlines()[task["line"] - 1]
+    assert board.undo_button.isEnabled()
+    board.undo_move()
+    assert page.read_text() == original
+
+
+@pytest.mark.parametrize("save_edits", [False, True])
+def test_board_editor_source_link_uses_go_to_page_after_saving(board_setup, qapp, monkeypatch, save_edits):
+    from sp.app.ui.save_changes_dialog import SaveChangesDialog
+
+    board, page, original = board_setup
+    task = next(task for task in board.tasks.values() if task["text"] == "First")
+    opened = []
+    monkeypatch.setattr(board, "go_to_page", lambda item: opened.append((item, page.read_text())))
+    monkeypatch.setattr(SaveChangesDialog, "question", lambda *args: QMessageBox.Save)
+
+    def follow_source(dialog):
+        dialog.show()
+        if save_edits:
+            dialog.text_edit.load_task_text("Updated task")
+        dialog.findChild(QLabel, "taskSourcePath").linkActivated.emit("source")
+        assert opened == []
+        return dialog.result()
+
+    monkeypatch.setattr(task_board.TaskQuickEditor, "exec", follow_source)
+    board.edit_task(task)
+    qapp.processEvents()
+    assert len(opened) == 1
+    assert opened[0][0]["path"] == task["path"]
+    assert ("Updated task" in opened[0][1]) == save_edits
+    if not save_edits:
+        assert page.read_text() == original
 
 
 def test_column_sort_toggles_preserve_selection_and_manual_order(board_setup):
@@ -1115,6 +1159,7 @@ def test_bulk_move_keys_preserve_order_selection_and_single_undo(board_setup, mo
 
 def test_repeated_bulk_key_moves_keep_selection_and_stop_at_board_edge(board_setup):
     board, page, original = board_setup
+    board.show_done.setChecked(True)
     source = board.lists[1]
     source.setCurrentRow(0)
     source.setFocus()

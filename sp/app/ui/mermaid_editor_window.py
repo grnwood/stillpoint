@@ -451,6 +451,7 @@ class MermaidEditorWindow(QMainWindow):
         )
         self.preview_label.setWordWrap(True)
         self.preview_label.zoomRequested.connect(self._on_preview_wheel_zoom)
+        self.preview_label.fullScreenRequested.connect(self._toggle_full_screen)
         self.preview_label.setContextMenuPolicy(Qt.CustomContextMenu)
         self.preview_label.customContextMenuRequested.connect(self._show_preview_context_menu)
 
@@ -579,6 +580,7 @@ class MermaidEditorWindow(QMainWindow):
         self.editor.textChanged.connect(self._on_editor_changed)
 
         QShortcut(QKeySequence.Save, self, self._save_file)
+        self.editor.fullScreenRequested.connect(self._toggle_full_screen)
         ctrl_enter_shortcut = QShortcut(QKeySequence(Qt.CTRL | Qt.Key_Return), self.editor)
         ctrl_enter_shortcut.activated.connect(self._render)
         if self._ai_chat_enabled:
@@ -818,6 +820,9 @@ class MermaidEditorWindow(QMainWindow):
     def moveEvent(self, event) -> None:
         super().moveEvent(event)
         self._geom_timer.start()
+
+    def _toggle_full_screen(self) -> None:
+        self.setWindowState(self.windowState() ^ Qt.WindowFullScreen)
 
     # --- Preview panning (mouse drag to scroll) using eventFilter ---
     def eventFilter(self, obj, event):

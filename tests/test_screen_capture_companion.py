@@ -119,6 +119,67 @@ def test_region_capture_runs_in_separate_process_and_restores_after_exit(qtbot, 
             proxy.process.waitForFinished(3000)
 
 
+@pytest.mark.parametrize("display", [0, 1])
+def test_native_macos_capture_includes_other_process_on_each_display(qtbot, qapp, display):
+    from PySide6.QtGui import QGuiApplication
+    from sp.app.ui import screen_capture
+    if sys.platform != "darwin" or QGuiApplication.platformName() != "cocoa":
+        pytest.skip("Requires a live macOS desktop")
+    if not screen_capture._mac_screen_capture_access():
+        pytest.skip("Requires screen recording access for the test process")
+    screens = QGuiApplication.screens()
+    if display >= len(screens):
+        pytest.skip("Requires a second display")
+    screen = screens[display]
+    geometry = screen.geometry()
+    desktop = QPixmap(geometry.size())
+    desktop.fill(QColor("blue"))
+    owner = QMainWindow()
+    qtbot.addWidget(owner)
+    # Use another process's real native window. Mocking grabWindow would miss
+    # macOS's non-null but permission-filtered wallpaper/own-windows result.
+    proxy = ScreenCaptureCompanion(owner, desktop, geometry, None, None)
+    exited = []
+    proxy.exited.connect(lambda: exited.append(True))
+    try:
+        proxy.present()
+        wait_for(lambda: proxy.channel is not None and not proxy.timer.isActive())
+        QTest.qWait(200)
+        captured, bounds = screen_capture.capture_desktop(screen)
+        assert bounds == geometry
+        image = captured.toImage()
+        # The selector dims unselected pixels, so its blue background is dark.
+        color = image.pixelColor(image.width() // 2, image.height() // 2)
+        assert color.red() < 5 and color.green() < 5 and 100 <= color.blue() <= 120
+    finally:
+        proxy.close()
+        wait_for(lambda: bool(exited))
+
+
+def test_native_macos_capture_error_preserves_foreground_app(qtbot, qapp):
+    from PySide6.QtGui import QGuiApplication
+    from sp.app.ui.capture_focus import _MacFocus
+    from sp.app.ui import screen_capture
+    if sys.platform != "darwin" or QGuiApplication.platformName() != "cocoa":
+        pytest.skip("Requires a live macOS desktop")
+    native = _MacFocus()
+    original = native.foreground()
+    if not original[1] or original[1] == os.getpid():
+        pytest.skip("Requires another application initially focused")
+    owner = QMainWindow()
+    qtbot.addWidget(owner)
+    native.activate(original)
+    wait_for(lambda: native.foreground() == original)
+    screen_capture._show_capture_error(owner, "Screen recording access is required.")
+    try:
+        QTest.qWait(200)
+        assert native.foreground() == original
+        assert owner._screenshot_error.isVisible()
+        assert QApplication.activeModalWidget() is None
+    finally:
+        owner._screenshot_error.close()
+
+
 def test_native_macos_capture_does_not_activate_owner(qtbot, qapp, monkeypatch):
     from PySide6.QtGui import QGuiApplication
     from sp.app.ui.capture_focus import _MacFocus, capture_focus_restore

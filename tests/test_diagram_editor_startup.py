@@ -1634,6 +1634,73 @@ def test_diagram_header_and_code_rail_persist_independently(
     (MermaidEditorWindow, ".mmd", "flowchart TD\nA --> B\n"),
 ])
 @pytest.mark.parametrize("scope", ["main", "folder-navigator:/vault"])
+@pytest.mark.parametrize("maximized", [False, True])
+def test_diagram_fullscreen_shortcut(qapp, qtbot, monkeypatch, tmp_path, window_class, suffix, content, scope, maximized):
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+    from sp.app import config
+
+    _patch_common_editor_deps(monkeypatch)
+    monkeypatch.setattr(config, "load_vi_mode_enabled", lambda: True)
+    monkeypatch.setattr(window_class, "_render", lambda self: None)
+    monkeypatch.setattr(window_class, "_save_geometry_prefs", lambda self: None)
+    monkeypatch.setattr(mermaid_editor_window, "_inline_preview_preference_enabled", lambda: True)
+    monkeypatch.setattr(mermaid_editor_window, "_should_use_web_preview", lambda: False)
+    source = tmp_path / f"fullscreen{suffix}"
+    source.write_text(content)
+    window = window_class(str(source), settings_scope=scope)
+    qtbot.addWidget(window)
+    _wait_for(qapp, lambda: window._splitter_layout_initialized)
+    window.activateWindow()
+    if maximized:
+        window.showMaximized()
+    window.header_controls.header_toggle.click()
+    window.header_controls.code_toggle.click()
+    window.preview_label.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(window.preview_label, Qt.Key_F, Qt.ShiftModifier)
+    assert window.isFullScreen()
+    qapp.sendEvent(window.preview_label, QKeyEvent(QEvent.KeyPress, Qt.Key_F, Qt.ShiftModifier, "F", True))
+    assert window.isFullScreen()
+    QTest.keyClick(window.preview_label, Qt.Key_F, Qt.ShiftModifier)
+    assert not window.isFullScreen()
+    assert window.isMaximized() == maximized
+    assert window.header_controls.content.isHidden()
+    assert window.editor_preview_splitter.widget(0).isHidden()
+
+    window.header_controls.code_toggle.click()
+    window.editor.setFocus()
+    qapp.processEvents()
+    assert window.editor._vi_mode_active
+    QTest.keyClick(window.editor, Qt.Key_F, Qt.ShiftModifier)
+    assert window.isFullScreen()
+    QTest.keyClick(window.editor, Qt.Key_F, Qt.ShiftModifier)
+    assert not window.isFullScreen()
+    assert window.editor.toPlainText() == content
+
+    window._find_replace.show()
+    qapp.sendEvent(window.find_bar.query_edit, QKeyEvent(QEvent.KeyPress, Qt.Key_F, Qt.ShiftModifier, "F"))
+    assert window.find_bar.query_edit.text() == "F"
+    assert not window.isFullScreen()
+    QTest.keyClick(window.find_bar.query_edit, Qt.Key_Escape)
+    for vi_enabled in (True, False):
+        window.editor.set_vi_mode_enabled(vi_enabled)
+        if vi_enabled:
+            window.editor._enter_vi_insert_mode()
+        original = window.editor.toPlainText()
+        qapp.sendEvent(window.editor, QKeyEvent(QEvent.KeyPress, Qt.Key_F, Qt.ShiftModifier, "F"))
+        assert not window.isFullScreen()
+        assert window.editor.toPlainText() != original
+        assert "F" in window.editor.toPlainText()
+        window.editor.undo()
+    window.close()
+
+
+@pytest.mark.parametrize("window_class,suffix,content", [
+    (PlantUMLEditorWindow, ".puml", "@startuml\nAlice -> Bob\n@enduml\n"),
+    (MermaidEditorWindow, ".mmd", "flowchart TD\nA --> B\n"),
+])
+@pytest.mark.parametrize("scope", ["main", "folder-navigator:/vault"])
 def test_diagram_code_rail_shortcut(qapp, qtbot, monkeypatch, tmp_path, window_class, suffix, content, scope):
     from PySide6.QtTest import QTest
 

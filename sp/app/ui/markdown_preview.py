@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QTextBrowser,
+    QTextEdit,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -147,6 +148,7 @@ class _ReadingBrowser(QTextBrowser):
         self._cursor_sync_pending = False
         self._preserve_cursor_during_animation = False
         self._reading_cursor = QTextCursor()
+        self._focused_link: tuple[int, int, str] | None = None
         self._navigation_cursor_visible = False
         self._source_positions: list[tuple[int, int]] = []
         self._requested_source_line = 1
@@ -238,6 +240,7 @@ class _ReadingBrowser(QTextBrowser):
         self._sync_cursor_to_viewport()
 
     def set_vi_state(self, enabled: bool, cursor_style: str = "line") -> None:
+        self._clear_link_focus()
         self.vi_enabled = bool(enabled)
         self._navigation_cursor_visible = self.vi_enabled
         self.setCursorWidth(0 if self.vi_enabled else 1)
@@ -259,13 +262,76 @@ class _ReadingBrowser(QTextBrowser):
         cursor = self._nearest_content_cursor(cursor)
         cursor.clearSelection()
         self._reading_cursor = QTextCursor(cursor)
+        if self._focused_link is not None:
+            if self._focused_link in self._links_on_reading_line():
+                start, end, _href = self._focused_link
+                selection = QTextEdit.ExtraSelection()
+                selection.cursor = QTextCursor(self.document())
+                selection.cursor.setPosition(start)
+                selection.cursor.setPosition(end, QTextCursor.KeepAnchor)
+                selection.format.setBackground(self.palette().brush(QPalette.Highlight))
+                selection.format.setForeground(self.palette().brush(QPalette.HighlightedText))
+                selection.format.setFontUnderline(True)
+                self.setExtraSelections([selection])
+            else:
+                self._clear_link_focus()
         self.viewport().update()
+
+    def _links_on_reading_line(self) -> list[tuple[int, int, str]]:
+        """Collect visible hyperlinks, joining styled fragments of one link."""
+        if self._reading_cursor.isNull():
+            return []
+        block = self._reading_cursor.block()
+        line = block.layout().lineForTextPosition(self._reading_cursor.positionInBlock())
+        if not line.isValid():
+            return []
+        line_start = block.position() + line.textStart()
+        line_end = line_start + line.textLength()
+        links = []
+        iterator = block.begin()
+        while not iterator.atEnd():
+            fragment = iterator.fragment()
+            href = fragment.charFormat().anchorHref() if fragment.isValid() else ""
+            if href:
+                start, end = fragment.position(), fragment.position() + fragment.length()
+                if links and links[-1][1] == start and links[-1][2] == href:
+                    links[-1] = (links[-1][0], end, href)
+                else:
+                    links.append((start, end, href))
+            iterator += 1
+        return [link for link in links if link[0] < line_end and link[1] > line_start]
+
+    def _clear_link_focus(self) -> None:
+        if self._focused_link is None:
+            return
+        self._focused_link = None
+        self.setExtraSelections([])
+        self.highlighted.emit(QUrl())
+        self.viewport().update()
+
+    def focus_line_link(self, direction: int) -> None:
+        self._navigation_cursor_visible = True
+        if self._reading_cursor.isNull():
+            self._sync_cursor_to_viewport()
+        links = self._links_on_reading_line()
+        if not links:
+            self._clear_link_focus()
+            self.refresh_reading_cursor()
+            return
+        if self._focused_link in links:
+            index = (links.index(self._focused_link) + direction) % len(links)
+        else:
+            index = 0 if direction > 0 else len(links) - 1
+        self._focused_link = links[index]
+        self.highlighted.emit(QUrl(self._focused_link[2]))
+        self.refresh_reading_cursor()
 
     def vi_rail_rect(self) -> QRect:
         """Return the compact viewport marker used for the reading position."""
         if (
             not (self.vi_enabled or self._navigation_cursor_visible)
             or self._reading_cursor.isNull()
+            or self._focused_link is not None
         ):
             return QRect()
         cursor_rect = self.cursorRect(self._reading_cursor)
@@ -391,6 +457,7 @@ class _ReadingBrowser(QTextBrowser):
         self._scroll_animation.start()
 
     def page_scroll(self, direction: int, *, fraction: float = 0.85) -> None:
+        self._clear_link_focus()
         scrollbar = self.verticalScrollBar()
         step = max(1, round(scrollbar.pageStep() * fraction))
         target = max(
@@ -405,6 +472,7 @@ class _ReadingBrowser(QTextBrowser):
         self._scroll_animation.start()
 
     def line_scroll(self, direction: int) -> None:
+        self._clear_link_focus()
         self._navigation_cursor_visible = True
         if self._reading_cursor.isNull():
             self._sync_cursor_to_viewport()
@@ -420,6 +488,7 @@ class _ReadingBrowser(QTextBrowser):
         self._scroll_cursor_into_view(cursor)
 
     def jump_to_edge(self, *, end: bool) -> None:
+        self._clear_link_focus()
         self._scroll_animation.stop()
         self._preserve_cursor_during_animation = False
         scrollbar = self.verticalScrollBar()
@@ -430,8 +499,9 @@ class _ReadingBrowser(QTextBrowser):
         self.refresh_reading_cursor()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        self._clear_link_focus()
         super().mousePressEvent(event)
-        if self.vi_enabled:
+        if self.vi_enabled or self._navigation_cursor_visible:
             self._reading_cursor = self._nearest_content_cursor(
                 self.cursorForPosition(event.position().toPoint())
             )
@@ -439,6 +509,38 @@ class _ReadingBrowser(QTextBrowser):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # type: ignore[override]
         modifiers = event.modifiers() & ~Qt.KeypadModifier
+        if modifiers == Qt.NoModifier:
+            key = event.key()
+            if key in (Qt.Key_Left, Qt.Key_Right) or (self.vi_enabled and key in (Qt.Key_H, Qt.Key_L)):
+                self.focus_line_link(-1 if key in (Qt.Key_Left, Qt.Key_H) else 1)
+                self._pending_g = False
+                event.accept()
+                return
+            if key in (Qt.Key_Return, Qt.Key_Enter) and (self.vi_enabled or self._navigation_cursor_visible):
+                if self._focused_link is not None:
+                    self.anchorClicked.emit(QUrl(self._focused_link[2]))
+                self._pending_g = False
+                event.accept()
+                return
+            if key == Qt.Key_Escape and self._focused_link is not None:
+                self._clear_link_focus()
+                event.accept()
+                return
+        if self.vi_enabled and modifiers == Qt.AltModifier:
+            navigation_key = {
+                Qt.Key_H: Qt.Key_Left,
+                Qt.Key_J: Qt.Key_Down,
+                Qt.Key_K: Qt.Key_Up,
+                Qt.Key_L: Qt.Key_Right,
+            }.get(event.key())
+            editor_ref = getattr(self._clipboard_view, "_source_editor", None)
+            editor = editor_ref() if editor_ref else None
+            navigate = getattr(editor, "_trigger_history_navigation", None)
+            if navigation_key is not None and callable(navigate):
+                navigate(navigation_key)
+                self._pending_g = False
+                event.accept()
+                return
         if self.vi_enabled and modifiers == Qt.ShiftModifier and event.key() == Qt.Key_V:
             editor_ref = getattr(self._clipboard_view, "_source_editor", None)
             editor = editor_ref() if editor_ref else None
@@ -1613,6 +1715,7 @@ class MarkdownReadingView(QWidget):
             '<span class="md-checkbox md-checkbox--checked" aria-hidden="true">☑</span>&nbsp;',
         )
         self.last_html = f"<html><head><style>{self._css}</style></head><body>{body}</body></html>"
+        self.browser._clear_link_focus()
         self.browser._reading_cursor = QTextCursor()
         document = self.browser.document()
         layout_enabled = document.isLayoutEnabled()

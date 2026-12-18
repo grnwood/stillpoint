@@ -9,13 +9,15 @@ from PySide6.QtGui import QCursor, QFontDatabase, QTextOption
 from PySide6.QtWidgets import QFrame, QLabel, QTextBrowser, QTreeWidget, QVBoxLayout
 
 from sp.app.task_mutations import TaskMutationTarget, task_editor_notes
+from sp.app.task_hierarchy import task_ancestors_from_content
 from sp.server.adapters import files
 from .screen_positioning import popup_available_geometry, clamp_popup_top_left
 from .task_style import priority_brush, priority_time_label, due_colors_from_task
-from .task_inspector_style import task_inspector_colors, task_source_location, task_label_color
+from .task_inspector_style import task_inspector_colors, task_source_location, task_label_color, task_checkbox_color
+from .theme import theme_value
 
 
-def read_task_notes(task, *, root=None, client=None):
+def _read_task_content(task, *, root=None, client=None):
     if client is not None:
         response = client.get("/api/file/raw", params={"path": task["path"]})
         response.raise_for_status()
@@ -24,8 +26,20 @@ def read_task_notes(task, *, root=None, client=None):
         content = files.read_file(Path(root), task["path"], create_missing=False)
     else:
         raise ValueError("No vault is open")
+    return content
+
+
+def read_task_notes(task, *, root=None, client=None):
+    content = _read_task_content(task, root=root, client=client)
     return task_editor_notes(content, TaskMutationTarget(
         task["path"], int(task["line"]), task["text"], task["status"]))
+
+
+def read_task_details(task, *, root=None, client=None):
+    content = _read_task_content(task, root=root, client=client)
+    notes = task_editor_notes(content, TaskMutationTarget(
+        task["path"], int(task["line"]), task["text"], task["status"]))
+    return {"notes": notes, "ancestors": task_ancestors_from_content(content, task)}
 
 
 def _value_html(value):
@@ -56,6 +70,14 @@ def task_inspector_html(task, notes, *, column="", error="", colors=None):
         priority_style += f"color:{priority_fg.name()};"
     if overdue:
         priority_style += "text-decoration:underline;"
+    done = task.get("status") == "done"
+    checkbox_color = task_checkbox_color(inspector.BACKGROUND)
+    checkbox_font = html.escape(str(theme_value("markdown_editor.syntax.checkbox_font", "Segoe UI Symbol")), quote=True)
+    checkbox = (
+        f'<a href="task-completion" title="{"Reopen task" if done else "Mark task complete"}" '
+        f'style="font-family:{checkbox_font}; font-size:18px; color:{checkbox_color}; text-decoration:none;">'
+        + ("☑" if done else "☐") + "</a>"
+    )
 
     rows = [
         ("TASK", task.get("text") or "—"),
@@ -63,6 +85,8 @@ def task_inspector_html(task, notes, *, column="", error="", colors=None):
         ("STATUS", "☑ CLOSED" if task.get("status") == "done" else "☐ OPEN"),
         ("PRIORITY", priority_text or "None"),
     ]
+    if task.get("ancestors"):
+        rows.insert(0, ("PARENT", " › ".join(str(parent["text"]) for parent in task["ancestors"])))
     if column:
         rows.append(("COLUMN", column))
     rows.extend([
@@ -78,14 +102,22 @@ def task_inspector_html(task, notes, *, column="", error="", colors=None):
         + key + f'</td><td valign="top" style="color:{inspector.TEXT}; border-bottom:1px solid {inspector.DIVIDER};">'
         + (f'<span style="{priority_style}">&nbsp;{_value_html(value)}&nbsp;</span>'
            if key == "PRIORITY" and (priority or priority_text) else
+           f'<table cellspacing="0" cellpadding="0"><tr><td width="26" valign="top">{checkbox}</td>'
+           f'<td valign="top">{_value_html(value)}</td></tr></table>'
+           if key == "TASK" else
            f'<span style="font-family:sans-serif; font-size:16px;">{value[0]}</span>{_value_html(value[1:])}'
-           if key == "STATUS" else _value_html(value))
+           if key == "STATUS" else
+           f'<a href="task-source" style="color:{label_color};">{_value_html(value)}</a>'
+           if key == "PAGE / LINE" and task.get("path") else
+           " › ".join(f'<a href="task-ancestor:{i}" style="color:{label_color};">{_value_html(parent["text"])}</a>'
+                      for i, parent in enumerate(task["ancestors"]))
+           if key == "PARENT" else _value_html(value))
         + "</td></tr>" for key, value in rows
     ) + "</table>"
 
 
 class _NotesSignals(QObject):
-    loaded = Signal(int, str, str)
+    loaded = Signal(int, str, str, dict)
 
 
 class _NotesRequest(QRunnable):
@@ -94,17 +126,27 @@ class _NotesRequest(QRunnable):
         self.signals, self.token, self.loader, self.task = signals, token, loader, task
 
     def run(self):
+        context = {}
         try:
-            notes, error = self.loader(self.task), ""
+            result = self.loader(self.task)
+            if isinstance(result, dict):
+                notes = str(result.get("notes") or "")
+                context = {"ancestors": result.get("ancestors", [])}
+            else:
+                notes = result
+            error = ""
         except Exception:
             notes, error = "", "Notes unavailable. Refresh the task or check the vault connection."
         try:
-            self.signals.loaded.emit(self.token, notes, error)
+            self.signals.loaded.emit(self.token, notes, error, context)
         except RuntimeError:
             pass  # The source window was closed while reading its notes.
 
 
 class TaskHoverPreview(QFrame):
+    pageRequested = Signal(dict)
+    completionRequested = Signal(dict)
+
     def __init__(self, view, notes_loader=None, column_label=None, *, loader_factory=None):
         super().__init__(view, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
         self.view, self.notes_loader, self.column_label = view, notes_loader, column_label
@@ -125,6 +167,7 @@ class TaskHoverPreview(QFrame):
         self.browser.setFocusPolicy(Qt.NoFocus)
         self.browser.setOpenLinks(False)
         self.browser.setOpenExternalLinks(False)
+        self.browser.anchorClicked.connect(self._open_source_page)
         self.browser.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         layout.addWidget(self.browser)
         self._signals = _NotesSignals(self)
@@ -138,6 +181,24 @@ class TaskHoverPreview(QFrame):
             bar.valueChanged.connect(self.hide)
         view.model().modelReset.connect(self.hide)
         view.model().rowsRemoved.connect(self.hide)
+
+    def _open_source_page(self, url):
+        target = url.toString()
+        if target.startswith("task-ancestor:"):
+            number = target.partition(":")[2]
+            ancestors = self._task.get("ancestors", [])
+            if number.isdigit() and int(number) < len(ancestors):
+                parent = dict(ancestors[int(number)])
+                self.hide()
+                self.pageRequested.emit(parent)
+            return
+        if target in ("task-source", "task-completion") and self._task.get("path"):
+            task = dict(self._task)
+            self.hide()
+            if target == "task-source":
+                self.pageRequested.emit(task)
+            else:
+                self.completionRequested.emit(task)
 
     def _apply_style(self):
         inspector = self._inspector_colors = task_inspector_colors(self.view)
@@ -190,8 +251,9 @@ class TaskHoverPreview(QFrame):
         y = self._pointer.y() + 16 if below else self._pointer.y() - self.height() - 16
         self.move(clamp_popup_top_left(QPoint(x, y), self.size(), bounds, margin=12))
 
-    def _notes_loaded(self, token, notes, error):
+    def _notes_loaded(self, token, notes, error, context=None):
         if token == self._token and self.isVisible():
+            self._task.update(context or {})
             self._render(notes, error)
 
     def _check_pointer(self):

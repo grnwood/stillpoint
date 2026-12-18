@@ -425,6 +425,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--runtime-info", help=argparse.SUPPRESS)
     parser.add_argument("--startup-smoke-report", help=argparse.SUPPRESS)
     parser.add_argument("--open-page", help="Vault-relative page to open after startup.")
+    parser.add_argument("--open-line", type=int, help="1-based source line to select in --open-page.")
     parser.add_argument(
         "--vault-ref",
         help="Encoded vault reference, e.g. remote::https://host:port::/vault/path",
@@ -1095,7 +1096,7 @@ def main() -> None:
             "vault_setup", phase_started_at, startup_started_at
         )
         if started:
-            window._auto_load_initial_file(preferred_path=args.open_page)
+            window._auto_load_initial_file(preferred_path=args.open_page, source_line=args.open_line)
             from sp.app.ui.task_board_navigation import BoardNavigationServer
 
             window._task_board_navigation = BoardNavigationServer(window)

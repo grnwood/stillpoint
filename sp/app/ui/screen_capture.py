@@ -7,6 +7,7 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from shiboken6 import isValid
 from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSettings, QSize, QThread, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QGuiApplication, QIcon, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QShortcut, QTransform
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QFormLayout,
@@ -66,9 +67,21 @@ class ImageSaveKeyFilter(QObject):
         self.callback = callback
         self.canvas = canvas
         self.close_callback = close_callback
+        owner.destroyed.connect(self._detach)
         QApplication.instance().installEventFilter(self)
 
+    def _detach(self):
+        # A parent's C++ object is already invalid when destroyed is emitted,
+        # but this child filter can still receive nested application events.
+        self.owner = self.canvas = None
+        self.callback = self.close_callback = None
+        app = QApplication.instance()
+        if app is not None and isValid(app):
+            app.removeEventFilter(self)
+
     def eventFilter(self, watched, event):
+        if self.owner is None or not isValid(self.owner):
+            return False
         if (event.type() == QEvent.Quit and sys.platform == "darwin" and self.close_callback is not None
                 and self.owner.isVisible() and QApplication.activeWindow() is self.owner):
             event.ignore()
@@ -1022,7 +1035,65 @@ class ScreenCaptureOverlay(QWidget):
         self.close()
 
 
+def _mac_screen_capture_access(*, request=False):
+    if sys.platform != "darwin" or QGuiApplication.platformName().lower() != "cocoa":
+        return True
+    import ctypes
+    core_graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    check = (core_graphics.CGRequestScreenCaptureAccess if request
+             else core_graphics.CGPreflightScreenCaptureAccess)
+    check.argtypes = []
+    check.restype = ctypes.c_bool
+    return bool(check())
+
+
+def _show_capture_error(parent, message):
+    if sys.platform != "darwin" or QGuiApplication.platformName().lower() != "cocoa":
+        QMessageBox.warning(parent, "Screen capture unavailable", message)
+        return
+    # A parented/modal warning can activate StillPoint and raise its main
+    # window over the very content the user was trying to capture.
+    previous = getattr(parent, "_screenshot_error", None)
+    if previous is not None:
+        previous.close()
+    notice = QMessageBox(QMessageBox.Warning, "Screen capture unavailable", message, QMessageBox.Close)
+    notice.setWindowModality(Qt.NonModal)
+    notice.setWindowFlags(Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
+    notice.setAttribute(Qt.WA_ShowWithoutActivating)
+    notice.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
+    notice.setAttribute(Qt.WA_DeleteOnClose)
+    settings = notice.addButton("Screen Recording Settings…", QMessageBox.ActionRole)
+
+    def open_settings():
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        # Only an explicit click may invoke the system's permission UI.
+        if not _mac_screen_capture_access():
+            _mac_screen_capture_access(request=True)
+        QDesktopServices.openUrl(QUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"))
+        notice.close()
+
+    settings.clicked.connect(open_settings)
+    parent._screenshot_error = notice
+
+    def clear_notice():
+        if getattr(parent, "_screenshot_error", None) is notice:
+            parent._screenshot_error = None
+
+    notice.destroyed.connect(clear_notice)
+    notice.show()
+
+
 def capture_desktop(screen=None):
+    # Cocoa can return a non-null image with just our own windows and wallpaper
+    # when access is denied. Showing that image makes other apps appear hidden.
+    if not _mac_screen_capture_access():
+        raise RuntimeError(
+            "macOS has not granted screen recording access. Allow StillPoint in "
+            "System Settings → Privacy & Security → Screen & System Audio Recording, "
+            "then quit and reopen StillPoint. If running from source, allow the app "
+            "used to launch it. Without access, macOS omits other apps from screenshots."
+        )
     screens = [screen] if screen is not None else QGuiApplication.screens()
     geometry = QRect()
     for screen in screens:
@@ -1127,7 +1198,7 @@ def start_capture(parent, save_image, opened):
         opened(overlay)
         overlay.present()
     def failed(message):
-        QMessageBox.warning(parent, "Screen capture unavailable", message)
+        _show_capture_error(parent, message)
     def begin():
         if QApplication.activeModalWidget() is not None:
             return

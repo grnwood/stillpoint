@@ -18,24 +18,29 @@ def socket_name(vault_root: str | Path) -> str:
     return f"stillpoint-board-page-{digest}"
 
 
-def request_open_page(vault_root: str | Path, page_path: str, timeout_ms: int = 300) -> bool:
+def request_open_page(vault_root: str | Path, page_path: str, timeout_ms: int = 300, *, line: int | None = None) -> bool:
     """Ask the running StillPoint window for this vault to open a page."""
     socket = QLocalSocket()
     socket.connectToServer(socket_name(vault_root))
     if not socket.waitForConnected(timeout_ms):
         return False
-    socket.write(json.dumps({"path": page_path}).encode("utf-8") + b"\n")
+    payload = {"path": page_path}
+    if line is not None:
+        payload["line"] = max(1, int(line))
+    socket.write(json.dumps(payload).encode("utf-8") + b"\n")
     delivered = socket.waitForBytesWritten(timeout_ms)
     socket.disconnectFromServer()
     return delivered
 
 
-def launch_stillpoint_page(vault_root: str | Path, page_path: str) -> subprocess.Popen:
+def launch_stillpoint_page(vault_root: str | Path, page_path: str, *, line: int | None = None) -> subprocess.Popen:
     """Open the source page when no StillPoint window is listening."""
     root = str(Path(vault_root).expanduser().resolve())
     command = ([sys.executable] if getattr(sys, "frozen", False)
                else [sys.executable, "-m", "sp.app.main"])
     command.extend(["--vault", root, "--open-page", page_path, "--port", "0"])
+    if line is not None:
+        command.extend(["--open-line", str(max(1, int(line)))])
     env = os.environ.copy()
     if not getattr(sys, "frozen", False):
         source_root = str(Path(__file__).resolve().parents[3])
@@ -100,11 +105,16 @@ class BoardNavigationServer(QObject):
     def _read_request(self, socket):
         try:
             data = bytes(socket.readAll()).split(b"\n", 1)[0]
-            path = str(json.loads(data).get("path") or "")
+            payload = json.loads(data)
+            path = str(payload.get("path") or "")
+            line = max(1, int(payload["line"])) if payload.get("line") is not None else None
             if self._root and path.startswith("/") and ".." not in Path(path).parts:
                 target = (Path(self._root) / path.lstrip("/")).resolve()
                 if target.is_file() and target.is_relative_to(Path(self._root)):
-                    self.window._open_file(path)
+                    if line is None:
+                        self.window._open_file(path)
+                    else:
+                        self.window._open_file(path, source_line=line)
                     if self.window.isMinimized():
                         self.window.showNormal()
                     self.window.show()

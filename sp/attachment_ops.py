@@ -2,6 +2,7 @@
 from pathlib import Path
 import errno
 import os
+import re
 import shutil
 
 
@@ -107,3 +108,79 @@ def rename_attachment(root: Path, page_path: str, attachment_path: str, name: st
             raise FileExistsError(f"A file named {name} already exists.")
     source.rename(destination)
     return destination
+
+
+def _copy_without_replacing(source: Path, destination: Path) -> None:
+    created = False
+    try:
+        with source.open("rb") as incoming, destination.open("xb") as outgoing:
+            created = True
+            shutil.copyfileobj(incoming, outgoing)
+        shutil.copystat(source, destination)
+    except OSError:
+        if created:
+            destination.unlink()
+        raise
+
+
+def _copy_name_parts(name: str) -> tuple[str, str]:
+    suffix = next((extension for extension in (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst")
+                   if name.casefold().endswith(extension)), Path(name).suffix)
+    stem = name[:-len(suffix)] if suffix else name
+    return re.sub(r"-copy\(\d+\)$", "", stem), name[len(stem):]
+
+
+def copy_attachments(root: Path, page_path: str, attachment_paths: list[str]) -> list[tuple[Path, Path]]:
+    """Copy sibling attachments to unused -copy(n) names, preserving the originals."""
+    from sp.server.adapters.files import _resolve_page_for_read, PAGE_SUFFIXES
+
+    root = root.resolve()
+    page = _resolve_page_for_read((root / page_path.lstrip("/")).resolve()).resolve()
+    if not page.is_relative_to(root) or page.suffix.lower() not in PAGE_SUFFIXES:
+        raise ValueError("Choose a page inside the current vault.")
+    if not page.is_file():
+        raise FileNotFoundError("The current page must exist.")
+    if not attachment_paths:
+        raise ValueError("Select at least one attachment to copy.")
+    sources, seen = [], set()
+    for path in attachment_paths:
+        candidate = root / path.lstrip("/")
+        source = candidate.resolve()
+        if (not source.is_relative_to(root) or source.parent != page.parent or source == page
+                or (source.exists() and source.samefile(page))):
+            raise ValueError("Select attachments belonging to the current page.")
+        if not source.is_file():
+            raise FileNotFoundError(f"Attachment not found: {candidate.name}")
+        if source not in seen:
+            sources.append((source, candidate.name))
+            seen.add(source)
+    existing = {path.name.casefold() for path in page.parent.iterdir()}
+    copied = []
+    try:
+        for source, name in sources:
+            stem, suffix = _copy_name_parts(name)
+            number = 1
+            while True:
+                destination = page.parent / f"{stem}-copy({number}){suffix}"
+                number += 1
+                if destination.name.casefold() in existing:
+                    continue
+                try:
+                    _copy_without_replacing(source, destination)
+                except FileExistsError:
+                    existing.add(destination.name.casefold())
+                    continue
+                copied.append((source, destination))
+                existing.add(destination.name.casefold())
+                break
+    except OSError as exc:
+        remaining = []
+        for _source, destination in reversed(copied):
+            try:
+                destination.unlink()
+            except OSError:
+                remaining.append(destination.name)
+        if remaining:
+            raise OSError("Copy failed; these copies remain: " + ", ".join(remaining)) from exc
+        raise
+    return copied

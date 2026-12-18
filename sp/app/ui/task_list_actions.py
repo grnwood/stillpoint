@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMenu, QMessa
 
 from sp.app import config
 from sp.app.task_mutations import TaskMutationTarget, task_editor_notes
+from sp.app.task_hierarchy import task_ancestors_from_content
 from sp.logging_flags import log_enabled
 from .keyboard_shortcuts import shortcut_hint, vi_navigation_sequences, is_vi_navigation_chord
 from .shortcut_reference import shortcut_table_html
@@ -153,7 +154,7 @@ class TaskListActionsMixin:
             self._show_mutation_error(exc)
             return False
         dialog = TaskQuickEditor(
-            dict(task, notes=notes),
+            dict(task, notes=notes, ancestors=task_ancestors_from_content(content, task)),
             parent or self,
             focus_field=focus_field,
             known_tags=self._known_tags_for_editor(),
@@ -161,6 +162,7 @@ class TaskListActionsMixin:
             anchor_rect=self._task_editor_anchor_rect() if parent is None and anchor_pos is None else None,
             vi_mode=self._is_vi_mode(),
             vault_accent_color=self._vault_accent_color,
+            open_page=self._open_task_source_page,
         )
         if dialog.exec() != QDialog.Accepted:
             return False
@@ -182,6 +184,10 @@ class TaskListActionsMixin:
             notes=values["notes"],
             expected_notes=values["expected_notes"],
         )
+
+    def _open_task_source_page(self, task: dict) -> None:
+        self._mark_activation_source("keyboard")
+        self.taskActivated.emit(str(task["path"]), int(task.get("line") or 1))
 
     def _known_tags_for_editor(self) -> list[str]:
         """Return vault-wide known tags rather than only tags visible in the Tasks filter."""

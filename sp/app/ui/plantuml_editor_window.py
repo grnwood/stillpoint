@@ -361,6 +361,7 @@ class ViPlainTextEdit(PlainTextEditWithLineNumbers):
     findBarRequested = Signal(bool, bool, str)
     searchRepeatRequested = Signal(bool)
     searchWordRequested = Signal(bool)
+    fullScreenRequested = Signal()
     _VI_BLOCK_EXTRA_KEY = int(QTextFormat.UserProperty) + 4100
     _VI_LINE_EXTRA_KEY = int(QTextFormat.UserProperty) + 4101
 
@@ -550,6 +551,12 @@ class ViPlainTextEdit(PlainTextEditWithLineNumbers):
             return super().keyPressEvent(event)
 
         # Navigation mode
+        if key == Qt.Key_F and mods == Qt.ShiftModifier:
+            self._pending_d = self._pending_y = self._pending_g = False
+            if not event.isAutoRepeat():
+                self.fullScreenRequested.emit()
+            event.accept()
+            return
         if mods & Qt.ControlModifier:
             if mods == Qt.ControlModifier and key == Qt.Key_R:
                 self.redo()
@@ -898,6 +905,7 @@ class ZoomablePreviewLabel(QLabel):
     """Preview label with map-style wheel zoom and right-click drag panning."""
     
     zoomRequested = Signal(int, object)  # direction and pointer anchor
+    fullScreenRequested = Signal()
     
     def __init__(self):
         super().__init__()
@@ -948,6 +956,11 @@ class ZoomablePreviewLabel(QLabel):
     def keyPressEvent(self, event) -> None:
         modifiers = event.modifiers()
         key = event.key()
+        if key == Qt.Key_F and modifiers == Qt.ShiftModifier:
+            if not event.isAutoRepeat():
+                self.fullScreenRequested.emit()
+            event.accept()
+            return
         if modifiers == Qt.ShiftModifier and key in (Qt.Key_Up, Qt.Key_K, Qt.Key_Down, Qt.Key_J):
             direction = 1 if key in (Qt.Key_Up, Qt.Key_J) else -1
             self.zoomRequested.emit(direction, None)
@@ -1339,6 +1352,7 @@ class PlantUMLEditorWindow(QMainWindow):
             f"border: 1px solid {theme_value('plantuml_editor.preview.border', '#cccccc')}; }}"
         )
         self.preview_label.zoomRequested.connect(self._on_preview_wheel_zoom)
+        self.preview_label.fullScreenRequested.connect(self._toggle_full_screen)
         self.preview_label.setContextMenuPolicy(Qt.CustomContextMenu)
         self.preview_label.customContextMenuRequested.connect(self._show_preview_context_menu)
         self.preview_scroll.setWidget(self.preview_label)
@@ -1438,6 +1452,7 @@ class PlantUMLEditorWindow(QMainWindow):
         
         # Setup Ctrl+S shortcut for save
         QShortcut(QKeySequence.Save, self, self._save_file)
+        self.editor.fullScreenRequested.connect(self._toggle_full_screen)
         
         # Setup Ctrl+Enter for manual render (works when editor has focus)
         ctrl_enter_shortcut = QShortcut(QKeySequence(Qt.CTRL | Qt.Key_Return), self.editor)
@@ -1682,6 +1697,9 @@ class PlantUMLEditorWindow(QMainWindow):
         threading.Thread(target=_worker, daemon=True).start()
 
     # --- Geometry persistence -------------------------------------------------
+    def _toggle_full_screen(self) -> None:
+        self.setWindowState(self.windowState() ^ Qt.WindowFullScreen)
+
     def _restore_geometry_prefs(self) -> None:
         try:
             geom64 = config.load_puml_window_geometry()

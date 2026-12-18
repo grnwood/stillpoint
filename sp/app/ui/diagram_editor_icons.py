@@ -26,6 +26,7 @@ _ICON_STEMS = {
     "link_navigator": "LinkNavigator",
     "tasks": "Tasks",
     "calendar": "Calendar",
+    "kanban": "Kanban",
     "ai": "AIChat",
 }
 
@@ -44,6 +45,7 @@ _DISPLAY_NAMES = {
     "link_navigator": "StillPoint Link Navigator",
     "tasks": "StillPoint Tasks",
     "calendar": "StillPoint Calendar",
+    "kanban": "StillPoint Kanban",
     "ai": "StillPoint AI Chat",
 }
 

@@ -7,7 +7,7 @@ import pytest
 from PySide6.QtCore import QDate, QPoint, QTimer, Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtWidgets import QApplication, QLabel, QMenu
 
 from sp.app import config, indexer
 from sp.app.ui.calendar_panel import CalendarPanel
@@ -217,6 +217,25 @@ def test_remote_commands_use_task_mutation_api_and_notify_owner(calendar):
         assert panel._last_undo_id == "undo-1"
         panel._refresh_timer.stop()
         panel.http = None
+
+
+def test_calendar_editor_source_link_opens_task_page(calendar, qapp, monkeypatch):
+    panel, page = calendar
+    original = page.read_text()
+    task = panel._current_row_data()
+    opened = []
+    panel.taskActivated.connect(lambda path, line: opened.append((path, line)))
+
+    def follow_source(dialog):
+        dialog.show()
+        dialog.findChild(QLabel, "taskSourcePath").linkActivated.emit("source")
+        return dialog.result()
+
+    monkeypatch.setattr(TaskQuickEditor, "exec", follow_source)
+    panel._open_task_editor()
+    qapp.processEvents()
+    assert opened == [(task["path"], task["line"])]
+    assert page.read_text() == original
 
 
 def test_date_changes_support_undo_and_selection_survives_refresh(calendar):

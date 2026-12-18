@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (
 
 from markdown import markdown as render_markdown
 from sp.app import config
-from .task_hover_preview import TaskHoverPreview, read_task_notes
+from .task_hover_preview import TaskHoverPreview, read_task_details
 from sp.app.external_launch import open_path_in_system
 from sp.app import indexer
 from sp.logging_flags import log_enabled
@@ -331,6 +331,8 @@ class TaskPanel(TaskListActionsMixin, QWidget):
 
         self.task_tree = DebugTaskTree()
         self.task_preview = TaskHoverPreview(self.task_tree, loader_factory=self._task_preview_reader)
+        self.task_preview.pageRequested.connect(self._open_task_source_page)
+        self.task_preview.completionRequested.connect(self._toggle_task_checkbox)
         self.task_tree.setItemDelegate(TaskSemanticColorDelegate(self.task_tree))
         self._show_task_start_column = False
         self._show_task_page_column = False
@@ -2571,7 +2573,7 @@ class TaskPanel(TaskListActionsMixin, QWidget):
 
     def _task_preview_reader(self):
         root, client = self.vault_root, self._http_client
-        return lambda task: read_task_notes(task, root=root, client=client)
+        return lambda task: read_task_details(task, root=root, client=client)
 
 
     def _open_triage_editor(self, initial_outcome: Optional[str] = None) -> None:
@@ -2585,6 +2587,7 @@ class TaskPanel(TaskListActionsMixin, QWidget):
             initial_outcome=initial_outcome,
             known_tags=self._known_tags_for_editor(),
             page_search=self._search_destination_pages,
+            open_page=self._open_task_source_page,
             anchor_pos=self._task_date_anchor(),
             anchor_rect=self._task_editor_anchor_rect(),
             vi_mode=self._is_vi_mode(),

@@ -299,6 +299,37 @@ def test_macos_image_editor_quit_closes_only_image_window(qtbot, qapp, monkeypat
     assert quits == [True]
 
 
+def test_image_shortcut_filter_during_window_destruction(qtbot, qapp, monkeypatch, image_path):
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtGui import QKeyEvent
+    import shiboken6
+
+    monkeypatch.setattr(screen_capture.sys, "platform", "darwin")
+    window = module.ImageEditorWindow(image_path)
+    qtbot.addWidget(window)
+    receiver = QObject()
+    errors = []
+    delivered = []
+
+    def send_events_during_destruction():
+        # Qt emits destroyed before deleting the child application filter.
+        # Other shutdown work can dispatch events in that interval.
+        assert not shiboken6.isValid(window)
+        for event in (QEvent(QEvent.Quit),
+                      QKeyEvent(QEvent.ShortcutOverride, Qt.Key_S, Qt.ControlModifier),
+                      QKeyEvent(QEvent.KeyPress, Qt.Key_S, Qt.ControlModifier)):
+            try:
+                qapp.sendEvent(receiver, event)
+                delivered.append(event.type())
+            except RuntimeError as error:
+                errors.append(str(error))
+
+    window.destroyed.connect(send_events_during_destruction)
+    shiboken6.delete(window)
+    assert not errors
+    assert delivered == [QEvent.Quit, QEvent.ShortcutOverride, QEvent.KeyPress]
+
+
 def test_macos_image_close_honors_cancel_and_native_quit(qtbot, qapp, monkeypatch, image_path):
     from PySide6.QtCore import QEvent
     from PySide6.QtWidgets import QMainWindow

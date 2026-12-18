@@ -15,10 +15,10 @@ from PySide6.QtCore import (
     QDataStream, QDir, QEvent, QFile, QIODevice, QLockFile, QMimeData, QObject,
     QPoint, QRect, QSaveFile, QSettings, QSize, Qt, QTimer,
 )
-from PySide6.QtGui import QCursor, QGuiApplication, QIcon, QImage, QPainter, QPixmap, QTextDocumentFragment
+from PySide6.QtGui import QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QPainter, QPalette, QPixmap, QTextDocumentFragment
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QAbstractItemView, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPushButton, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
@@ -206,20 +206,25 @@ _PIN_ROLE = Qt.UserRole + 1
 _NUMBER_ROLE = Qt.UserRole + 2
 
 
-def _text_preview_tooltip(text):
-    excerpt = text[:700]
-    lines = [part for line in excerpt.splitlines() for part in (wrap(line, width=72) or [""])]
-    preview = "\n".join(lines[:10]).rstrip()
+def _text_preview_tooltip(text, *, columns=96, max_lines=32):
+    excerpt = text[:6000].expandtabs(4)
+    lines = [part for line in excerpt.split("\n") for part in (
+        wrap(line, width=columns, expand_tabs=False, replace_whitespace=False,
+             drop_whitespace=False) or [""]
+    )]
+    preview = "\n".join(lines[:max_lines])
     if not preview:
         return ""
-    if len(excerpt) < len(text) or len(lines) > 10:
-        preview += "…"
-    return '<div style="white-space: pre-wrap">' + escape(preview).replace("\n", "<br>") + "</div>"
+    if len(text) > 6000 or len(lines) > max_lines:
+        preview = preview.rstrip() + "\n…"
+    return ('<pre style="margin: 0; font-family: Menlo, Consolas, DejaVu Sans Mono, monospace; '
+            'font-size: 11px">' + escape(preview) + "</pre>")
 
 
 class ClipboardRows(QListWidget):
     def __init__(self, picker):
         super().__init__(picker)
+        self.picker = picker
         self.setMouseTracking(True)
         self.setUniformItemSizes(True)
         self.setIconSize(QSize(68, 32))
@@ -254,7 +259,7 @@ class ClipboardRows(QListWidget):
         pinned_item, self._pin_press = self._pin_press, None
         if event.button() == Qt.LeftButton and pinned_item is not None:
             if item is pinned_item and self.pin_rect(self.visualItemRect(item)).contains(point):
-                self.parentWidget().toggle_pin(item)
+                self.picker.toggle_pin(item)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -317,11 +322,17 @@ class ClipboardRowDelegate(QStyledItemDelegate):
             tooltip = "Unpin" if index.data(_PIN_ROLE) else "Pin"
             area = pin_rect
         else:
-            tooltip = _text_preview_tooltip(index.data(_ENTRY_ROLE).text)
+            # Keep even a large buffer preview inside the pointer's screen.
+            bounds = popup_available_geometry(event.globalPos())
+            metrics = view.fontMetrics()
+            columns = min(96, max(16, (bounds.width() - 64) // max(1, metrics.horizontalAdvance("M"))))
+            max_lines = min(32, max(1, (bounds.height() - 80) // metrics.lineSpacing()))
+            tooltip = _text_preview_tooltip(index.data(_ENTRY_ROLE).text,
+                                            columns=columns, max_lines=max_lines)
             area.setRight(pin_rect.left() - 1)
         if not tooltip:
             return super().helpEvent(event, view, option, index)
-        QToolTip.showText(event.globalPos(), tooltip, view.viewport(), area)
+        QToolTip.showText(event.globalPos(), tooltip, view.viewport(), area, 30000)
         return True
 
 
@@ -329,11 +340,80 @@ class ClipboardPicker(QWidget):
     def __init__(self, history, set_clipboard):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setWindowTitle("Clipboard Manager")
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        # The companion has its own application palette, which can differ from
+        # the focused vault's theme. Keep native painting black in every state.
+        palette = QPalette(self.palette())
+        for role, color in (
+            (QPalette.Window, "#0b0b0b"), (QPalette.Base, "#0d0d0d"),
+            (QPalette.AlternateBase, "#111111"), (QPalette.Button, "#111111"),
+            (QPalette.Text, "#d6f5d6"), (QPalette.WindowText, "#d6f5d6"),
+            (QPalette.ButtonText, "#9fb7a9"), (QPalette.Highlight, "#292929"),
+            (QPalette.HighlightedText, "#e0ffe0"), (QPalette.Mid, "#333333"),
+            (QPalette.Light, "#333333"), (QPalette.Dark, "#111111"),
+            (QPalette.Shadow, "#000000"), (QPalette.ToolTipBase, "#0b0b0b"),
+            (QPalette.ToolTipText, "#d6f5d6"),
+        ):
+            palette.setColor(role, QColor(color))
+        self.setPalette(palette)
+        font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        font.setStyleHint(QFont.Monospace)
+        font.setFixedPitch(True)
+        self.setFont(font)
+        self.setStyleSheet("""
+            QFrame#ClipboardCard {
+                background: #0b0b0b; border: 1px solid #1f1f1f; border-radius: 8px;
+            }
+            QWidget { color: #d6f5d6; font-size: 11px; }
+            QLabel { background: transparent; color: #7b8f84; }
+            QLabel#ClipboardTitle { color: #9fb7a9; font-weight: 600; }
+            QLineEdit {
+                background: #111111; color: #d6f5d6; padding: 6px;
+                border: 1px solid #1f1f1f; border-radius: 6px; font-size: 12px;
+                selection-background-color: #292929;
+            }
+            QLineEdit:focus { border-color: #454545; }
+            QListWidget {
+                background: #0d0d0d; color: #d6f5d6; padding: 4px;
+                border: 1px solid #1a1a1a; border-radius: 6px; outline: none;
+            }
+            QListWidget::item { padding: 3px; border-radius: 4px; }
+            QListWidget::item:hover { background: #1a1a1a; }
+            QListWidget::item:selected { background: #292929; color: #e0ffe0; }
+            QListWidget::item:disabled { color: #47554c; }
+            QPushButton, QToolButton {
+                background: #111111; color: #9fb7a9; padding: 4px 8px;
+                border: 1px solid #292929; border-radius: 4px;
+            }
+            QPushButton:hover, QToolButton:hover { background: #222222; }
+            QPushButton:focus, QToolButton:focus { border-color: #555555; }
+            QToolButton:disabled { color: #47554c; }
+            QToolTip {
+                background: #0b0b0b; color: #d6f5d6; padding: 10px;
+                border: 1px solid #454545; font-size: 11px;
+            }
+            QLabel#ClipboardHint { font-size: 10px; }
+        """)
         self.history = history
         self._set_clipboard = set_clipboard
         self.page = 0
         self._vi_keys = False
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 8)
+        card = QFrame(self)
+        card.setObjectName("ClipboardCard")
+        shadow = QGraphicsDropShadowEffect(card)
+        shadow.setBlurRadius(20)
+        shadow.setOffset(0, 4)
+        shadow.setColor(QColor(0, 0, 0, 100))
+        card.setGraphicsEffect(shadow)
+        outer.addWidget(card)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
+        title = QLabel("Clipboard", card)
+        title.setObjectName("ClipboardTitle")
+        layout.addWidget(title)
         self.query = QLineEdit()
         self.query.setPlaceholderText("Filter by text or number")
         self.query.setClearButtonEnabled(True)
@@ -365,6 +445,9 @@ class ClipboardPicker(QWidget):
         footer.addStretch()
         footer.addWidget(self.clear_button)
         layout.addLayout(footer)
+        hint = QLabel("↑↓ navigate · Enter copy · Hover preview · Esc dismiss", card)
+        hint.setObjectName("ClipboardHint")
+        layout.addWidget(hint)
         self.query.textChanged.connect(self._filter_rows)
         self.rows.itemClicked.connect(self._choose)
         for widget in (self.query, self.rows, self.previous, self.next, self.clear_button):
@@ -376,7 +459,7 @@ class ClipboardPicker(QWidget):
         self.query.clear()
         self._fill()
         bounds = popup_available_geometry(anchor)
-        size = fit_size_to_bounds(QSize(430, self._preferred_height()), bounds, margin=4)
+        size = fit_size_to_bounds(QSize(480, self._preferred_height()), bounds, margin=4)
         screen = QGuiApplication.screenAt(anchor)
         if screen is not None and screen is not self.screen():
             self.setScreen(screen)
@@ -395,7 +478,7 @@ class ClipboardPicker(QWidget):
         self.query.setFocus(Qt.PopupFocusReason)
 
     def _preferred_height(self):
-        return max(106, 100 + self.rows.count() * 36)
+        return 152 + self.rows.count() * 32
 
     def _fill(self, selected_entry=None):
         # Keep eviction based on copy time. Only the picker groups pins first.
@@ -411,7 +494,7 @@ class ClipboardPicker(QWidget):
             item.setData(_PIN_ROLE, entry.pinned)
             item.setData(_NUMBER_ROLE, number)
             item.setData(Qt.AccessibleTextRole, f"{number} {entry.label}")
-            item.setSizeHint(QSize(0, 36))
+            item.setSizeHint(QSize(0, 32))
             self.rows.addItem(item)
             if entry is selected_entry:
                 selected_item = item

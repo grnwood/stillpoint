@@ -62,6 +62,80 @@ def test_capture_desktop_isolates_selected_display_with_native_scale(qapp, monke
     assert desktop.toImage().pixelColor(200, 100) == QColor("red")
 
 
+@pytest.mark.parametrize("allowed", [False, True])
+def test_macos_capture_permission_check_does_not_prompt(qapp, monkeypatch, allowed):
+    import ctypes
+    from types import SimpleNamespace
+    calls = []
+    class Preflight:
+        def __call__(self):
+            calls.append("preflight")
+            return allowed
+    monkeypatch.setattr(screen_capture.sys, "platform", "darwin")
+    monkeypatch.setattr(screen_capture.QGuiApplication, "platformName", lambda: "cocoa")
+    monkeypatch.setattr(ctypes, "CDLL", lambda path: SimpleNamespace(CGPreflightScreenCaptureAccess=Preflight()))
+    assert screen_capture._mac_screen_capture_access() is allowed
+    assert calls == ["preflight"]
+
+
+@pytest.mark.parametrize("x", [0, -400])
+def test_capture_rejects_permission_filtered_desktop_on_either_monitor(qapp, monkeypatch, x):
+    from types import SimpleNamespace
+    grabs = []
+    selected = SimpleNamespace(geometry=lambda: QRect(x, 0, 400, 300), devicePixelRatio=lambda: 1,
+                               grabWindow=lambda _: grabs.append(True) or QPixmap(400, 300))
+    monkeypatch.setattr(screen_capture, "_mac_screen_capture_access", lambda: False)
+    with pytest.raises(RuntimeError, match="macOS has not granted screen recording access"):
+        screen_capture.capture_desktop(selected)
+    assert not grabs
+
+
+def test_macos_permission_failure_does_not_open_capture_or_activate_owner(qtbot, qapp, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMainWindow
+    owner = QMainWindow()
+    qtbot.addWidget(owner)
+    activations, overlays = [], []
+    monkeypatch.setattr(owner, "raise_", lambda: activations.append("raise"))
+    monkeypatch.setattr(owner, "activateWindow", lambda: activations.append("activate"))
+    monkeypatch.setattr(screen_capture.sys, "platform", "darwin")
+    monkeypatch.setattr(screen_capture.QGuiApplication, "platformName", lambda: "cocoa")
+    monkeypatch.setattr(screen_capture, "_mac_screen_capture_access", lambda: False)
+    monkeypatch.setattr(QTimer, "singleShot", lambda delay, callback: callback())
+    monkeypatch.setattr(screen_capture, "ScreenCaptureCompanion", lambda *args: overlays.append(True))
+    screen_capture.start_capture(owner, None, overlays.append)
+    notice = owner._screenshot_error
+    assert notice.isVisible()
+    assert notice.parent() is None
+    assert not notice.isModal()
+    assert notice.testAttribute(Qt.WA_ShowWithoutActivating)
+    assert notice.windowFlags() & Qt.WindowDoesNotAcceptFocus
+    assert "Screen & System Audio Recording" in notice.text()
+    assert not overlays
+    assert not activations
+    notice.close()
+    qapp.processEvents()
+
+
+def test_macos_permission_notice_requests_access_only_on_settings_click(qtbot, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QWidget
+    owner = QWidget()
+    qtbot.addWidget(owner)
+    calls = []
+    monkeypatch.setattr(screen_capture.sys, "platform", "darwin")
+    monkeypatch.setattr(screen_capture.QGuiApplication, "platformName", lambda: "cocoa")
+    monkeypatch.setattr(screen_capture, "_mac_screen_capture_access",
+                        lambda **kwargs: calls.append(kwargs) or False)
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: calls.append(url.toString()))
+    screen_capture._show_capture_error(owner, "Permission needed")
+    notice = owner._screenshot_error
+    assert calls == []
+    next(button for button in notice.buttons() if "Settings" in button.text()).click()
+    assert calls == [{}, {"request": True},
+                     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]
+
+
 def test_capture_uses_pointer_display_at_invocation(qtbot, monkeypatch):
     from types import SimpleNamespace
     from PySide6.QtCore import QTimer

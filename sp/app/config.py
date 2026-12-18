@@ -504,6 +504,14 @@ def save_task_board_filter(value: str) -> None:
     _save_vault_kv("task_board_filter", value.strip())
 
 
+def load_task_board_show_done() -> bool:
+    return _load_vault_kv("task_board_show_done") == "1"
+
+
+def save_task_board_show_done(show: bool) -> None:
+    _save_vault_kv("task_board_show_done", "1" if show else "0")
+
+
 TaskBoardDateField = Literal["start", "due"]
 
 
@@ -5451,6 +5459,8 @@ def fetch_tasks(
     include_done: bool = False,
     include_ancestors: bool = False,
     actionable_only: bool = False,
+    *,
+    use_cache: bool = True,
 ) -> list[dict]:
     conn = _get_conn()
     if not conn:
@@ -5466,7 +5476,7 @@ def fetch_tasks(
         actionable_only,
         non_actionable_tags_list,
     )
-    cached = _TASK_FETCH_CACHE.get(cache_key)
+    cached = _TASK_FETCH_CACHE.get(cache_key) if use_cache else None
     if cached is not None:
         _TASK_FETCH_CACHE.move_to_end(cache_key)
         return _clone_cached_tasks(cached)
@@ -5610,7 +5620,8 @@ def fetch_tasks(
         tasks.values(),
         key=lambda t: (t.get("path") or "", t.get("line") or 0, t.get("level") or 0),
     )
-    _save_task_cache(cache_key, result)
+    if use_cache:
+        _save_task_cache(cache_key, result)
     return result
 
 

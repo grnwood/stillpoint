@@ -1147,14 +1147,14 @@ class AttachmentsPanel(QWidget):
                 return
             owner = owner.parentWidget()
 
-    def _can_paste_attachments(self) -> bool:
+    def _can_paste_attachments(self, operation="paste attachments") -> bool:
         if not self.current_page_path:
             return False
         owner = self.parentWidget()
         while owner is not None:
             check = getattr(owner, "_ensure_writable", None)
             if check is not None:
-                return bool(check("paste attachments", interactive=False))
+                return bool(check(operation, interactive=False))
             owner = owner.parentWidget()
         return True
 
@@ -1444,6 +1444,53 @@ class AttachmentsPanel(QWidget):
                 self.attachments_list.setCurrentItem(item)
                 break
         self.attachmentsModified.emit("attachment renamed")
+
+    def _copy_selected_attachments(self) -> None:
+        selected = [item for item in self.attachments_list.selectedItems() if _item_path(item)]
+        if not selected or not self._can_paste_attachments("copy attachments"):
+            return
+        try:
+            if self._http_client is not None:
+                page = self._current_page_key()
+                paths = [_item_path(item) if self._remote_mode else
+                         self._attachment_relative_path(Path(_item_path(item))) for item in selected]
+                if not page or not all(paths):
+                    raise ValueError("The attachments must belong to the current vault.")
+                payload = {"page_path": page, "attachment_paths": paths}
+                response = self._http_client.post("/files/copy", json=payload)
+                if response.status_code == 401 and self._auth_prompt and self._auth_prompt():
+                    response = self._http_client.post("/files/copy", json=payload)
+                response.raise_for_status()
+                copies = [entry["to"] for entry in response.json()["copies"]]
+                self._page_attachment_cache.setdefault(page, set()).update(copies)
+            else:
+                from sp.attachment_ops import copy_attachments
+                root = self.vault_root or self.current_page_path.parent
+                copied = copy_attachments(root, str(self.current_page_path.relative_to(root)),
+                                          [str(Path(_item_path(item)).relative_to(root)) for item in selected])
+                copies = [str(destination) for _source, destination in copied]
+        except (ValueError, OSError, httpx.HTTPError) as exc:
+            detail = str(exc)
+            if isinstance(exc, httpx.HTTPStatusError):
+                try:
+                    detail = str(exc.response.json().get("detail", detail))
+                except ValueError:
+                    pass
+            QMessageBox.warning(self, "Make a copy", detail)
+            return
+        self._refresh_attachments()
+        self.attachments_list.clearSelection()
+        names = {Path(path).name for path in copies}
+        copied_items = [self.attachments_list.item(row) for row in range(self.attachments_list.count())
+                        if Path(_item_path(self.attachments_list.item(row))).name in names
+                        and not self.attachments_list.item(row).isHidden()]
+        if copied_items:
+            self.attachments_list.setCurrentItem(copied_items[0])
+            for item in copied_items:
+                item.setSelected(True)
+            self.attachments_list.scrollToItem(copied_items[0])
+        self.attachmentsModified.emit("attachments copied")
+        self._paste_status(f"Copied {len(copies)} attachment(s).")
 
     def _move_selected_attachments(self) -> None:
         selected = self.attachments_list.selectedItems()
@@ -1813,6 +1860,10 @@ class AttachmentsPanel(QWidget):
         rename_action = menu.addAction("Rename…")
         rename_action.setEnabled(len(selected) == 1)
         rename_action.triggered.connect(self._rename_selected_attachment)
+
+        copy_action = menu.addAction("Make a copy")
+        copy_action.setEnabled(bool(selected) and self._can_paste_attachments("copy attachments"))
+        copy_action.triggered.connect(self._copy_selected_attachments)
 
         move_action = menu.addAction("Move To…")
         move_action.setEnabled(bool(selected) and self.current_page_path is not None)
