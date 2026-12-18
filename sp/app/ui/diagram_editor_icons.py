@@ -64,7 +64,7 @@ def _resource_roots() -> list[Path]:
     return roots
 
 
-def _icon_candidates(editor: str) -> list[Path]:
+def _icon_candidates(editor: str, *, for_qt: bool = False) -> list[Path]:
     try:
         stem = _ICON_STEMS[editor]
     except KeyError as exc:
@@ -74,7 +74,8 @@ def _icon_candidates(editor: str) -> list[Path]:
     if sys.platform == "win32":
         names = (f"{stem}.ico", png)
     elif sys.platform == "darwin":
-        names = (f"{stem}.icns", png)
+        # Native AppKit uses ICNS; avoid Qt's noisy ICNS TOC parser for QIcon.
+        names = (png, f"{stem}.icns") if for_qt else (f"{stem}.icns", png)
     else:
         names = (png, f"{stem}.ico")
 
@@ -96,8 +97,9 @@ def get_diagram_editor_icon_path(editor: str) -> Path | None:
 @lru_cache(maxsize=len(_ICON_STEMS))
 def get_diagram_editor_icon(editor: str) -> QIcon:
     """Load a distinct window icon for a diagram editor."""
-    path = get_diagram_editor_icon_path(editor)
-    if path is not None:
+    for path in _icon_candidates(editor, for_qt=True):
+        if not path.is_file():
+            continue
         icon = QIcon(str(path))
         if not icon.isNull():
             return icon

@@ -15,11 +15,13 @@ WINDOWS_APP_ID = "com.stillpoint.foldernavigator"
 LINUX_DESKTOP_FILE = "stillpoint-folder-navigator"
 
 
-def _icon_candidates() -> list[Path]:
+def _icon_candidates(*, for_qt: bool = False) -> list[Path]:
     if sys.platform == "win32":
         names = ("FolderNavigator.ico", "linux-png/folder-navigator-512x512.png")
     elif sys.platform == "darwin":
-        names = ("FolderNavigator.icns", "linux-png/folder-navigator-512x512.png")
+        native = "FolderNavigator.icns"
+        png = "linux-png/folder-navigator-512x512.png"
+        names = (png, native) if for_qt else (native, png)
     else:
         names = ("linux-png/folder-navigator-512x512.png", "FolderNavigator.ico")
 
@@ -43,8 +45,9 @@ def _icon_candidates() -> list[Path]:
 
 def get_folder_navigator_icon() -> QIcon:
     """Load the platform-preferred Folder Navigator icon from source or a bundle."""
-    path = get_folder_navigator_icon_path()
-    if path is not None:
+    for path in _icon_candidates(for_qt=True):
+        if not path.is_file():
+            continue
         icon = QIcon(str(path))
         if not icon.isNull():
             return icon

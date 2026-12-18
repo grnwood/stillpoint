@@ -91,8 +91,10 @@ def test_board_editor_receives_full_ancestry(hierarchy_board, monkeypatch):
     assert seen == ["Launch website › Design"]
 
 
-def test_hover_loads_ancestry_and_links_to_each_ancestor(hierarchy_board, qapp):
+def test_hover_loads_ancestry_and_links_to_each_ancestor(hierarchy_board, qapp, monkeypatch):
     board, _ = hierarchy_board
+    navigated = []
+    monkeypatch.setattr(board, "go_to_page", navigated.append)
     task = _task(board, "Review <API> & readiness")
     preview = board.lists[board._task_lanes[task["id"]]].task_preview
     preview.show_task(task, board.geometry(), pointer=QPoint(100, 100))
@@ -110,6 +112,7 @@ def test_hover_loads_ancestry_and_links_to_each_ancestor(hierarchy_board, qapp):
     preview.browser.ensureCursorVisible()
     QTest.mouseClick(preview.browser.viewport(), Qt.LeftButton, pos=preview.browser.cursorRect(cursor).center())
     assert opened[0]["line"] == 3
+    assert navigated == opened
 
 
 def test_hierarchy_titles_are_escaped_in_hover_and_edit_views(qtbot):

@@ -1,10 +1,24 @@
 from pathlib import Path
+import pytest
 
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtTest import QTest
 
 from sp.app.ui.journal_picker import JournalPagePicker
 from sp.app.ui.main_window import OPEN_ROLE
+
+
+def double_click_date(picker, date):
+    from PySide6.QtWidgets import QTableView
+    calendar = picker.journal.calendar
+    calendar.setSelectedDate(date)
+    view = calendar.findChild(QTableView, "qt_calendar_calendarview")
+    selected = view.currentIndex()
+    assert selected.data() == date.day()
+    target = view.visualRect(selected).center()
+    QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=target)
+    assert picker.isVisible()
+    QTest.mouseDClick(view.viewport(), Qt.LeftButton, pos=target)
 
 
 def wait_for(predicate):
@@ -112,6 +126,37 @@ def test_journal_popup_keyboard_navigation_and_opening(main_window, monkeypatch)
     assert not picker.isVisible()
     assert main_window.current_path == paths[3]
     assert main_window._reading_view_enabled
+
+
+@pytest.mark.parametrize("reading", [False, True])
+@pytest.mark.parametrize("day", [6, 7])
+def test_day_double_click_opens_page_and_closes_picker(main_window, monkeypatch, reading, day):
+    prepare(main_window, monkeypatch)
+    main_window._set_reading_view_enabled(reading)
+    if reading:
+        main_window.reading_view.set_vi_enabled(True)
+    main_window._show_quick_vault_picker()
+    picker = main_window._quick_vault_picker
+    assert isinstance(picker, JournalPagePicker)
+    double_click_date(picker, QDate(2026, 12, day))
+    target = f"/Journal/2026/12/{day:02d}/{day:02d}.md"
+    wait_for(lambda: main_window.current_path == target and not picker.isVisible())
+    surface = main_window.reading_view.browser if reading else main_window.editor
+    wait_for(surface.hasFocus)
+    assert main_window._reading_view_enabled == reading
+    if day == 7:
+        assert target in main_window.virtual_pages
+        assert not (Path(main_window.vault_root) / target.lstrip("/")).exists()
+
+
+def test_canceled_double_click_keeps_journal_picker_and_page(main_window, monkeypatch):
+    paths, _ = prepare(main_window, monkeypatch)
+    main_window._show_quick_vault_picker()
+    picker = main_window._quick_vault_picker
+    monkeypatch.setattr(main_window, "_save_before_page_transition", lambda *_: False)
+    double_click_date(picker, QDate(2026, 12, 6))
+    wait_for(lambda: picker.isVisible() and picker.journal.calendar.hasFocus())
+    assert main_window.current_path == paths[0]
 
 
 def test_journal_popup_folder_fallback_and_non_vi_shortcut(main_window, monkeypatch):

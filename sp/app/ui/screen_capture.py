@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from shiboken6 import isValid
-from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSettings, QSize, QThread, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSettings, QSize, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QGuiApplication, QIcon, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QShortcut, QTransform
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QFormLayout,
     QGridLayout, QPlainTextEdit, QFrame, QLabel, QMessageBox, QPushButton, QWidget)
@@ -177,12 +177,15 @@ class ScreenCapturePreferences(QWidget):
 
 class ScreenCaptureOverlay(QWidget):
     attachmentSaved = Signal(str)
+    captureClosed = Signal()
 
     def closeEvent(self, event):
         super().closeEvent(event)
+        if event.isAccepted() and not getattr(self, "_close_notified", False):
+            self._close_notified = True
+            self.captureClosed.emit()
         restore = getattr(self, "_restore_capture_focus", None)
         if event.isAccepted() and restore is not None:
-            from PySide6.QtCore import QTimer
             self._restore_capture_focus = None
             # Let Qt finish removing the overlay before handing activation back.
             QTimer.singleShot(50, restore)
@@ -225,7 +228,14 @@ class ScreenCaptureOverlay(QWidget):
             self.highlight_color = QColor("#ffff00")
         self.setCursor(Qt.CrossCursor)
         self.toolbar = QWidget(self)
-        self.toolbar.setStyleSheet("QWidget {background: #252525; color: white;} QPushButton {padding: 6px; border: 1px solid #777;} QPushButton:checked {background: #555;}")
+        self.toolbar.setCursor(Qt.ArrowCursor)
+        self.toolbar.setStyleSheet(
+            "QWidget {background: #252525; color: white;} "
+            "QPushButton {padding: 6px; border: 1px solid #777;} "
+            "QPushButton:checked {background: #555;} "
+            "QPushButton:pressed, QPushButton[captureActionFlash=true] "
+            "{background: #777; border-color: #ddd;}"
+        )
         row = QGridLayout(self.toolbar)
         column = 0
         self.tools = QButtonGroup(self)
@@ -262,6 +272,7 @@ class ScreenCaptureOverlay(QWidget):
         self.text_smaller = QPushButton("−", self.text_frame)
         self.text_larger = QPushButton("+", self.text_frame)
         for button, delta in ((self.text_smaller, -2), (self.text_larger, 2)):
+            button.setCursor(Qt.ArrowCursor)
             button.setFixedSize(22, 22)
             button.setFocusPolicy(Qt.NoFocus)
             button.setStyleSheet("background: #252525; color: white; border: 1px solid #777;")
@@ -297,6 +308,20 @@ class ScreenCaptureOverlay(QWidget):
 
     def _toolbar_button(self, label):
         button = QPushButton()
+        button.setCursor(Qt.ArrowCursor)
+        flash_timer = QTimer(button, singleShot=True, interval=180)
+        def flash(active):
+            button.setProperty("captureActionFlash", active)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.update()
+        def clicked():
+            if not button.isCheckable():
+                flash(True)
+                button.repaint()
+                flash_timer.start()
+        flash_timer.timeout.connect(lambda: flash(False))
+        button.clicked.connect(clicked)
         key = TOOL_KEYS.get(label) or ACTION_KEYS.get(label)
         button.setToolTip(shortcut_hint(f"{label} ({key})" if key else label))
         if label in ("Highlight", "Pixelate"):
@@ -1018,7 +1043,8 @@ class ScreenCaptureOverlay(QWidget):
         except OSError as exc:
             QMessageBox.warning(self, "Could not save capture", str(exc))
             return
-        self.close()
+        # Let the native save panel finish unwinding before closing its owner.
+        QTimer.singleShot(0, self, self.close)
 
     def save_attachment(self):
         image = self.rendered_image()

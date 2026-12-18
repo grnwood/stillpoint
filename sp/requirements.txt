@@ -1,8 +1,10 @@
 # StillPoint Desktop and Server requirements (no PySide UI)
 
-# Keep desktop installers on the validated binding runtime. Newer Shiboken
-# return-value parenting heuristics can hang while traversing text objects.
-PySide6==6.11.2
+# macOS needs QTBUG-149612's accessibility ownership fix (Qt 6.12.1).
+# qt_runtime.needs_text_frame_workaround guards the separate 6.12 parenting hang.
+PySide6==6.12.1; sys_platform == "darwin"
+# Keep other platforms on their validated binding runtime.
+PySide6==6.11.2; sys_platform != "darwin"
 python-xlib>=0.33; sys_platform == "linux"
 dbus-next>=0.2.3; sys_platform == "linux"
 python-calamine>=0.8,<0.9

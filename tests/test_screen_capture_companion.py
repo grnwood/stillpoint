@@ -64,7 +64,8 @@ def test_capture_helper_exchanges_images_without_raising_owner(qtbot, qapp, monk
         "copy": ScreenCaptureCompanion._copy_image})
     host = ScreenCaptureHost(qapp, channel)
     # Keep the test application alive when the child window closes.
-    monkeypatch.setattr(host, "_closed", lambda: None)
+    closed = []
+    monkeypatch.setattr(host, "_closed", lambda: closed.append(True))
     owner = QMainWindow()
     qtbot.addWidget(owner)
     monkeypatch.setattr(owner, "raise_", lambda: (_ for _ in ()).throw(AssertionError("owner raised")))
@@ -83,6 +84,8 @@ def test_capture_helper_exchanges_images_without_raising_owner(qtbot, qapp, monk
     host._image_request("copy", image)
     assert QApplication.clipboard().image().pixelColor(0, 0) == QColor("red")
     host.window.close()
+    # Closing must finish the helper before deferred widget destruction runs.
+    assert closed == [True]
 
 
 def test_region_capture_runs_in_separate_process_and_restores_after_exit(qtbot, qapp, monkeypatch):

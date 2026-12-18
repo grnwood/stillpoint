@@ -6,7 +6,7 @@ from html import escape
 from pathlib import Path
 import re
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QPalette, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QTextBrowser, QVBoxLayout
 
@@ -423,3 +423,12 @@ def add_where_am_i_action(menu, editor):
     action = menu.addAction("Where am I?")
     action.setObjectName("whereAmIAction")
     action.triggered.connect(lambda checked=False: show_editor_location(editor))
+    host = editor.window()
+    while host is not None:
+        show_index = getattr(host, "_show_quick_vault_picker", None)
+        if callable(show_index):
+            index_action = menu.addAction("Vault Index")
+            index_action.setObjectName("vaultIndexAction")
+            index_action.triggered.connect(lambda checked=False, show=show_index: QTimer.singleShot(0, show))
+            break
+        host = host.parentWidget()

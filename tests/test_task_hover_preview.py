@@ -22,7 +22,8 @@ def test_inspector_escapes_content_and_includes_complete_metadata():
     rendered = task_inspector_html(task, "\tComment <img src='https://example.com/image'>\n    Next line", column="Doing")
     assert "<img " not in rendered
     assert "&lt;API&gt; &amp; readiness" in rendered
-    assert "&nbsp;&nbsp;&nbsp;&nbsp;Comment" in rendered
+    assert "Comment &lt;img" in rendered
+    assert "&nbsp;&nbsp;&nbsp;&nbsp;Comment" not in rendered
     for value in ("2026-11-30", "2026-12-04", "@release", "@stage_doing", "Doing", "Projects:Launch", "ACTIONABLE"):
         assert value in rendered
     assert "full task " * 30 in rendered
@@ -30,6 +31,43 @@ def test_inspector_escapes_content_and_includes_complete_metadata():
     assert ":Projects:Launch · line 1" in rendered
     assert ">LINE</td>" not in rendered
     assert 'href="task-source"' in rendered
+
+
+def test_inspector_notes_align_with_a_single_inset_and_wrap_inside_it(qtbot):
+    from PySide6.QtWidgets import QTextBrowser
+
+    browser = QTextBrowser()
+    qtbot.addWidget(browser)
+    browser.resize(500, 600)
+    browser.setHtml(task_inspector_html(
+        dict(task_record(), text="Task title"),
+        "\tFirst comment\n\t\tSecond comment\n    Third comment " + "wrapped words " * 25))
+    browser.show()
+
+    def position(text):
+        cursor = browser.document().find(text)
+        assert not cursor.isNull()
+        cursor.setPosition(cursor.selectionStart())
+        return browser.cursorRect(cursor).topLeft()
+
+    task = position("Task title")
+    first, second, third = (position(text) for text in ("First comment", "Second comment", "Third comment"))
+    assert first.x() == second.x() == third.x()
+    assert first.x() > task.x()
+    assert task.y() < first.y() < second.y() < third.y()
+    cursor = browser.document().find("Third comment")
+    layout = cursor.block().layout()
+    assert layout.lineCount() > 1
+    assert layout.lineAt(0).x() == layout.lineAt(1).x()
+
+
+def test_inspector_uses_normal_application_font(qtbot, qapp):
+    view = QListWidget()
+    qtbot.addWidget(view)
+    preview = TaskHoverPreview(view)
+    qtbot.addWidget(preview)
+    assert preview.font().family() == qapp.font().family()
+    assert preview.browser.font().family() == qapp.font().family()
 
 
 @pytest.mark.parametrize("detached", [False, True])

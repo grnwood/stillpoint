@@ -105,6 +105,11 @@ fi
 "$VENV_PYTHON" -m pip install --upgrade pip
 "$VENV_PYTHON" -m pip install pyinstaller
 "$VENV_PYTHON" -m pip install --no-binary charset_normalizer -r ../../sp/requirements.txt
+# Upgrading an existing 6.11 environment can remove shared package files when
+# old Addons is uninstalled after new Essentials. Repair before freezing it.
+if ! "$VENV_PYTHON" -c 'import PySide6; assert PySide6.__version__ == "6.12.1"'; then
+  "$VENV_PYTHON" -m pip install --force-reinstall --no-deps PySide6_Essentials==6.12.1
+fi
 "$VENV_PYTHON" -m pip check
 
 "$VENV_PYTHON" ../../packaging/fetch_ripgrep.py
@@ -141,7 +146,7 @@ fi
 
 # Validate the same frozen app that will be shipped, before creating archives.
 # A valid DMG does not establish that the editor can actually open a vault.
-"$VENV_PYTHON" ../desktop_startup_smoke.py "$MAIN_APP/Contents/MacOS/StillPoint" --expected-qt 6.11.2
+"$VENV_PYTHON" ../desktop_startup_smoke.py "$MAIN_APP/Contents/MacOS/StillPoint" --expected-qt 6.12.1
 
 if (( BUILD_ZIP )); then
   rm -rf "$BUNDLE_DIR"

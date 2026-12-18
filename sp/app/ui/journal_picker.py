@@ -41,6 +41,7 @@ class JournalPagePicker(QuickVaultPicker):
         self.journal.apply_theme(getattr(self._host, "_vault_accent_color", None))
         self.journal.calendar.selectionChanged.connect(self._date_changed)
         self.journal.dateActivated.connect(lambda *_: self._focus_calendar())
+        self.journal.calendar.activated.connect(self._choose_date)
         self.journal.pageActivated.connect(self._choose_child)
         self.journal.dataLoaded.connect(self._children_loaded)
         self.stack.addWidget(self.journal)
@@ -158,6 +159,11 @@ class JournalPagePicker(QuickVaultPicker):
 
     def _choose_child(self, path):
         self._open_target(path)
+
+    def _choose_date(self, date):
+        self.journal.calendar.setSelectedDate(date)
+        self._focus_calendar()
+        self._open_target(self._date_target(), date=date)
 
     def _activate_index(self, index, keep_open=False):
         if not index.isValid():

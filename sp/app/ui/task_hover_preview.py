@@ -5,11 +5,12 @@ import html
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, QEvent, QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QCursor, QFontDatabase, QTextOption
-from PySide6.QtWidgets import QFrame, QLabel, QTextBrowser, QTreeWidget, QVBoxLayout
+from PySide6.QtGui import QCursor, QTextOption
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QTextBrowser, QTreeWidget, QVBoxLayout
 
 from sp.app.task_mutations import TaskMutationTarget, task_editor_notes
 from sp.app.task_hierarchy import task_ancestors_from_content
+from sp.app.task_notes import flat_note_text
 from sp.server.adapters import files
 from .screen_positioning import popup_available_geometry, clamp_popup_top_left
 from .task_style import priority_brush, priority_time_label, due_colors_from_task
@@ -97,7 +98,7 @@ def task_inspector_html(task, notes, *, column="", error="", colors=None):
     if "actionable" in task:
         rows.append(("ACTIONABLE", "Yes" if task["actionable"] else "No"))
     rows.append(("PAGE / LINE", task_source_location(task)))
-    return '<table width="100%" cellspacing="0" cellpadding="7">' + "".join(
+    return '<table width="100%" cellspacing="0" cellpadding="5">' + "".join(
         f'<tr><td width="100" valign="top" style="color:{label_color}; border-bottom:1px solid {inspector.DIVIDER};">'
         + key + f'</td><td valign="top" style="color:{inspector.TEXT}; border-bottom:1px solid {inspector.DIVIDER};">'
         + (f'<span style="{priority_style}">&nbsp;{_value_html(value)}&nbsp;</span>'
@@ -105,6 +106,10 @@ def task_inspector_html(task, notes, *, column="", error="", colors=None):
            f'<table cellspacing="0" cellpadding="0"><tr><td width="26" valign="top">{checkbox}</td>'
            f'<td valign="top">{_value_html(value)}</td></tr></table>'
            if key == "TASK" else
+           f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
+           f'<td width="44" style="border-left:1px solid {inspector.DIVIDER};">&nbsp;</td>'
+           f'<td valign="top">{_value_html(flat_note_text(value))}</td></tr></table>'
+           if key == "NOTES" else
            f'<span style="font-family:sans-serif; font-size:16px;">{value[0]}</span>{_value_html(value[1:])}'
            if key == "STATUS" else
            f'<a href="task-source" style="color:{label_color};">{_value_html(value)}</a>'
@@ -157,7 +162,6 @@ class TaskHoverPreview(QFrame):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setFocusPolicy(Qt.NoFocus)
         self.setAccessibleName("Task details")
-        self.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         self._apply_style()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 10)
@@ -202,6 +206,9 @@ class TaskHoverPreview(QFrame):
 
     def _apply_style(self):
         inspector = self._inspector_colors = task_inspector_colors(self.view)
+        self.setFont(QApplication.font())
+        if hasattr(self, "browser"):
+            self.browser.setFont(self.font())
         self.setStyleSheet(
             f"QFrame#taskHoverPreview {{ background:{inspector.BACKGROUND}; border:1px solid {inspector.ACCENT}; border-radius:8px; }}"
             f"QLabel {{ color:{task_label_color()}; background:transparent; border:none; padding:3px; font-weight:bold; }}"

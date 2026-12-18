@@ -3,13 +3,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QTextCursor
 
 from sp.app import config
+from sp.app.task_notes import flat_note_text
 from .markdown_editor import MarkdownEditor
-
-
-def flat_note_text(text):
-    """Each comment gets its single storage indent from the task editor."""
-    return "\n".join(line.lstrip(" \t").replace("\t", " ")
-                     for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
 
 
 class TaskTextEditor(MarkdownEditor):

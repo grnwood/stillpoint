@@ -83,7 +83,9 @@ class ScreenCaptureHost(QuickCaptureHost):
         self.window = ScreenCaptureOverlay(desktop, geometry,
             (lambda image: self._image_request("save", image)) if state["writable"] else None)
         self.window._copy_capture_image = lambda image: self._image_request("copy", image)
-        self.window.destroyed.connect(self._closed)
+        # Native dialogs can postpone deferred widget deletion. Finish the
+        # helper when the capture closes, rather than waiting for destruction.
+        self.window.captureClosed.connect(self._closed)
         screen = QGuiApplication.screenAt(geometry.center())
         if screen is not None:
             self.window.setScreen(screen)

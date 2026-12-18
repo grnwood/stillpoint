@@ -8,6 +8,14 @@ Try these first:
 2. Use `Vault -> Reload Vault`.
 3. If needed, close and reopen StillPoint.
 
+## macOS Crashes During Accessibility Inspection
+
+- **Symptom**: The app exits with `Segmentation fault` while a screen reader, window utility, or automation tool inspects a list or table. The macOS native crash report includes `libqcocoa.dylib` and `NSAccessibility` calls.
+- **Cause**: Qt's Cocoa accessibility bridge in 6.11.2 can delete interfaces still used by a table. See the [upstream QTBUG-149612 fix](https://github.com/qt/qtbase/commit/8148c48d).
+- **Fix**: Use a macOS build containing Qt 6.12.1. For source installations, close StillPoint, reinstall `sp/requirements.txt` in the development environment, and relaunch. Python, PySide6, and Qt versions are available in the runtime report (`--runtime-info /path/to/report.json`).
+- If upgrading a source environment leaves `PySide6` without `__version__`, reinstall its shared package files with `python -m pip install --force-reinstall --no-deps PySide6_Essentials==6.12.1` in that environment.
+- Python worker threads waiting in `queue.get`, `threading.wait`, or the API server's event loop are normal in this crash dump. The native GUI-thread frames identify this particular failure.
+
 ## Pages Missing or Navigation Looks Wrong
 - **Symptom**: A page exists on disk but does not show correctly in the tree.
 - **Fix**: Use `Tools -> Rebuild Vault Index`.

@@ -1,9 +1,34 @@
 from __future__ import annotations
 
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from sp.app.ui.main_window import QuickVaultPicker
+
+
+@pytest.mark.parametrize("reading", [False, True])
+def test_context_menu_vault_index_opens_picker_below_location(main_window, qapp, reading):
+    main_window._open_file("/PageA/PageA.md")
+    main_window._set_reading_view_enabled(reading)
+    surface = main_window.reading_view.browser if reading else main_window.editor
+    menu = surface.createStandardContextMenu()
+    actions = menu.actions()
+    location = next(action for action in actions if action.text() == "Where am I?")
+    index_action = actions[actions.index(location) + 1]
+    assert index_action.text() == "Vault Index"
+    # Shared menu builders must not add a second copy of either action.
+    from sp.app.ui.page_location_dialog import add_where_am_i_action
+    add_where_am_i_action(menu, main_window.editor)
+    assert len([action for action in menu.actions() if action.text() == "Vault Index"]) == 1
+    index_action.trigger()
+    qapp.processEvents()
+    picker = main_window._quick_vault_picker
+    assert picker is not None and picker.isVisible()
+    assert picker.tree.currentIndex().data(Qt.UserRole + 2) == "/PageA/PageA.md"
+    assert main_window._reading_view_enabled == reading
+    picker.hide()
+    menu.deleteLater()
 
 
 def test_reading_v_picker_navigates_native_keys_and_returns_to_reader(main_window, qapp):

@@ -83,6 +83,13 @@ def test_task_and_notes_are_separate_and_roundtrip_existing_indent(qtbot, indent
     assert values["expected_notes"] == notes
 
 
+def test_task_editor_uses_normal_application_font(qtbot, qapp):
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tComment"})
+    qtbot.addWidget(editor)
+    for field in (editor, editor.text_edit, editor.notes_edit):
+        assert field.font().family() == qapp.font().family()
+
+
 def test_separate_task_notes_save_as_indented_markdown_without_changing_child_tasks(qtbot, tmp_path):
     from sp.app.task_mutations import TaskMutationTarget, task_editor_notes, mutate_task
     page = tmp_path / "Page" / "Page.md"

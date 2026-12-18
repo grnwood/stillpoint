@@ -6,8 +6,9 @@ from datetime import date, timedelta
 from typing import Callable, Optional
 
 from PySide6.QtCore import QEvent, QModelIndex, QPoint, QRect, QStringListModel, Qt, QTimer
-from PySide6.QtGui import QColor, QFontDatabase, QIcon, QKeySequence, QPalette, QPixmap, QShortcut, QTextCursor, QTextOption
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPalette, QPixmap, QShortcut, QTextCursor, QTextOption
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QCompleter,
     QDialog,
@@ -27,12 +28,13 @@ from PySide6.QtWidgets import (
 )
 
 from sp.app import config
+from sp.app.task_notes import flat_note_text
 from sp.app.ui.save_changes_dialog import TaskSaveChangesDialog
 from .date_insert_dialog import DateInsertDialog
 from .date_input import DateInputCompletion
 from .screen_positioning import clamp_popup_top_left, popup_available_geometry, fit_size_to_bounds
 from .keyboard_shortcuts import is_vi_navigation_chord, vi_navigation_sequences, shortcut_hint
-from .task_text_editor import TaskTextEditor, flat_note_text
+from .task_text_editor import TaskTextEditor
 from .find_replace_bar import FindReplaceBar
 from .task_inspector_style import task_inspector_colors, task_source_location, task_label_color, task_checkbox_color
 from .task_style import priority_brush
@@ -161,7 +163,7 @@ class TaskQuickEditor(QDialog):
         self._accent_color = inspector.ACCENT
         self._label_color = task_label_color()
         self.setObjectName("taskQuickEditor")
-        self.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.setFont(QApplication.font())
         palette = self.palette()
         for role, color in ((QPalette.Window, inspector.BACKGROUND), (QPalette.Base, inspector.SURFACE),
                             (QPalette.Text, inspector.TEXT), (QPalette.WindowText, inspector.TEXT),

@@ -118,7 +118,7 @@ def _set_windows_app_id() -> None:
 
 
 def get_app_icon() -> QIcon:
-    """Get the application icon, preferring .ico on Windows.
+    """Get the Qt window icon, preferring .ico on Windows and PNG on macOS.
     
     Returns a QIcon that can be used for window icons.
     Caches the result to avoid repeated file searches.
@@ -131,9 +131,11 @@ def get_app_icon() -> QIcon:
                 os.path.join("assets", "icons", "linux-png", "stillpoint-512x512.png"),
             ]
         elif sys.platform == "darwin":
+            # Qt's ICNS reader warns on the native icon's TOC. The bundle
+            # retains ICNS for macOS; Qt can use the equivalent PNG directly.
             icon_candidates = [
-                os.path.join("assets", "icons", "StillPoint.icns"),
                 os.path.join("assets", "icons", "linux-png", "stillpoint-512x512.png"),
+                os.path.join("assets", "icons", "StillPoint.icns"),
             ]
         else:
             icon_candidates = [

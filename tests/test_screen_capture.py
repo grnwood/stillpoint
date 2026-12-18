@@ -880,6 +880,35 @@ def test_global_capture_save_shortcut_uses_file_picker_and_saves_selection(qtbot
     assert saved.toImage().pixelColor(0, 0) == QColor(Qt.red)
 
 
+@pytest.mark.parametrize("contextual", [False, True])
+@pytest.mark.parametrize("outcome", ["saved", "cancel", "error"])
+def test_save_as_closes_capture_only_after_success(qtbot, monkeypatch, tmp_path, contextual, outcome):
+    from shiboken6 import isValid
+
+    widget = overlay(qtbot, save=(lambda image: "attached.png") if contextual else None)
+    closed, warnings = [], []
+    widget.captureClosed.connect(lambda: closed.append(True))
+    destination = tmp_path / "saved.png"
+    if outcome == "error":
+        destination = tmp_path / "missing-folder" / "saved.png"
+    monkeypatch.setattr(screen_capture, "choose_capture_file",
+                        lambda *args: None if outcome == "cancel" else destination)
+    monkeypatch.setattr(screen_capture.QMessageBox, "warning", lambda *args: warnings.append(args))
+    save_as = next(button for button in widget.toolbar.findChildren(screen_capture.QPushButton)
+                   if button.accessibleName().startswith("Save As"))
+    QTest.mouseClick(save_as, Qt.LeftButton)
+    QTest.qWait(5)
+    if outcome == "saved":
+        assert not QImage(str(destination)).isNull()
+        assert closed == [True]
+        assert not isValid(widget) or not widget.isVisible()
+    else:
+        assert widget.isVisible()
+        assert not closed
+        assert not destination.exists()
+    assert bool(warnings) == (outcome == "error")
+
+
 def test_global_capture_does_not_bind_page_left_open(qtbot, monkeypatch, tmp_path):
     from sp.app.ui.attachments_panel import AttachmentsPanel
     page = tmp_path / "Page.md"
