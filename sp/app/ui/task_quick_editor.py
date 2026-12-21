@@ -37,7 +37,7 @@ from .keyboard_shortcuts import is_vi_navigation_chord, vi_navigation_sequences,
 from .task_text_editor import TaskTextEditor
 from .find_replace_bar import FindReplaceBar
 from .task_inspector_style import task_inspector_colors, task_source_location, task_label_color, task_checkbox_color
-from .task_style import priority_brush
+from .task_style import priority_brush, priority_time_label, due_colors_from_task, task_semantic_colors
 from .theme import theme_value
 
 
@@ -118,7 +118,8 @@ class _SourceLocationLabel(QLabel):
         self._set_display_text(self.fontMetrics().elidedText(self._full_text, Qt.ElideMiddle, max(1, self.contentsRect().width() - 16)))
 
     def keyPressEvent(self, event):
-        if self._clickable and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) and not event.modifiers():
+        if (self._clickable and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space)
+                and not (event.modifiers() & ~Qt.KeypadModifier)):
             self.linkActivated.emit("source")
             event.accept()
             return
@@ -182,7 +183,14 @@ class TaskQuickEditor(QDialog):
         layout.setSpacing(10)
         header = QLabel("▸ CAPTURE // PROCESS" if triage else "▸ TASK // EDIT")
         header.setObjectName("taskInspectorHeader")
-        layout.addWidget(header)
+        header_row = QHBoxLayout()
+        header_row.addWidget(header)
+        header_row.addStretch()
+        self.urgency_badge = QLabel(self)
+        self.urgency_badge.setObjectName("taskUrgencyBadge")
+        self.urgency_badge.setAccessibleName("Task urgency and priority")
+        header_row.addWidget(self.urgency_badge)
+        layout.addLayout(header_row)
         self.font_zoom_out = QToolButton(self)
         self.font_zoom_in = QToolButton(self)
         for button, text, step, name in (
@@ -210,7 +218,7 @@ class TaskQuickEditor(QDialog):
             self.ancestry_label.setText("↳ " + html.escape(self.ancestry_label.toolTip()))
         self.ancestry_label.setVisible(bool(ancestors))
         layout.addWidget(self.ancestry_label)
-        source = _SourceLocationLabel(task_source_location(item), self,
+        source = self.source_link = _SourceLocationLabel(task_source_location(item), self,
                                       clickable=bool(item.get("path") and open_page))
         source.linkActivated.connect(lambda _url: self._open_source_page())
         form = QFormLayout()
@@ -483,6 +491,12 @@ class TaskQuickEditor(QDialog):
         )
         if self._has_destination:
             self._focus_inputs.append(self.destination)
+        if source._clickable:
+            self._focus_inputs.append(source)
+        for previous, following in zip(self._focus_inputs, self._focus_inputs[1:]):
+            self.setTabOrder(previous, following)
+        if source._clickable:
+            self.setTabOrder(source, self.buttons.button(QDialogButtonBox.Save))
         for widget in self._focus_inputs:
             widget.installEventFilter(self)
         self._completion_views = [self._tag_completer.popup(), self._destination_completer.popup()]
@@ -519,6 +533,33 @@ class TaskQuickEditor(QDialog):
         (initial if initial in self._focus_inputs else self.text_edit).setFocus()
         self._update_vi_badge()
         self._initial_edit_state = self._edit_state()
+        for field in (self.start, self.due):
+            field.textChanged.connect(self._update_semantic_colors)
+        self.priority.currentIndexChanged.connect(self._update_semantic_colors)
+        self._update_semantic_colors()
+
+    def _update_semantic_colors(self):
+        task = {"priority": int(self.priority.currentData() or 0)}
+        for key, field in (("start", self.start), ("due", self.due)):
+            try:
+                task[key] = parse_date_shortcut(field.text())
+            except ValueError:
+                task[key] = ""
+        label, overdue = priority_time_label(task)
+        colors = task_semantic_colors(task)
+        self.urgency_badge.setText(label)
+        self.urgency_badge.setVisible(bool(label))
+        self.urgency_badge.setStyleSheet(
+            "QLabel#taskUrgencyBadge { padding: 4px 9px; border-radius: 4px; font-weight: bold;"
+            + (f"background: {colors['bg'].name()}; color: {colors['fg'].name()};" if colors else
+               f"background: {self._inspector_colors.SURFACE}; color: {self._inspector_colors.TEXT};")
+            + ("text-decoration: underline;" if overdue else "") + "}")
+        due = due_colors_from_task(task)
+        for field, colors in ((self.due, {"fg": due[0], "bg": due[1]} if due else None),
+                              (self.priority, priority_brush(task["priority"]))):
+            field.setStyleSheet(
+                f"{type(field).__name__} {{ background: {colors['bg'].name()}; color: {colors['fg'].name()}; }}"
+                if colors else "")
 
     def _zoom_editor(self, delta):
         self.editor_font_size = max(6, min(32, self.editor_font_size + delta))
@@ -567,8 +608,9 @@ class TaskQuickEditor(QDialog):
             QDialog#taskQuickEditor QLabel#taskInspectorKey {{ color: {self._label_color}; font-size: 11px; padding-top: 7px; }}
             QDialog#taskQuickEditor QLabel#taskInspectorSourceKey {{ color: {inspector.MUTED}; font-size: 11px; padding-top: 7px; }}
             QDialog#taskQuickEditor QLabel#taskSourcePath {{
-                color: {inspector.MUTED}; padding: 7px 0; border: none;
+                color: {inspector.MUTED}; padding: 7px 0; border: 2px solid transparent; border-radius: 4px;
             }}
+            QDialog#taskQuickEditor QLabel#taskSourcePath:focus {{ border-color: {accent}; }}
             QDialog#taskQuickEditor QLabel#taskInspectorHint {{ color: {inspector.MUTED}; font-size: 10px; }}
             QDialog#taskQuickEditor QLineEdit, QDialog#taskQuickEditor QComboBox {{
                 background: {inspector.SURFACE}; color: {inspector.TEXT};
@@ -983,6 +1025,15 @@ class TaskQuickEditor(QDialog):
         self._cycle_editor_focus(direction)
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if (event.type() == QEvent.KeyPress and event.key() == Qt.Key_G
+                and not (event.modifiers() & ~Qt.KeypadModifier) and self._vi_mode
+                and not self.triage and self._open_page is not None
+                and ((watched in (self.text_edit, self.notes_edit) and not watched._vi_insert_mode)
+                     or watched is self.source_link)):
+            if not event.isAutoRepeat():
+                self._open_source_page()
+            event.accept()
+            return True
         if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Tab, Qt.Key_Backtab)):
             backwards = event.key() == Qt.Key_Backtab or bool(event.modifiers() & Qt.ShiftModifier)
             if (watched is self.notes_edit or (not self.triage and (

@@ -556,7 +556,7 @@ def test_go_to_page_uses_running_window_then_starts_stillpoint(qapp, tmp_path: P
             assert board.lists[0].item(0).toolTip().startswith("app:page · line")
             assert "app:page" not in board.lists[0].item(0).text()
             menu = board.lists[0]._card_menu(task)
-            assert "Go to page" in [action.text() for action in menu.actions()]
+            assert "Go to task (G)" in [action.text() for action in menu.actions()]
             requests, launches = [], []
             monkeypatch.setattr(task_board, "request_open_page", lambda root, path, **kwargs: requests.append((root, path, kwargs)) or True)
             monkeypatch.setattr(task_board, "launch_stillpoint_page", lambda root, path, **kwargs: launches.append((root, path, kwargs)))

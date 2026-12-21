@@ -135,3 +135,12 @@ def due_colors_from_task(
     include_tomorrow: bool = True,
 ) -> Optional[tuple[QColor | None, QColor | None]]:
     return due_colors_from_due_str(task.get("due") or "", include_tomorrow=include_tomorrow)
+
+
+def task_semantic_colors(task: dict) -> Optional[dict]:
+    """Use urgent due dates before priority, consistently across task surfaces."""
+    due = due_colors_from_task(task)
+    if due:
+        foreground, background = due
+        return {"fg": foreground, "bg": background}
+    return priority_brush(int(task.get("priority") or 0))

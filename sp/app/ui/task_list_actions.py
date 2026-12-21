@@ -75,6 +75,10 @@ class TaskListActionsMixin:
         mods = event.modifiers() & ~Qt.KeypadModifier
         if key == Qt.Key_Z and mods == Qt.ControlModifier:
             self._undo_last_mutation()
+        elif key == Qt.Key_G and mods == Qt.NoModifier and self._is_vi_mode() and not self._triage_mode:
+            current = self._current_row_data()
+            if current and current.get("path") and not event.isAutoRepeat():
+                self._open_task_source_page(current)
         elif mods in (Qt.NoModifier, Qt.ShiftModifier):
             if key == Qt.Key_Space:
                 current = self._current_row_data()
@@ -333,6 +337,7 @@ class TaskListActionsMixin:
                 ],
                 "Navigate the list": [
                     ("Enter", "Open source and focus editor"),
+                    ("g (vi mode)", "Go to the task's source page and line"),
                     ("Shift+Enter", "Open source and keep list focus"),
                     ("/", "Focus task search" if hasattr(self, "search") else "Filter calendar task tags"),
                     ("?", "Show this reference"),
