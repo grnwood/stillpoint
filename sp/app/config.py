@@ -496,6 +496,23 @@ def save_task_board_stages(stages: list[str]) -> None:
     _update_global_config({"task_board_stages": stages})
 
 
+def load_task_board_new_task_page_mode() -> str:
+    return "custom" if _read_global_config().get("task_board_new_task_page_mode") == "custom" else "today"
+
+
+def save_task_board_new_task_page_mode(mode: str) -> None:
+    _update_global_config({"task_board_new_task_page_mode": "custom" if mode == "custom" else "today"})
+
+
+def load_task_board_new_task_custom_page() -> str:
+    value = _read_global_config().get("task_board_new_task_custom_page")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def save_task_board_new_task_custom_page(page: str) -> None:
+    _update_global_config({"task_board_new_task_custom_page": page.strip()})
+
+
 def load_task_board_filter() -> str:
     return _load_vault_kv("task_board_filter") or ""
 

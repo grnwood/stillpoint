@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -20,12 +21,18 @@ from PySide6.QtWidgets import (
 
 from .keyboard_shortcuts import shortcut_hint
 from sp.app import config, indexer
-from sp.app.task_mutations import TAG_RE, TaskConflictError, TaskMutationTarget, mutate_task, undo_file_mutation, task_editor_notes
+from sp.app.task_mutations import TAG_RE, TaskConflictError, TaskMutationTarget, mutate_task, undo_file_mutation, reverse_file_mutation, task_editor_notes
+from sp.app.task_history import TaskEdit, TaskEditHistory
 from sp.app.task_hierarchy import add_task_hierarchy, task_ancestors_from_content
 from sp.server.adapters import files
 from .task_quick_editor import TaskQuickEditor
+from .new_task_dialog import open_new_task_dialog
 from .task_hover_preview import TaskHoverPreview, read_task_details
 from .task_context_menu import build_task_context_menu
+from .task_done_feedback import TaskDoneFeedback
+from .task_history_dialog import show_task_history
+from .task_board_shortcuts import BOARD_SHORTCUT_GROUPS
+from .keyboard_shortcuts_dialog import KeyboardShortcutsDialog
 from .task_style import priority_time_label, task_semantic_colors
 from .task_inspector_style import task_source_location, task_label_color
 from .path_utils import path_to_colon
@@ -44,7 +51,9 @@ DATE_PRESETS = (
     ("overdue", "Overdue"),
     ("unscheduled", "Unscheduled"),
 )
-DATE_SORT_LABELS = ("Sort by date", "Sort by date (earliest first)", "Sort by date (latest first)")
+COLUMN_SORTS = (("priority", "!!", "Priority", "Shift+P"),
+                ("start", "Start", "Start date", "Shift+S"),
+                ("due", "Due", "Due date", "Shift+D"))
 COLUMN_CONTROL_STYLE = """
     QToolButton:checked {
         background: palette(highlight);
@@ -56,6 +65,26 @@ COLUMN_CONTROL_STYLE = """
         border-style: dashed;
     }
 """
+
+
+@dataclass
+class BoardTaskEdit(TaskEdit):
+    order_before: list[str] = field(default_factory=list)
+    order_after: list[str] = field(default_factory=list)
+
+
+def board_history_action(event):
+    modifiers = event.modifiers() & ~Qt.KeypadModifier
+    if event.key() == Qt.Key_H and modifiers == Qt.ShiftModifier:
+        return "history"
+    if ((event.key() == Qt.Key_Z and modifiers in (Qt.ControlModifier, Qt.MetaModifier))
+            or (event.key() == Qt.Key_U and modifiers == Qt.NoModifier)):
+        return "undo"
+    if ((event.key() == Qt.Key_Y and modifiers in (Qt.NoModifier, Qt.ControlModifier, Qt.MetaModifier))
+            or (event.key() == Qt.Key_Z and modifiers in (
+                Qt.ControlModifier | Qt.ShiftModifier, Qt.MetaModifier | Qt.ShiftModifier))):
+        return "redo"
+    return None
 
 
 def date_preset_range(preset: str, today: date) -> tuple[date | None, date | None]:
@@ -91,6 +120,24 @@ def tinted_board_pixmap(asset: str, size: int, color: QColor) -> QPixmap:
 
 def board_icon() -> QIcon:
     return get_diagram_editor_icon("kanban")
+
+
+def is_card_move_key(event) -> bool:
+    modifiers = event.modifiers() & ~Qt.KeypadModifier
+    return (event.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_H, Qt.Key_L)
+            and bool(modifiers & Qt.ShiftModifier)
+            and bool(modifiers & (Qt.ControlModifier | Qt.MetaModifier))
+            and not bool(modifiers & Qt.AltModifier))
+
+
+def is_card_selection_key(event) -> bool:
+    return ((event.modifiers() & ~Qt.KeypadModifier) == Qt.ShiftModifier
+            and event.key() in (Qt.Key_Down, Qt.Key_Up, Qt.Key_J, Qt.Key_K, Qt.Key_N, Qt.Key_U))
+
+
+def is_card_sort_key(event) -> bool:
+    return ((event.modifiers() & ~Qt.KeypadModifier) == Qt.ShiftModifier
+            and event.key() in (Qt.Key_S, Qt.Key_D, Qt.Key_P))
 
 
 class SavedFilterChoices(QListWidget):
@@ -223,6 +270,7 @@ class BoardCardDelegate(QStyledItemDelegate):
         colors = self.semantic_colors(task)
         background = QColor(colors["bg"]) if colors else option.palette.color(QPalette.Base)
         selected = bool(option.state & QStyle.State_Selected)
+        focused = bool(option.state & QStyle.State_HasFocus)
         if selected and not colors:
             background = QColor(
                 round(background.red() * 0.72 + accent.red() * 0.28),
@@ -239,8 +287,8 @@ class BoardCardDelegate(QStyledItemDelegate):
         selection_outline = accent.lighter(155) if dark else accent.darker(130)
         ink = QColor(colors["fg"]) if colors else option.palette.color(QPalette.Text)
         rim = QColor(*(round(ink.getRgb()[i] * .32 + background.getRgb()[i] * .68) for i in range(3)))
-        border = selection_outline if selected else rim
-        painter.setPen(QPen(border, 3 if selected else 1.5))
+        border = selection_outline if selected or focused else rim
+        painter.setPen(QPen(border, 3 if selected or focused else 1.5))
         painter.drawPath(path)
         painter.save()
         painter.setClipPath(path)
@@ -316,7 +364,7 @@ class BoardCardDelegate(QStyledItemDelegate):
             source_font = QFont(option.font)
             source_font.setUnderline(True)
             view = self.parent()
-            source_focused = (selected and view is not None and view.hasFocus()
+            source_focused = ((selected or focused) and view is not None and view.hasFocus()
                               and getattr(view, "_source_focused", False)
                               and view.currentIndex() == index)
             if source_focused:
@@ -350,6 +398,8 @@ class BoardList(QListWidget):
         self.setAcceptDrops(True)
         self.setDropIndicatorShown(True)
         self.setSelectionMode(QListWidget.ExtendedSelection)
+        self.setStyleSheet("QListWidget { border: 2px solid transparent; border-radius: 4px; }"
+                           "QListWidget:focus { border-color: palette(highlight); }")
         self.itemSelectionChanged.connect(self._selection_changed)
         self.setMouseTracking(True)
         delegate = BoardCardDelegate(self)
@@ -372,6 +422,12 @@ class BoardList(QListWidget):
         self.task_preview.completionRequested.connect(
             lambda task: self.board.task_command(task, "reopen" if task.get("status") == "done" else "complete"))
 
+    def event(self, event):
+        if event.type() == QEvent.ShortcutOverride and board_history_action(event):
+            event.accept()
+            return True
+        return super().event(event)
+
     def _current_card(self):
         item = self.currentItem()
         if item is not None and item.data(Qt.UserRole):
@@ -386,6 +442,10 @@ class BoardList(QListWidget):
 
     def focusInEvent(self, event):
         self.board._last_board_lane = self.lane
+        if not self.count():
+            for cards in self.board.lists:
+                if cards is not self:
+                    cards.clearSelection()
         super().focusInEvent(event)
 
     def _reset_source_focus(self, *_args):
@@ -438,6 +498,19 @@ class BoardList(QListWidget):
         key = event.key()
         # Cocoa marks physical arrow keys as keypad keys too.
         modifiers = event.modifiers() & ~Qt.KeypadModifier
+        if hasattr(self.board, "_handle_history_key") and self.board._handle_history_key(event):
+            return
+        if is_card_sort_key(event):
+            if not event.isAutoRepeat():
+                field = {Qt.Key_S: "start", Qt.Key_D: "due", Qt.Key_P: "priority"}[key]
+                self.board._cycle_column_sort(self.lane, field)
+            event.accept()
+            return
+        if key == Qt.Key_N and modifiers == Qt.NoModifier:
+            if not event.isAutoRepeat():
+                self.board.new_task(self.lane)
+            event.accept()
+            return
         if key == Qt.Key_G and modifiers == Qt.NoModifier:
             item = self._current_card()
             if item is not None and not event.isAutoRepeat():
@@ -452,25 +525,31 @@ class BoardList(QListWidget):
                 self.board.task_command(item.data(Qt.UserRole), commands[key])
             event.accept()
             return
-        if (key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_H, Qt.Key_L)
-                and modifiers & Qt.ShiftModifier
-                and modifiers & (Qt.ControlModifier | Qt.MetaModifier)
-                and not modifiers & Qt.AltModifier):
+        if is_card_move_key(event):
             event.accept()
             if event.isAutoRepeat():
                 return
             destination = self.lane + (1 if key in (Qt.Key_Right, Qt.Key_L) else -1)
-            if 0 <= destination < len(self.board.lists) and not self.board.lists[destination].isHidden():
+            done_lane = len(self.board.lists) - 1
+            if 0 <= destination < len(self.board.lists) and (not self.board.lists[destination].isHidden()
+                                                           or destination == done_lane):
                 items = sorted(self.selectedItems(), key=self.row)
+                if len(items) <= 1:
+                    focused = self._current_card()
+                    if focused is not None:
+                        items = [focused]
                 task_ids = [item.data(Qt.UserRole)["id"] for item in items if item.data(Qt.UserRole)]
                 if task_ids:
-                    self.board.move_tasks(task_ids, destination)
+                    if destination == done_lane and hasattr(self.board, "complete_from_keyboard"):
+                        self.board.complete_from_keyboard(task_ids, self)
+                    else:
+                        self.board.move_tasks(task_ids, destination)
             return
-        if key in (Qt.Key_J, Qt.Key_K):
-            # Use Qt's own range-selection anchor so Shift+J/K behaves exactly
-            # like Shift+Down/Up and can extend or shrink the selected range.
+        if key in (Qt.Key_J, Qt.Key_K) or is_card_selection_key(event):
+            # Keep Qt's range anchor for all selection aliases, including
+            # reversing direction to shrink the selection or cross its anchor.
             from PySide6.QtGui import QKeyEvent
-            mapped = QKeyEvent(event.type(), Qt.Key_Down if key == Qt.Key_J else Qt.Key_Up,
+            mapped = QKeyEvent(event.type(), Qt.Key_Down if key in (Qt.Key_Down, Qt.Key_J, Qt.Key_N) else Qt.Key_Up,
                                modifiers)
             super().keyPressEvent(mapped)
             event.accept()
@@ -478,9 +557,7 @@ class BoardList(QListWidget):
         if key in (Qt.Key_H, Qt.Key_L, Qt.Key_Left, Qt.Key_Right) and modifiers == Qt.NoModifier:
             direction = 1 if key in (Qt.Key_L, Qt.Key_Right) else -1
             lane = self.lane + direction
-            # Focus in an empty column leaves the old highlighted card behind,
-            # making the first keypress appear to do nothing. Navigate cards.
-            while 0 <= lane < len(self.board.lists) and not self.board.lists[lane].count():
+            while 0 <= lane < len(self.board.lists) and self.board.lists[lane].isHidden():
                 lane += direction
             event.accept()
             if not 0 <= lane < len(self.board.lists):
@@ -488,8 +565,12 @@ class BoardList(QListWidget):
             target = self.board.lists[lane]
             row = max(0, min(target.count()-1, self.currentRow()))
             target.setFocus(Qt.ShortcutFocusReason)
-            target.setCurrentRow(row, QItemSelectionModel.ClearAndSelect)
-            target.scrollToItem(target.currentItem())
+            if target.count():
+                target.setCurrentRow(row, QItemSelectionModel.ClearAndSelect)
+                target.scrollToItem(target.currentItem())
+            scroll = getattr(self.board, "scroll", None)
+            if isinstance(scroll, QScrollArea):
+                scroll.ensureWidgetVisible(target)
             target.viewport().update()
             return
         if key in (Qt.Key_Return, Qt.Key_Enter):
@@ -518,14 +599,20 @@ class BoardList(QListWidget):
 
     def _show_menu(self, position):
         item = self.itemAt(position)
-        if item is None:
-            return
-        menu = self._card_menu(item.data(Qt.UserRole))
-        menu.exec(self.mapToGlobal(position))
+        if item is None or not item.data(Qt.UserRole):
+            menu = QMenu(self)
+            menu.addAction("New task", lambda _checked=False: self.board.new_task(self.lane))
+            self.board._add_history_menu(menu)
+        else:
+            menu = self._card_menu(item.data(Qt.UserRole))
+        menu.exec(self.viewport().mapToGlobal(position))
 
     def _card_menu(self, task: dict) -> QMenu:
         menu = build_task_context_menu(self, [{"task": task}],
-            lambda command: self.board.task_command(task, command))
+            lambda command: self.board.new_task(self.lane) if command == "new" else self.board.task_command(task, command),
+            undo_available=self.board._history.pending() is not None,
+            redo_available=self.board._history.pending(redo=True) is not None,
+            history_available=True, history_shortcut="Shift+H")
         menu.addAction("Go to task (G)", lambda _checked=False: self.board.go_to_page(task))
         move_menu = menu.addMenu("Move to column")
         labels = ["Unsorted"] + [tag.lstrip("@").replace("stage_", "").replace("_", " ").title()
@@ -766,7 +853,7 @@ class DoneDropTarget(QFrame):
 
 
 class TaskBoardWindow(QMainWindow):
-    def __init__(self, vault_root: Path):
+    def __init__(self, vault_root: Path, *, initial_filter: str | None = None):
         super().__init__()
         self.vault_root = vault_root
         self._appearance_signature = None
@@ -778,10 +865,11 @@ class TaskBoardWindow(QMainWindow):
         self._task_lanes: dict[str, int] = {}
         self._order_keys = config.load_task_board_order()
         self._last_revision = -1
+        self._history = TaskEditHistory()
         self._undo_receipt = None
         self._undo_order: list[str] | None = None
         self._refreshing = False
-        self._column_sorts: dict[str, tuple[bool, int]] = {}
+        self._column_sorts: dict[str, tuple[str, int]] = {}
         self._column_dates: dict[str, config.TaskBoardDateField] = {}
         self._saved_filter: config.TaskBoardFilter | None = None
         self.date_start = None
@@ -795,7 +883,7 @@ class TaskBoardWindow(QMainWindow):
         layout = QVBoxLayout(content)
         toolbar = QHBoxLayout()
         toolbar.addWidget(QLabel("Filter"))
-        self.filter_edit = QLineEdit(config.load_task_board_filter())
+        self.filter_edit = QLineEdit(config.load_task_board_filter() if initial_filter is None else initial_filter)
         self.filter_edit.setPlaceholderText("@projectx @phase1 — both tags required; add words to search")
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.installEventFilter(self)
@@ -876,16 +964,24 @@ class TaskBoardWindow(QMainWindow):
         self.show_done.setChecked(config.load_task_board_show_done())
         self.show_done.setToolTip("Load and show completed tasks")
         self.show_done.toggled.connect(self._show_done_changed)
-        self.undo_button = QPushButton("Undo move")
+        self.undo_button = QPushButton("Undo")
         self.undo_button.setEnabled(False)
         self.undo_button.clicked.connect(self.undo_move)
         toolbar.addWidget(self.undo_button)
+        self.redo_button = QPushButton("Redo")
+        self.redo_button.setEnabled(False)
+        self.redo_button.clicked.connect(self.redo_move)
+        toolbar.addWidget(self.redo_button)
+        self.history_button = QPushButton("History")
+        self.history_button.setToolTip("Task edit history and undo/redo state (Shift+H)")
+        self.history_button.clicked.connect(self.show_history)
+        toolbar.addWidget(self.history_button)
         self.fullscreen_button = QToolButton()
         self.fullscreen_button.clicked.connect(self.toggle_fullscreen)
         self._update_fullscreen_button()
         toolbar.addWidget(self.fullscreen_button)
         layout.addLayout(toolbar)
-        self.hint = QLabel(shortcut_hint("←/→ or h/l skips empty columns · ↑/↓ or j/k cards · Shift+Up/Down selects · Ctrl+Shift+←/→ or H/L moves selected · Enter edits · g goes to task · Tab selects page/line; Enter opens · Type @tag to filter · Ctrl+F search · f saved filters · Esc clears filters and selects first card · ? shortcuts"))
+        self.hint = QLabel(shortcut_hint("←/→ or h/l columns, including empty · ↑/↓ or j/k cards · Shift+Up/Down or Shift+U/N selects · Ctrl+Shift+←/→ or H/L moves selected · Shift+S/D/P sorts start/due/priority · Enter edits · n new task · u/y undo/redo · Shift+H history · g goes to task · Tab selects page/line; Enter opens · Type @tag to filter · Ctrl+F search · f saved filters · Esc clears filters and selects first card · ? shortcuts"))
         self.hint.setWordWrap(True)
         hint_row = QHBoxLayout()
         hint_row.addWidget(self.hint, 1)
@@ -904,6 +1000,7 @@ class TaskBoardWindow(QMainWindow):
         self.lists: list[BoardList] = []
         self._build_columns()
         self.done_drop_target = DoneDropTarget(self)
+        self._done_feedback = None
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
         self._filter_timer.setInterval(300)
@@ -914,6 +1011,7 @@ class TaskBoardWindow(QMainWindow):
         self._refresh_timer.timeout.connect(self._poll)
         self._refresh_timer.start()
         self.refresh()
+        self._sync_history_actions()
         for button in self.findChildren(QPushButton) + self.findChildren(QToolButton) + self.findChildren(QCheckBox):
             button.installEventFilter(self)
         first_lane = next((cards for cards in self.lists if cards.count()), self.lists[0])
@@ -925,6 +1023,8 @@ class TaskBoardWindow(QMainWindow):
             self.restoreGeometry(QByteArray.fromBase64(geometry.encode("ascii")))
 
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.FocusIn and watched.property("boardLane") is not None:
+            self._last_board_lane = int(watched.property("boardLane"))
         if watched is self.filter_edit:
             if event.type() == QEvent.ShortcutOverride:
                 is_question = event.key() == Qt.Key_Question or event.text() == "?"
@@ -939,12 +1039,18 @@ class TaskBoardWindow(QMainWindow):
                 if self._focus_first_card(Qt.TabFocusReason):
                     return True
             return super().eventFilter(watched, event)
+        if event.type() == QEvent.ShortcutOverride and board_history_action(event):
+            event.accept()
+            return True
+        if event.type() == QEvent.KeyPress and self._handle_history_key(event):
+            return True
         if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Space and isinstance(watched, (QToolButton, QCheckBox)):
             return super().eventFilter(watched, event)
         if (event.type() == QEvent.KeyPress and watched.window() is self
-                and event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L,
-                                    Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_G)
-                and (event.modifiers() & ~Qt.KeypadModifier) == Qt.NoModifier):
+                and ((event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L,
+                                     Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_G, Qt.Key_N)
+                      and (event.modifiers() & ~Qt.KeypadModifier) == Qt.NoModifier)
+                     or is_card_move_key(event) or is_card_selection_key(event) or is_card_sort_key(event))):
             # Buttons otherwise consume arrows for their own focus traversal.
             self.keyPressEvent(event)
             return True
@@ -956,6 +1062,11 @@ class TaskBoardWindow(QMainWindow):
     def _focus_filter(self):
         self.filter_edit.setFocus(Qt.ShortcutFocusReason)
         self.filter_edit.selectAll()
+
+    def apply_launch_filter(self, filter_text: str):
+        self.preset_combo.setCurrentIndex(0)
+        self.filter_edit.setText(filter_text)
+        self._filter_changed()
 
     def _type_filter_text(self, event):
         modifiers = event.modifiers() & ~Qt.KeypadModifier
@@ -971,12 +1082,16 @@ class TaskBoardWindow(QMainWindow):
 
     def keyPressEvent(self, event):
         modifiers = event.modifiers() & ~Qt.KeypadModifier
+        if self._handle_history_key(event):
+            return
         if event.key() == Qt.Key_F and modifiers == Qt.NoModifier:
             self.open_saved_filters()
             event.accept()
             return
-        if event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L,
-                           Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_G) and modifiers == Qt.NoModifier:
+        if ((event.key() in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L,
+                            Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_G, Qt.Key_N)
+             and modifiers == Qt.NoModifier) or is_card_move_key(event) or is_card_selection_key(event)
+                or is_card_sort_key(event)):
             # Toolbar/window focus must resume at the user's last column,
             # rather than consuming a key to jump back through column zero.
             lane = getattr(self, "_last_board_lane", 0)
@@ -990,40 +1105,10 @@ class TaskBoardWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def open_shortcut_help(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Task Board Shortcuts")
-        dialog.setAttribute(Qt.WA_DeleteOnClose)
-        layout = QVBoxLayout(dialog)
-        shortcuts = QFormLayout()
-        for keys, action in (
-            ("Tab from search", "Select the first card in the first column with results"),
-            ("↑ / ↓ or k / j", "Move up or down through cards"),
-            ("← / → or h / l", "Move between columns with cards"),
-            ("Home / End", "Go to the first or last card in the column"),
-            ("Page Up / Page Down", "Move one page through the column"),
-            ("Shift+↑ / Shift+↓ or Shift+k / Shift+j", "Extend or shrink the card selection"),
-            ("Ctrl+A", "Select all cards in the current column"),
-            ("Ctrl+Shift+← / → or Ctrl+Shift+H / L", "Move selected cards one column left or right"),
-            ("Enter on card or e", "Edit the current card"),
-            ("g", "Go to the task's source page and line"),
-            ("Tab / Shift+Tab", "Select the page/line link or return to the card"),
-            ("Enter on page/line", "Go to the task's source page and line"),
-            ("d / s", "Edit the due date or start date"),
-            ("t", "Edit tags"),
-            ("r", "Remove task indicators"),
-            ("Delete", "Delete the current task"),
-            ("Ctrl+F", "Focus search"),
-            ("Type a word or @tag", "Start filtering from the board"),
-            ("f", "Open saved filters. Use ↑ / ↓ or k / j, then Enter to apply"),
-            ("Esc", "Clear search and date filters and select the first card"),
-            ("Shift+F", "Toggle fullscreen outside search"),
-            ("?", "Show this shortcut list"),
-        ):
-            shortcuts.addRow(shortcut_hint(keys), QLabel(action))
-        layout.addLayout(shortcuts)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
+        dialog = KeyboardShortcutsDialog(self, groups=BOARD_SHORTCUT_GROUPS, title="Task Board Shortcuts",
+            description="These keys apply while cards or board controls have focus, including empty columns. "
+                        "Board navigation keys work with or without vi mode. In search, type normally; "
+                        "other printable keys start filtering from the board.")
         dialog.open()
 
     def open_saved_filters(self):
@@ -1215,6 +1300,8 @@ class TaskBoardWindow(QMainWindow):
         self.lists.clear()
         self._column_keys = ["unsorted", *(f"stage:{tag.casefold()}" for tag in self.stages), "done"]
         self._column_date_buttons: dict[str, QToolButton] = {}
+        self._column_add_buttons: dict[str, QToolButton] = {}
+        self._column_sort_buttons: dict[str, dict[str, QToolButton]] = {}
         labels = ["Unsorted"] + [tag.lstrip("@").replace("stage_", "").replace("_", " ").title() for tag in self.stages] + ["Done"]
         self.headers = []
         for index, label in enumerate(labels):
@@ -1226,25 +1313,24 @@ class TaskBoardWindow(QMainWindow):
             heading.setStyleSheet("font-weight: bold; font-size: 15px;")
             column_layout.addWidget(heading)
             header = QHBoxLayout()
-            priority_on, date_sort = self._column_sorts.get(key, (False, 0))
-            priority_button = QToolButton()
-            priority_button.setText("!!")
-            priority_button.setCheckable(True)
-            priority_button.setChecked(priority_on)
-            priority_button.setToolTip("Sort by priority (highest first)")
-            priority_button.setAccessibleName(f"{label} — Sort by priority")
-            priority_button.clicked.connect(
-                lambda checked, lane=index: self._set_column_sort(lane, priority=checked)
-            )
-            date_button = QToolButton()
-            date_button.setCheckable(True)
-            self._show_date_sort(date_button, label, date_sort)
-            date_button.clicked.connect(
-                lambda _checked, lane=index, button=date_button, name=label: self._cycle_date_sort(lane, button, name)
-            )
+            sort_buttons = self._column_sort_buttons[key] = {}
+            for field, _caption, _name, _shortcut in COLUMN_SORTS:
+                button = QToolButton()
+                button.setCheckable(True)
+                button.setCursor(Qt.PointingHandCursor)
+                button.clicked.connect(lambda _checked=False, lane=index, field=field: self._cycle_column_sort(lane, field))
+                sort_buttons[field] = button
             date_filter = self._column_date_filter_button(key, label)
-            for button in (priority_button, date_button, date_filter):
+            add_button = QToolButton()
+            add_button.setText("+")
+            add_button.setToolTip(f"New task in {label}")
+            add_button.setAccessibleName(f"{label} — New task")
+            add_button.setCursor(Qt.PointingHandCursor)
+            add_button.clicked.connect(lambda _checked=False, lane=index: self.new_task(lane))
+            self._column_add_buttons[key] = add_button
+            for button in (*sort_buttons.values(), date_filter, add_button):
                 button.setStyleSheet(COLUMN_CONTROL_STYLE)
+                button.setProperty("boardLane", index)
                 button.installEventFilter(self)
                 header.addWidget(button)
             header.addStretch(1)
@@ -1256,6 +1342,7 @@ class TaskBoardWindow(QMainWindow):
             self.headers.append(heading)
             self.lists.append(task_list)
         self._sync_column_date_buttons()
+        self._sync_column_sort_buttons()
         self._sync_done_column()
         self._apply_card_font_size()
 
@@ -1321,30 +1408,41 @@ class TaskBoardWindow(QMainWindow):
             for action in button.menu().actions():
                 action.setChecked(action.data() == field)
 
-    def _set_column_sort(self, lane: int, *, priority: bool | None = None, date_sort: int | None = None):
+    def _cycle_column_sort(self, lane: int, field: str):
         key = self._column_keys[lane]
-        current_priority, current_date_sort = self._column_sorts.get(key, (False, 0))
-        self._column_sorts[key] = (
-            current_priority if priority is None else priority,
-            current_date_sort if date_sort is None else date_sort,
-        )
+        current_field, direction = self._column_sorts.get(key, (None, 0))
+        first_direction = -1 if field == "priority" else 1
+        if current_field != field:
+            self._column_sorts[key] = (field, first_direction)
+        elif direction == first_direction:
+            self._column_sorts[key] = (field, -first_direction)
+        else:
+            self._column_sorts.pop(key, None)
+        self._last_board_lane = lane
+        self._sync_column_sort_buttons()
         self.refresh()
 
-    def _cycle_date_sort(self, lane: int, button: QToolButton, label: str):
-        _, current = self._column_sorts.get(self._column_keys[lane], (False, 0))
-        date_sort = (current + 1) % 3
-        self._show_date_sort(button, label, date_sort)
-        self._set_column_sort(lane, date_sort=date_sort)
-
-    @staticmethod
-    def _show_date_sort(button: QToolButton, label: str, date_sort: int):
-        button.setText(("Date", "Date ↑", "Date ↓")[date_sort])
-        button.setChecked(bool(date_sort))
-        description = DATE_SORT_LABELS[date_sort]
-        button.setAccessibleName(f"{label} — {description}")
-        button.setToolTip(
-            f"{description}. Uses the column’s date filter field when set, otherwise due date or start date. Undated cards go last."
-        )
+    def _sync_column_sort_buttons(self):
+        for lane, key in enumerate(self._column_keys):
+            active_field, direction = self._column_sorts.get(key, (None, 0))
+            column = self.headers[lane].text().split(" (")[0]
+            for field, caption, name, shortcut in COLUMN_SORTS:
+                button = self._column_sort_buttons[key][field]
+                active = active_field == field
+                arrow = "↑" if direction > 0 else "↓"
+                button.setText(f"{caption} {arrow if active else 'off'}")
+                button.setChecked(active)
+                if not active:
+                    state = "off"
+                elif field == "priority":
+                    state = "highest first" if direction < 0 else "lowest first"
+                else:
+                    state = "earliest first" if direction > 0 else "latest first"
+                description = f"Sort by {name.lower()}: {state}"
+                button.setAccessibleName(f"{column} — {description}")
+                cycle = "highest → lowest → off" if field == "priority" else "earliest → latest → off"
+                button.setToolTip(f"{description}. {shortcut} or click cycles {cycle}. Off restores manual order."
+                                  + (" Undated cards go last." if field != "priority" else ""))
 
     def _filter_changed(self):
         self._filter_timer.stop()
@@ -1353,6 +1451,7 @@ class TaskBoardWindow(QMainWindow):
         self.refresh()
 
     def closeEvent(self, event):
+        self._clear_done_feedback()
         self._filter_timer.stop()
         config.save_task_board_show_done(self.show_done.isChecked())
         config.save_task_board_filter(self.filter_edit.text())
@@ -1581,18 +1680,14 @@ class TaskBoardWindow(QMainWindow):
             columns[lane].append(task)
         for lane, (task_list, tasks_in_lane) in enumerate(zip(self.lists, columns)):
             key = self._column_keys[lane]
-            priority_on, date_sort = self._column_sorts.get(key, (False, 0))
-            if date_sort:
-                field = self._column_dates.get(key)
+            field, direction = self._column_sorts.get(key, (None, 0))
+            if field in ("start", "due"):
                 def date_key(task):
-                    target = task_date(task, field) if field else task_date(task, "due") or task_date(task, "start")
-                    if target is None:
-                        return float("inf")
-                    return target.toordinal() if date_sort == 1 else -target.toordinal()
+                    target = task_date(task, field)
+                    return (target is None, direction * target.toordinal() if target else 0)
                 tasks_in_lane.sort(key=date_key)
-            if priority_on:
-                # Stable sorts give priority precedence and keep manual order for ties.
-                tasks_in_lane.sort(key=lambda task: int(task.get("priority") or 0), reverse=True)
+            elif field == "priority":
+                tasks_in_lane.sort(key=lambda task: int(task.get("priority") or 0), reverse=direction < 0)
             for task in tasks_in_lane:
                 page_name = path_to_colon(task["path"])
                 item = QListWidgetItem(task["text"])
@@ -1621,16 +1716,48 @@ class TaskBoardWindow(QMainWindow):
         self.statusBar().showMessage(f"{len(self.tasks)} tasks · {self.vault_root.name}")
 
     def move_task(self, task_id: str, lane: int, position: int | None = None):
-        self.move_tasks([task_id], lane, position)
+        return self.move_tasks([task_id], lane, position)
+
+    def _clear_done_feedback(self):
+        if self._done_feedback is not None:
+            self._done_feedback.finish()
+
+    def complete_from_keyboard(self, task_ids, source):
+        if not task_ids or any(task_id not in self.tasks for task_id in task_ids):
+            return
+        pixmap, position = None, None
+        candidates = [source.currentItem(), *source.selectedItems()]
+        for item in candidates:
+            if item is None or not item.data(Qt.UserRole) or item.data(Qt.UserRole)["id"] not in task_ids:
+                continue
+            rect = source.visualItemRect(item).intersected(source.viewport().rect())
+            if not rect.isEmpty():
+                pixmap = source.viewport().grab(rect)
+                position = self.scroll.viewport().mapFromGlobal(source.viewport().mapToGlobal(rect.topLeft()))
+                break
+        text = str(self.tasks[task_ids[0]]["text"]) if len(task_ids) == 1 else "Selected cards completed"
+        if not self.move_tasks(task_ids, len(self.lists) - 1):
+            return
+        self._clear_done_feedback()
+        feedback = self._done_feedback = TaskDoneFeedback(self.scroll.viewport(), count=len(task_ids), text=text,
+                                                          pixmap=pixmap, source_position=position)
+        def finished():
+            if self._done_feedback is feedback:
+                self._done_feedback = None
+        feedback.finished.connect(finished)
+        feedback.start()
+        self.statusBar().showMessage("Moved to Done" if len(task_ids) == 1 else f"Moved {len(task_ids)} tasks to Done", 4000)
 
     def move_tasks(self, task_ids: list[str], lane: int, position: int | None = None):
         if not isinstance(task_ids, list) or not task_ids or not all(isinstance(value, str) for value in task_ids):
-            return
+            return False
         task_ids = list(dict.fromkeys(task_ids))
         if not 0 <= lane < len(self.lists) or any(task_id not in self.tasks for task_id in task_ids):
             self.refresh()
-            return
+            return False
         tasks = [self.tasks[task_id] for task_id in task_ids]
+        focused_lane = next((cards.lane for cards in self.lists if cards.hasFocus()), self._task_lanes[task_ids[0]])
+        focused_row = self.lists[focused_lane].currentRow()
         keys = [task["board_key"] for task in tasks]
         moving = set(keys)
         target_keys = [self.lists[lane].item(row).data(Qt.UserRole)["board_key"]
@@ -1667,10 +1794,9 @@ class TaskBoardWindow(QMainWindow):
             if next_order != before_order or changes:
                 config.save_task_board_order(next_order)
                 self._order_keys = next_order
-                self._undo_receipt = receipt if receipt["before"] else None
-                self._undo_order = before_order
-                self.undo_button.setEnabled(True)
                 self.refresh()
+                label = self.headers[lane].text().rsplit(" (", 1)[0]
+                self._record_board_edit(receipt, f"Move {len(tasks)} task(s) to {label}", before_order)
                 self._refreshing = True
                 for task_list in self.lists:
                     task_list.clearSelection()
@@ -1680,7 +1806,12 @@ class TaskBoardWindow(QMainWindow):
                         item.setSelected(True)
                         self.lists[lane].setCurrentItem(item, QItemSelectionModel.NoUpdate)
                 self._refreshing = False
-                self.lists[lane].setFocus()
+                target = self.lists[focused_lane] if self.lists[lane].isHidden() else self.lists[lane]
+                target.setFocus()
+                if self.lists[lane].isHidden() and target.count():
+                    target.setCurrentRow(max(0, min(focused_row, target.count() - 1)), QItemSelectionModel.ClearAndSelect)
+                return True
+            return False
         except (OSError, ValueError, files.FileAccessError) as exc:
             if receipt["before"]:
                 try:
@@ -1689,24 +1820,84 @@ class TaskBoardWindow(QMainWindow):
                     exc = TaskConflictError(f"{exc}\nCould not restore the partial move: {rollback_error}")
             self.refresh()
             QMessageBox.warning(self, "Could not move tasks", str(exc))
+            return False
+
+    def _sync_history_actions(self):
+        undo, redo = self._history.pending(), self._history.pending(redo=True)
+        self.undo_button.setEnabled(undo is not None)
+        self.redo_button.setEnabled(redo is not None)
+        self.undo_button.setToolTip(shortcut_hint(f"Undo: {undo.description}" if undo else "Undo (Ctrl+Z / u)"))
+        self.redo_button.setToolTip(shortcut_hint(f"Redo: {redo.description}" if redo else "Redo (Ctrl+Y / y)"))
+        # Keep the previous single-action attributes available to integrations.
+        self._undo_receipt = undo.receipt if undo and undo.receipt.get("before") else None
+        self._undo_order = undo.order_before if undo else None
+        dialog = getattr(self, "_task_history_dialog", None)
+        if dialog is not None:
+            dialog.update_history(self._history)
+
+    def _record_board_edit(self, receipt, description, before_order):
+        if receipt.get("removed_stale") or (receipt.get("before") == receipt.get("after")
+                                            and before_order == self._order_keys):
+            return
+        self._history.record(BoardTaskEdit(description, list(receipt.get("after") or {}), receipt=receipt,
+                                           order_before=list(before_order), order_after=list(self._order_keys)))
+        self._sync_history_actions()
+
+    def _handle_history_key(self, event):
+        action = board_history_action(event)
+        if action is None:
+            return False
+        if not event.isAutoRepeat():
+            if action == "history":
+                self.show_history()
+            else:
+                self._navigate_board_history(redo=action == "redo")
+        event.accept()
+        return True
+
+    def _add_history_menu(self, menu):
+        menu.addSeparator()
+        undo = menu.addAction(shortcut_hint("Undo Last Change (Ctrl+Z / u)"), self.undo_move)
+        redo = menu.addAction(shortcut_hint("Redo Last Change (Ctrl+Y / y)"), self.redo_move)
+        undo.setEnabled(self._history.pending() is not None)
+        redo.setEnabled(self._history.pending(redo=True) is not None)
+        menu.addAction("Task Edit History (Shift+H)", self.show_history)
+
+    def show_history(self):
+        show_task_history(self, self._history, scope="this board session", title="Task Board History")
 
     def undo_move(self):
-        if self._undo_receipt is None and self._undo_order is None:
+        self._navigate_board_history()
+
+    def redo_move(self):
+        self._navigate_board_history(redo=True)
+
+    def _navigate_board_history(self, *, redo=False):
+        entry = self._history.pending(redo)
+        if entry is None:
             return
+        action = "redo" if redo else "undo"
+        self._clear_done_feedback()
         try:
-            if self._undo_receipt is not None:
-                undo_file_mutation(self.vault_root, self._undo_receipt)
-            if self._undo_order is not None:
-                self._order_keys = self._undo_order
-                config.save_task_board_order(self._order_keys)
-            self._undo_receipt = None
-            self._undo_order = None
-            self.undo_button.setEnabled(False)
+            if entry.receipt.get("before"):
+                receipt = reverse_file_mutation(entry.receipt) if redo else entry.receipt
+                undo_file_mutation(self.vault_root, receipt)
+            self._order_keys = list(entry.order_after if redo else entry.order_before)
+            config.save_task_board_order(self._order_keys)
+            self._history.moved(redo)
+            self._sync_history_actions()
             self.refresh()
+            self.statusBar().showMessage(f"{'Redone' if redo else 'Undone'}: {entry.description}", 4000)
         except (OSError, ValueError, files.FileAccessError) as exc:
-            QMessageBox.warning(self, "Could not undo move", str(exc))
+            QMessageBox.warning(self, f"Could not {action} task change", str(exc))
 
     def task_command(self, task: dict, command: str):
+        if command == "history":
+            self.show_history()
+            return
+        if command in ("undo", "redo"):
+            self._navigate_board_history(redo=command == "redo")
+            return
         if command in ("edit", "due", "start", "tags"):
             self.edit_task(task, focus_field={"edit": "text"}.get(command, command))
             return
@@ -1718,14 +1909,46 @@ class TaskBoardWindow(QMainWindow):
         if changes is None:
             return
         try:
+            before_order = list(self._order_keys)
             result = mutate_task(self.vault_root,
                 TaskMutationTarget(task["path"], task["line"], task["text"], task["status"]), **changes)
-            self._undo_receipt = result
-            self._undo_order = list(self._order_keys)
-            self.undo_button.setEnabled(True)
             self.refresh()
+            self._record_board_edit(result, f"{command.replace('_', ' ').capitalize()} · {task['text']}", before_order)
         except (OSError, ValueError, files.FileAccessError) as exc:
             QMessageBox.warning(self, "Could not edit task", str(exc))
+
+    def new_task(self, lane: int):
+        if not 0 <= lane < len(self.lists):
+            return
+        self._sync_appearance(force=True)
+        stage_names = {tag.lstrip("@").casefold() for tag in self.stages}
+        tags = [tag for tag in own_tags(self.filter_edit.text()) if tag.casefold() not in stage_names]
+        if 1 <= lane <= len(self.stages):
+            tags.append(self.stages[lane - 1].lstrip("@"))
+        before_order = list(self._order_keys)
+        result = open_new_task_dialog(self, root=self.vault_root, tags=tags,
+            status="done" if lane == len(self.stages) + 1 else "todo",
+            vault_accent_color=self._vault_accent_color,
+            known_tags=sorted({tag for tag, _count in config.fetch_task_tags()} |
+                              {tag for tag, _count in config.fetch_tag_summary()}))
+        if result is None:
+            return
+        self.refresh()
+        task = result["task"]
+        self._record_board_edit(result, f"New task · {task['text']}", before_order)
+        path = task["path"]
+        for cards in self.lists:
+            for row in range(cards.count()):
+                item = cards.item(row)
+                if item.data(Qt.UserRole)["id"] == task["id"]:
+                    cards.setCurrentItem(item, QItemSelectionModel.ClearAndSelect)
+                    cards.setFocus()
+                    cards.scrollToItem(item)
+                    self.scroll.ensureWidgetVisible(cards)
+                    self.statusBar().showMessage(f"Task created in {path_to_colon(path)}", 5000)
+                    return
+        self.statusBar().showMessage(
+            f"Task created in {path_to_colon(path)} · hidden by the current board filters", 6000)
 
     def edit_task(self, task: dict, *, focus_field=None):
         self._sync_appearance(force=True)
@@ -1749,6 +1972,7 @@ class TaskBoardWindow(QMainWindow):
         if not dialog.exec():
             return
         try:
+            before_order = list(self._order_keys)
             values = dialog.values()
             values.pop("destination", None)
             values.pop("action", None)
@@ -1757,10 +1981,8 @@ class TaskBoardWindow(QMainWindow):
                 TaskMutationTarget(task["path"], task["line"], task["text"], task["status"]),
                 **values,
             )
-            self._undo_receipt = result
-            self._undo_order = list(self._order_keys)
-            self.undo_button.setEnabled(True)
             self.refresh()
+            self._record_board_edit(result, f"Edit task · {values.get('text', task['text'])}", before_order)
         except (OSError, ValueError, files.FileAccessError) as exc:
             QMessageBox.warning(self, "Could not edit task", str(exc))
 
@@ -1780,14 +2002,18 @@ class TaskBoardWindow(QMainWindow):
             QMessageBox.warning(self, "Could not open page", str(exc))
 
 
-def launch(vault_root: Path) -> subprocess.Popen | None:
+def launch(vault_root: Path, *, filter_text: str | None = None) -> subprocess.Popen | None:
     root = vault_root.expanduser().resolve()
     if not root.is_dir():
         raise ValueError(f"Vault does not exist: {root}")
-    if activate_running_board():
+    activated = (activate_running_board() if filter_text is None else
+                 activate_running_board(filter_text=filter_text))
+    if activated:
         return None
     command = ([sys.executable, "--task-board", str(root)] if getattr(sys, "frozen", False)
                else [sys.executable, "-m", "sp.app.ui.task_board", str(root)])
+    if filter_text is not None:
+        command.extend(["--filter", filter_text])
     env = os.environ.copy()
     if not getattr(sys, "frozen", False):
         source_root = str(Path(__file__).resolve().parents[3])
@@ -1804,6 +2030,7 @@ def launch(vault_root: Path) -> subprocess.Popen | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="StillPoint Task Board")
     parser.add_argument("vault")
+    parser.add_argument("--filter", default=None, help="Initial tag or text filter")
     args = parser.parse_args(argv)
     vault_root = Path(args.vault).expanduser().resolve()
     if not vault_root.is_dir():
@@ -1814,12 +2041,13 @@ def main(argv: list[str] | None = None) -> int:
     from sp.app.gui_gc import install_gui_gc
     install_gui_gc(app)
     instance = TaskBoardInstance(app)
-    if not instance.claim():
+    if not instance.claim(filter_text=args.filter):
         return 0
     app.aboutToQuit.connect(instance.close)
     config.push_active_vault_context(str(vault_root))
-    window = TaskBoardWindow(vault_root)
+    window = TaskBoardWindow(vault_root, initial_filter=args.filter)
     instance.activated.connect(lambda: surface_board(window))
+    instance.filterRequested.connect(window.apply_launch_filter)
     window.show()
     try:
         return app.exec()

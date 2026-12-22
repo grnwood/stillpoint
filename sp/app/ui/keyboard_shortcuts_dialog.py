@@ -3,8 +3,8 @@ from html import escape
 import sys
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushButton, QTextBrowser, QVBoxLayout
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QTextBrowser, QVBoxLayout
 
 from sp.app import config
 
@@ -14,6 +14,7 @@ from .recording_hotkeys import recording_shortcuts
 from .screen_capture import ACTION_KEYS, TOOL_KEYS
 from .screen_capture_hotkeys import capture_hotkey
 from .shortcut_reference import shortcut_table_html
+from .task_board_shortcuts import BOARD_SHORTCUT_GROUPS
 
 
 # Each row is an action, its standard shortcut, and its vi navigation binding.
@@ -88,6 +89,8 @@ _GROUPS = {
         ("Top / bottom of document", "Ctrl+Home / Ctrl+End", "g / G"),
     ),
     "Tasks and calendar": (
+        ("Task list: undo / redo up to 10 edits", "Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z", "u / y"),
+        ("Task list: view edit history", "h", "h"),
         ("Toggle task completion", "F12", "Space"),
         ("Edit task", "Ctrl+Alt+E", "e"),
         ("Remove task markers", "Ctrl+Alt+R", "r"),
@@ -98,6 +101,7 @@ _GROUPS = {
         ("Focus headings or subpages", "", "/"),
         ("Return focus to calendar grid", "", "Esc"),
     ),
+    **BOARD_SHORTCUT_GROUPS,
     "Panels and display": (
         ("Command bar", "Ctrl+Shift+P / Alt+G" + (" / Meta+Shift+P" if sys.platform == "darwin" else ""), ""),
         ("Preferences", "Ctrl+.", ""),
@@ -179,7 +183,7 @@ def _global_shortcuts():
 
 
 class KeyboardShortcutsDialog(QDialog):
-    def __init__(self, parent, *, groups=None, title="Keyboard Shortcuts"):
+    def __init__(self, parent, *, groups=None, title="Keyboard Shortcuts", description=""):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setWindowModality(Qt.WindowModal)
@@ -204,6 +208,14 @@ class KeyboardShortcutsDialog(QDialog):
         close.clicked.connect(self.reject)
         header.addWidget(close)
         layout.addLayout(header)
+        context = QLabel(description or "Shortcuts apply to the named window or focused area. Text fields keep text-editing shortcuts.")
+        context.setWordWrap(True)
+        layout.addWidget(context)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Filter shortcuts by keyword or key…")
+        self.search_edit.setAccessibleName("Filter keyboard shortcuts")
+        self.search_edit.setClearButtonEnabled(True)
+        layout.addWidget(self.search_edit)
 
         sections = []
         if groups is None:
@@ -236,14 +248,30 @@ class KeyboardShortcutsDialog(QDialog):
         browser.document().setDocumentMargin(12)
         columns.addWidget(browser, 1)
 
-        tables = []
-        for index, (name, table_headings, rows, description) in enumerate(sections):
-            categories.addItem(name)
-            tables.append(
-                f"<h2><a name='section-{index}'></a>{escape(name)}</h2>"
-                + (f"<p>{escape(description)}</p>" if description else "")
-                + shortcut_table_html(browser.palette(), table_headings, rows)
-            )
-        browser.setHtml("".join(tables))
+        self._sections, self.categories, self.browser = sections, categories, browser
         categories.currentRowChanged.connect(lambda row: browser.scrollToAnchor(f"section-{row}"))
-        categories.setCurrentRow(0)
+        self.search_edit.textChanged.connect(self._filter_shortcuts)
+        self._filter_shortcuts("")
+        self._find_shortcut = QShortcut(QKeySequence(QKeySequence.Find), self)
+        self._find_shortcut.activated.connect(self.search_edit.setFocus)
+        self.search_edit.setFocus()
+
+    def _filter_shortcuts(self, query):
+        terms = query.casefold().split()
+        selected = self.categories.currentItem().text() if self.categories.currentItem() else None
+        self.categories.blockSignals(True)
+        self.categories.clear()
+        tables = []
+        for name, headings, rows, description in self._sections:
+            matches = [row for row in rows if all(term in (name + " " + " ".join(row)).casefold() for term in terms)]
+            if not matches:
+                continue
+            index = self.categories.count()
+            self.categories.addItem(name)
+            tables.append(f"<h2><a name='section-{index}'></a>{escape(name)}</h2>"
+                          + (f"<p>{escape(description)}</p>" if description else "")
+                          + shortcut_table_html(self.browser.palette(), headings, matches))
+        self.browser.setHtml("".join(tables) or f"<p>No shortcuts match ‘{escape(query)}’.</p>")
+        self.categories.blockSignals(False)
+        matching = self.categories.findItems(selected or "", Qt.MatchExactly)
+        self.categories.setCurrentItem(matching[0]) if matching else self.categories.setCurrentRow(0)

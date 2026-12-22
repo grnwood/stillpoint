@@ -205,6 +205,7 @@ _LOCAL_UI_TOKEN: Optional[str] = None
 _VAULTS_ROOT: Optional[str] = None
 _UI_QUICK_CAPTURE_HOOK = None
 _TASK_MUTATION_UNDO: dict[str, dict] = {}
+_TASK_MUTATION_REDO: dict[str, dict] = {}
 _TASK_MUTATION_UNDO_LOCK = threading.Lock()
 _EXCALIDRAW_OPEN_PAGE_REQUESTS: list[str] = []
 _EXCALIDRAW_OPEN_PAGE_LOCK = threading.Lock()
@@ -1232,6 +1233,17 @@ class TaskMutationTargetPayload(BaseModel):
     line: int
     expected_text: str
     expected_status: Literal["todo", "done"] = "todo"
+
+
+class TaskCreatePayload(BaseModel):
+    path: str
+    text: str
+    status: Literal["todo", "done"] = "todo"
+    priority: int = Field(default=0, ge=0, le=3)
+    tags: List[str] = Field(default_factory=list)
+    start: str = ""
+    due: str = ""
+    notes: str = ""
 
 
 class TaskMutationPayload(BaseModel):
@@ -5057,6 +5069,26 @@ def api_tasks(
     return {"items": [_serialize_task(task) for task in task_rows]}
 
 
+@app.post("/api/tasks/create")
+def api_create_task(payload: TaskCreatePayload, user: AuthModels.UserInfo = Depends(require_write_user)) -> dict:
+    from sp.app.task_creation import append_new_task
+
+    try:
+        result = append_new_task(_get_vault_root(), **payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileAccessError as exc:
+        _raise_file_http(400, "Task creation blocked", exc)
+    receipt = {"before": result.pop("before"), "after": result.pop("after")}
+    undo_id = uuid.uuid4().hex
+    with _TASK_MUTATION_UNDO_LOCK:
+        _TASK_MUTATION_UNDO[undo_id] = receipt
+        while len(_TASK_MUTATION_UNDO) > 100:
+            _TASK_MUTATION_UNDO.pop(next(iter(_TASK_MUTATION_UNDO)))
+    _clear_task_cache()
+    return {**result, "undo_id": undo_id}
+
+
 @app.post("/api/tasks/mutate")
 def api_mutate_tasks(
     payload: TaskMutationPayload,
@@ -5233,6 +5265,31 @@ def api_undo_task_mutation(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     with _TASK_MUTATION_UNDO_LOCK:
         _TASK_MUTATION_UNDO.pop(undo_id, None)
+        _TASK_MUTATION_REDO[undo_id] = receipt
+        while len(_TASK_MUTATION_REDO) > 100:
+            _TASK_MUTATION_REDO.pop(next(iter(_TASK_MUTATION_REDO)))
+    _clear_task_cache()
+    invalidate_triage_cache(_get_vault_root())
+    return result
+
+
+@app.post("/api/tasks/redo/{undo_id}")
+def api_redo_task_mutation(undo_id: str, user: AuthModels.UserInfo = Depends(require_write_user)) -> dict:
+    from sp.app.task_mutations import reverse_file_mutation
+
+    with _TASK_MUTATION_UNDO_LOCK:
+        receipt = _TASK_MUTATION_REDO.get(undo_id)
+    if not receipt:
+        raise HTTPException(status_code=404, detail="That task action can no longer be redone.")
+    try:
+        result = undo_file_mutation(_get_vault_root(), reverse_file_mutation(receipt))
+    except TaskConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    with _TASK_MUTATION_UNDO_LOCK:
+        _TASK_MUTATION_REDO.pop(undo_id, None)
+        _TASK_MUTATION_UNDO[undo_id] = receipt
+        while len(_TASK_MUTATION_UNDO) > 100:
+            _TASK_MUTATION_UNDO.pop(next(iter(_TASK_MUTATION_UNDO)))
     _clear_task_cache()
     invalidate_triage_cache(_get_vault_root())
     return result

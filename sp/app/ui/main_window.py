@@ -26119,6 +26119,9 @@ class MainWindow(QMainWindow):
         targets = [{"path": task["path"], "line": task["line"], "task": task}]
 
         def dispatch(command):
+            if command == "history":
+                panel._show_task_history(parent=parent)
+                return
             if prepare is not None:
                 if not prepare():
                     return
@@ -26128,13 +26131,17 @@ class MainWindow(QMainWindow):
                 if self._dirty_flag or self.editor.document().isModified():
                     QMessageBox.warning(self, "Task update blocked", "Save the page before changing this task.")
                     return
-            if command in ("edit", "tags", "move"):
+            if command == "new":
+                panel.create_task(task, parent=parent)
+            elif command in ("edit", "tags", "move"):
                 field = {"tags": "tags", "move": "destination"}.get(command)
                 panel.edit_task(task, focus_field=field, parent=parent, anchor_pos=anchor_pos)
             elif command in ("due", "start"):
                 panel._open_task_date_quick_menu(command, targets, anchor_pos, parent=parent)
             elif command == "undo":
                 panel._undo_last_mutation()
+            elif command == "redo":
+                panel._redo_last_mutation()
             else:
                 if command == "delete" and QMessageBox.question(
                     parent, "Delete task?", "Delete the selected task?",

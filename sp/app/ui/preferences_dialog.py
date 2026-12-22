@@ -42,6 +42,7 @@ from PySide6.QtGui import QFontDatabase, QFont, QKeySequence
 from PySide6.QtWidgets import QApplication
 
 from sp.app import config
+from sp.app.task_creation import new_task_page_path
 from .global_hotkey_edit import GlobalHotkeyEdit
 from sp.app.external_launch import open_path_in_system
 from sp.logging_flags import log_enabled
@@ -594,12 +595,33 @@ class PreferencesDialog(QDialog):
         self.task_boards_checkbox = QCheckBox("Use boards in Tasks")
         self.task_boards_checkbox.setChecked(config.load_task_boards_enabled())
         task_layout.addWidget(self.task_boards_checkbox)
-        task_layout.addWidget(QLabel("Board stage tags (space separated; Unsorted and Done are automatic):"))
+        self.task_board_settings = QWidget()
+        board_settings_layout = QVBoxLayout(self.task_board_settings)
+        board_settings_layout.setContentsMargins(24, 0, 0, 0)
+        board_settings_layout.addWidget(QLabel("Board stage tags (space separated; Unsorted and Done are automatic):"))
         self.task_board_stages_edit = QLineEdit(" ".join(config.load_task_board_stages()))
         self.task_board_stages_edit.setPlaceholderText("@stage_next @stage_doing @stage_blocked")
-        self.task_board_stages_edit.setEnabled(self.task_boards_checkbox.isChecked())
-        self.task_boards_checkbox.toggled.connect(self.task_board_stages_edit.setEnabled)
-        task_layout.addWidget(self.task_board_stages_edit)
+        board_settings_layout.addWidget(self.task_board_stages_edit)
+        new_task_row = QHBoxLayout()
+        new_task_row.addWidget(QLabel("Store new todos in:"))
+        self.task_board_new_task_page_combo = QComboBox()
+        self.task_board_new_task_page_combo.addItem("Today's journal page", "today")
+        self.task_board_new_task_page_combo.addItem("Custom page", "custom")
+        self.task_board_new_task_page_combo.setCurrentIndex(
+            1 if config.load_task_board_new_task_page_mode() == "custom" else 0)
+        new_task_row.addWidget(self.task_board_new_task_page_combo, 1)
+        board_settings_layout.addLayout(new_task_row)
+        self.task_board_new_task_custom_edit = QLineEdit(config.load_task_board_new_task_custom_page())
+        self.task_board_new_task_custom_edit.setPlaceholderText("Page name or :Colon:Path, e.g. :INBOX")
+        board_settings_layout.addWidget(self.task_board_new_task_custom_edit)
+        self.task_board_new_task_page_combo.currentIndexChanged.connect(self._update_task_board_custom_visibility)
+        self._update_task_board_custom_visibility()
+        board_task_help = QLabel("New tasks are appended at the bottom of the page, without a Tasks heading.")
+        board_task_help.setWordWrap(True)
+        board_settings_layout.addWidget(board_task_help)
+        task_layout.addWidget(self.task_board_settings)
+        self.task_board_settings.setVisible(self.task_boards_checkbox.isChecked())
+        self.task_boards_checkbox.toggled.connect(self.task_board_settings.setVisible)
         task_layout.addStretch(1)
 
         audio_layout = add_section("Audio")
@@ -1354,6 +1376,16 @@ class PreferencesDialog(QDialog):
         ):
             QMessageBox.warning(self, "Task Boards", "Enter distinct stage tags such as @stage_next @stage_doing @stage_blocked.")
             return
+        board_page_mode = self.task_board_new_task_page_combo.currentData()
+        if self.task_boards_checkbox.isChecked() and board_page_mode == "custom":
+            try:
+                if not self.task_board_new_task_custom_edit.text().strip():
+                    raise ValueError("Enter a page for new tasks, such as :INBOX.")
+                new_task_page_path(self.task_board_new_task_custom_edit.text())
+            except ValueError as exc:
+                QMessageBox.warning(self, "Task Boards", str(exc))
+                self.task_board_new_task_custom_edit.setFocus()
+                return
         if not self.screen_capture_preferences.save():
             return
         self.audio_preferences.save()
@@ -1457,6 +1489,8 @@ class PreferencesDialog(QDialog):
         config.save_agent_tool_settings({**settings, "tools": tools})
         config.save_non_actionable_task_tags(self.non_actionable_tags_edit.text())
         config.save_task_boards_enabled(self.task_boards_checkbox.isChecked())
+        config.save_task_board_new_task_page_mode(board_page_mode)
+        config.save_task_board_new_task_custom_page(self.task_board_new_task_custom_edit.text())
         if board_stages:
             config.save_task_board_stages(board_stages)
         config.save_show_task_start_date(self.show_task_start_checkbox.isChecked())
@@ -1592,6 +1626,10 @@ class PreferencesDialog(QDialog):
     def _update_quick_capture_custom_visibility(self) -> None:
         is_custom = self.quick_capture_page_combo.currentIndex() == 1
         self.quick_capture_custom_edit.setVisible(is_custom)
+
+    def _update_task_board_custom_visibility(self) -> None:
+        self.task_board_new_task_custom_edit.setVisible(
+            self.task_board_new_task_page_combo.currentData() == "custom")
 
     def _theme_dir(self) -> Path:
         return Path.home() / ".stillpoint" / "themes"

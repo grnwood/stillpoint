@@ -658,8 +658,9 @@ def test_column_sort_toggles_preserve_selection_and_manual_order(board_setup):
     board.refresh()
     cards = board.lists[1]
     doing = board.lists[2]
-    priority, dates, _ = cards.parentWidget().findChildren(QToolButton)
-    _, doing_dates, _ = doing.parentWidget().findChildren(QToolButton)
+    buttons = board._column_sort_buttons["stage:@stage_next"]
+    priority, dates = buttons["priority"], buttons["due"]
+    doing_dates = board._column_sort_buttons["stage:@stage_doing"]["due"]
     manual = config.load_task_board_order()
     cards.item(0).setSelected(True)
     cards.item(2).setSelected(True)
@@ -667,20 +668,25 @@ def test_column_sort_toggles_preserve_selection_and_manual_order(board_setup):
     priority.click()
     assert card_texts(cards) == ["First", "Third", "Second", "Fourth"]
     dates.click()
-    assert dates.text() == "Date ↑"
+    assert dates.text() == "Due ↑"
+    assert priority.text() == "!! off" and not priority.isChecked()
     assert card_texts(cards) == ["Third", "First", "Second", "Fourth"]
     dates.click()
-    assert dates.text() == "Date ↓"
+    assert dates.text() == "Due ↓"
     assert card_texts(cards) == ["First", "Third", "Second", "Fourth"]
     assert card_texts(doing) == ["Doing"]
     assert not doing_dates.isChecked()
     priority.click()
-    assert card_texts(cards) == ["Second", "First", "Third", "Fourth"]
+    assert card_texts(cards) == ["First", "Third", "Second", "Fourth"]
+    assert dates.text() == "Due off" and not dates.isChecked()
+    priority.click()
+    assert card_texts(cards) == ["Second", "Fourth", "First", "Third"]
     assert {item.text() for item in cards.selectedItems()} == {"First", "Third"}
-    dates.click()
-    assert not dates.isChecked()
+    priority.click()
+    assert not any(button.isChecked() for button in buttons.values())
     assert card_texts(cards) == ["First", "Second", "Third", "Fourth"]
     assert config.load_task_board_order() == manual
+    assert page.read_text() == content
 
 
 def test_saved_board_filter_restores_text_and_date_filters(board_setup, monkeypatch):
@@ -760,10 +766,7 @@ def test_column_date_filter_matches_selected_field_and_round_trips_in_preset(boa
         button for button in column.parentWidget().findChildren(QToolButton)
         if button.accessibleName().endswith("Filter by date field")
     )
-    sort_by_date = next(
-        button for button in column.parentWidget().findChildren(QToolButton)
-        if button.accessibleName().endswith("Sort by date")
-    )
+    sort_by_date = board._column_sort_buttons["stage:@stage_next"]["start"]
     all_dates, start_only, due_only = button.menu().actions()
 
     start_only.trigger()
@@ -1100,7 +1103,7 @@ def test_one_key_moves_to_adjacent_column(board_setup, qapp, right, left, modifi
     source.setFocus()
     source.setCurrentRow(0)
     qapp.processEvents()
-    for key, expected in ((right, 2), (right, 3), (left, 2), (left, 1), (left, 1), (right, 2)):
+    for key, expected in ((right, 2), (right, 3), (left, 2), (left, 1), (left, 0), (right, 1)):
         QTest.keyClick(qapp.focusWidget(), key, modifiers)
         qapp.processEvents()
         assert qapp.focusWidget() is board.lists[expected]
@@ -1111,7 +1114,7 @@ def test_one_key_moves_to_adjacent_column(board_setup, qapp, right, left, modifi
 
 @pytest.mark.parametrize("right,left", [(Qt.Key_L, Qt.Key_H), (Qt.Key_Right, Qt.Key_Left)])
 @pytest.mark.parametrize("modifiers", [Qt.NoModifier, Qt.KeypadModifier])
-def test_horizontal_card_navigation_skips_empty_columns(qtbot, qapp, right, left, modifiers):
+def test_horizontal_card_navigation_visits_empty_columns(qtbot, qapp, right, left, modifiers):
     from PySide6.QtWidgets import QMainWindow, QWidget, QHBoxLayout, QListWidgetItem
     board = QMainWindow()
     board.lists = []
@@ -1131,12 +1134,13 @@ def test_horizontal_card_navigation_skips_empty_columns(qtbot, qapp, right, left
     board.lists[0].setFocus()
     board.lists[0].setCurrentRow(0)
     qapp.processEvents()
-    for key, expected in ((right, 2), (right, 4), (right, 4), (left, 2), (left, 0), (left, 0)):
+    for key, expected in ((right, 1), (right, 2), (right, 3), (right, 4), (right, 4),
+                          (left, 3), (left, 2), (left, 1), (left, 0), (left, 0)):
         QTest.keyClick(qapp.focusWidget(), key, modifiers)
         qapp.processEvents()
         assert qapp.focusWidget() is board.lists[expected]
         selected = [(index, cards.row(item)) for index, cards in enumerate(board.lists) for item in cards.selectedItems()]
-        assert selected == [(expected, 0)]
+        assert selected == ([(expected, 0)] if board.lists[expected].count() else [])
 
 
 @pytest.mark.parametrize("key,modifiers", [(Qt.Key_L, Qt.NoModifier), (Qt.Key_Right, Qt.KeypadModifier)])

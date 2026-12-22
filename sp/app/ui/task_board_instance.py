@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import ctypes
+import json
 import sys
 from pathlib import Path
 
@@ -17,7 +18,7 @@ def board_instance_name() -> str:
     return "stillpoint-task-board-" + hashlib.sha256(profile.encode()).hexdigest()[:20]
 
 
-def activate_running_board(name: str | None = None, timeout_ms: int = 200) -> bool:
+def activate_running_board(name: str | None = None, timeout_ms: int = 200, *, filter_text: str | None = None) -> bool:
     socket = QLocalSocket()
     socket.connectToServer(name or board_instance_name())
     if not socket.waitForConnected(timeout_ms):
@@ -32,7 +33,9 @@ def activate_running_board(name: str | None = None, timeout_ms: int = 200) -> bo
             user32.AllowSetForegroundWindow.argtypes = [ctypes.c_uint32]
             user32.AllowSetForegroundWindow.restype = ctypes.c_int
             user32.AllowSetForegroundWindow(pid)
-    socket.write(b"activate\n")
+    payload = b"activate\n" if filter_text is None else (
+        json.dumps({"action": "activate", "filter": filter_text}).encode("utf-8") + b"\n")
+    socket.write(payload)
     delivered = not socket.bytesToWrite() or socket.waitForBytesWritten(timeout_ms)
     socket.disconnectFromServer()
     return delivered
@@ -40,6 +43,7 @@ def activate_running_board(name: str | None = None, timeout_ms: int = 200) -> bo
 
 class TaskBoardInstance(QObject):
     activated = Signal()
+    filterRequested = Signal(str)
 
     def __init__(self, parent=None, *, name=None, lock_path=None):
         super().__init__(parent)
@@ -50,7 +54,7 @@ class TaskBoardInstance(QObject):
         self.server.setSocketOptions(QLocalServer.UserAccessOption)
         self.server.newConnection.connect(self._accept)
 
-    def claim(self) -> bool:
+    def claim(self, *, filter_text: str | None = None) -> bool:
         if self.server.isListening():
             return True
         # Serializes startup too, so repeated clicks cannot create two boards
@@ -58,9 +62,9 @@ class TaskBoardInstance(QObject):
         if not self.lock.tryLock(0):
             if self.lock.error() != QLockFile.LockFailedError:
                 raise RuntimeError("Could not acquire the task board instance lock.")
-            activate_running_board(self.name)
+            activate_running_board(self.name, filter_text=filter_text)
             return False
-        if activate_running_board(self.name):
+        if activate_running_board(self.name, filter_text=filter_text):
             self.lock.unlock()
             return False
         QLocalServer.removeServer(self.name)
@@ -80,8 +84,18 @@ class TaskBoardInstance(QObject):
     def _read(self, socket):
         if not socket.canReadLine():
             return
-        if bytes(socket.readLine(128)).strip() == b"activate":
+        data = bytes(socket.readLine(65536)).strip()
+        if data == b"activate":
             self.activated.emit()
+        else:
+            try:
+                payload = json.loads(data)
+            except (ValueError, UnicodeError):
+                payload = None
+            if isinstance(payload, dict) and payload.get("action") == "activate":
+                if isinstance(payload.get("filter"), str):
+                    self.filterRequested.emit(payload["filter"])
+                self.activated.emit()
         socket.disconnectFromServer()
 
     def close(self):

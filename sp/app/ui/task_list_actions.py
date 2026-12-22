@@ -7,17 +7,21 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QPoint, QRect
+from PySide6.QtCore import QEvent, Qt, QPoint, QRect
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMenu, QMessageBox
 
 from sp.app import config
-from sp.app.task_mutations import TaskMutationTarget, task_editor_notes
+from sp.app.task_mutations import TaskMutationTarget, task_editor_notes, undo_file_mutation, reverse_file_mutation
+from sp.app.task_history import TaskEdit, TaskEditHistory
 from sp.app.task_hierarchy import task_ancestors_from_content
 from sp.logging_flags import log_enabled
 from .keyboard_shortcuts import shortcut_hint, vi_navigation_sequences, is_vi_navigation_chord
 from .shortcut_reference import shortcut_table_html
 from .task_quick_editor import TaskQuickEditor
+from .new_task_dialog import open_new_task_dialog
+from .task_history_dialog import show_task_history
+from .path_utils import path_to_colon
 
 TASK_MUTATION_GRACE_MS = 650
 
@@ -70,11 +74,128 @@ class TaskDateQuickMenu(QMenu):
 
 
 class TaskListActionsMixin:
+    def _claim_task_history_shortcut(self, watched, event):
+        view = getattr(self, "task_tree", None)
+        if event.type() != QEvent.ShortcutOverride or view is None or watched not in (view, view.viewport()):
+            return False
+        modifiers = event.modifiers() & ~Qt.KeypadModifier
+        if ((event.key() in (Qt.Key_Z, Qt.Key_Y) and modifiers in (Qt.ControlModifier, Qt.MetaModifier))
+                or (event.key() == Qt.Key_Z and modifiers in (
+                    Qt.ControlModifier | Qt.ShiftModifier, Qt.MetaModifier | Qt.ShiftModifier))):
+            event.accept()
+            return True
+        return False
+
+    def _task_edit_history(self):
+        scope = (str(self.vault_root or config.get_active_vault() or ""),
+                 str(config.get_active_vault() or ""))
+        if getattr(self, "_task_history_scope", None) != scope:
+            if hasattr(self, "_task_history_scope"):
+                self._last_undo_id = self._last_undo_receipt = None
+            self._task_history_scope = scope
+            self._task_history = TaskEditHistory()
+        return self._task_history
+
+    def _sync_task_undo_fields(self):
+        entry = self._task_edit_history().pending()
+        self._last_undo_id = entry.undo_id if entry else None
+        self._last_undo_receipt = entry.receipt if entry else None
+        dialog = getattr(self, "_task_history_dialog", None)
+        if dialog is not None:
+            dialog.update_history(self._task_edit_history())
+
+    def _record_task_edit(self, tasks, changes, *, paths=None, description=None):
+        if not self._last_undo_id and not self._last_undo_receipt:
+            self._sync_task_undo_fields()
+            return
+        if description is None:
+            if changes.get("delete"):
+                action = "Delete task"
+            elif changes.get("remove_indicators"):
+                action = "Remove task indicators"
+            elif changes.get("status") and any(task.get("status") != changes["status"] for task in tasks):
+                action = "Complete" if changes["status"] == "done" else "Reopen"
+            else:
+                fields = [name for key, name in (("text", "task"), ("notes", "notes"), ("priority", "priority"),
+                          ("tags", "tags"), ("start", "start date"), ("due", "due date"),
+                          ("destination", "destination")) if key in changes]
+                action = "Edit " + ", ".join(fields) if fields else "Task change"
+            title = str(changes.get("text") or (tasks[0] if tasks else {}).get("text") or "Task")
+            description = action + " · " + title + (f" (+{len(tasks)-1} more)" if len(tasks) > 1 else "")
+        receipt = self._last_undo_receipt
+        entry = TaskEdit(description, list(paths or (receipt or {}).get("after") or
+                                          dict.fromkeys(task.get("path", "") for task in tasks)),
+                         undo_id=self._last_undo_id, receipt=receipt)
+        self._task_edit_history().record(entry)
+        self._sync_task_undo_fields()
+
+    def _navigate_task_history(self, redo=False):
+        history = self._task_edit_history()
+        if not history.entries and (self._last_undo_id or self._last_undo_receipt):
+            self._record_task_edit([], {}, description="Task change")
+        entry = history.pending(redo)
+        if entry is None:
+            return
+        try:
+            self.taskDatesWillApply.emit(entry.paths)
+            if hasattr(self, "_prepare_list_focus_restore"):
+                self._prepare_list_focus_restore()
+            else:
+                self._pending_task_position = self._capture_task_position()
+            if entry.undo_id and self._http_client:
+                action = "redo" if redo else "undo"
+                response = self._http_client.post(f"/api/tasks/{action}/{entry.undo_id}")
+                response.raise_for_status()
+                result = response.json()
+            else:
+                vault = self.vault_root or config.get_active_vault()
+                if not vault or entry.receipt is None:
+                    return
+                receipt = reverse_file_mutation(entry.receipt) if redo else entry.receipt
+                result = undo_file_mutation(Path(vault), receipt)
+                from sp.app.capture_triage import invalidate_triage_cache
+                invalidate_triage_cache(Path(vault))
+            history.moved(redo)
+            self._sync_task_undo_fields()
+            self._mutation_refresh_timer.stop()
+            self._mutation_grace_active = False
+            self.taskDatesApplied.emit(list(result.get("paths") or entry.paths))
+            if hasattr(self, "_invalidate_api_task_requests"):
+                self._invalidate_api_task_requests()
+                self._last_refresh_signature = None
+                self._refresh_tasks()
+            else:
+                self.refresh_tasks()
+                self.tasksUpdated.emit()
+            if hasattr(self, "statusRequested"):
+                self.statusRequested.emit("Task change redone." if redo else "Task change undone.", 4000)
+        except Exception as exc:
+            if hasattr(self, "_restore_list_focus_after_mutation"):
+                self._restore_list_focus_after_mutation = False
+                self._mutation_focus_task_id = None
+            self._show_mutation_error(exc)
+
+    def _undo_last_mutation(self):
+        self._navigate_task_history()
+
+    def _redo_last_mutation(self):
+        self._navigate_task_history(redo=True)
+
+    def _show_task_history(self, *, parent=None):
+        show_task_history(self, self._task_edit_history(), parent=parent)
+
     def _handle_task_command_key(self, event) -> bool:
         key = event.key()
         mods = event.modifiers() & ~Qt.KeypadModifier
-        if key == Qt.Key_Z and mods == Qt.ControlModifier:
+        if key == Qt.Key_Z and mods in (Qt.ControlModifier, Qt.MetaModifier):
             self._undo_last_mutation()
+        elif ((key == Qt.Key_Y and mods in (Qt.ControlModifier, Qt.MetaModifier)) or
+              (key == Qt.Key_Z and mods in (Qt.ControlModifier | Qt.ShiftModifier, Qt.MetaModifier | Qt.ShiftModifier))):
+            self._redo_last_mutation()
+        elif not mods and key in (Qt.Key_U, Qt.Key_Y) and self._is_vi_mode():
+            self._undo_last_mutation() if key == Qt.Key_U else self._redo_last_mutation()
+        elif not mods and key == Qt.Key_H and not self._triage_mode:
+            self._show_task_history()
         elif key == Qt.Key_G and mods == Qt.NoModifier and self._is_vi_mode() and not self._triage_mode:
             current = self._current_row_data()
             if current and current.get("path") and not event.isAutoRepeat():
@@ -192,6 +313,32 @@ class TaskListActionsMixin:
     def _open_task_source_page(self, task: dict) -> None:
         self._mark_activation_source("keyboard")
         self.taskActivated.emit(str(task["path"]), int(task.get("line") or 1))
+
+    def create_task(self, task=None, *, parent=None):
+        client = self._http_client
+        result = open_new_task_dialog(parent or self, root=self.vault_root or config.get_active_vault(),
+            tags=(task or {}).get("tags") or [], known_tags=self._known_tags_for_editor(),
+            vi_mode=self._is_vi_mode(), vault_accent_color=self._vault_accent_color,
+            prepare=lambda path: self.taskDatesWillApply.emit([path]),
+            api_get=client.get if client else None,
+            api_post=(lambda path, payload: client.post(path, json=payload)) if client else None)
+        if result is None:
+            return False
+        self._last_undo_id = result.get("undo_id")
+        self._last_undo_receipt = None if client else result
+        self._record_task_edit([result["task"]], {}, paths=result["paths"],
+                               description="New task · " + result["task"]["text"])
+        self.taskDatesApplied.emit(result["paths"])
+        if hasattr(self, "_invalidate_api_task_requests"):
+            self._invalidate_api_task_requests(preserve_cached=True)
+            self._last_refresh_signature = None
+            self._refresh_tasks()
+        else:
+            self.refresh_tasks()
+            self.tasksUpdated.emit()
+        if hasattr(self, "statusRequested"):
+            self.statusRequested.emit(f"Task created in {path_to_colon(result['task']['path'])}", 5000)
+        return True
 
     def _known_tags_for_editor(self) -> list[str]:
         """Return vault-wide known tags rather than only tags visible in the Tasks filter."""
@@ -328,7 +475,9 @@ class TaskListActionsMixin:
                     ("T", "Edit tags"),
                     ("R", "Remove task indicators"),
                     ("Delete", "Delete after confirmation"),
-                    ("Ctrl+Z", "Undo last task change"),
+                    ("Ctrl+Z / u in vi mode", "Undo task edits (up to 10)"),
+                    ("Ctrl+Y / Ctrl+Shift+Z / y in vi mode", "Redo task edits"),
+                    ("h", "View task edit history (read only)"),
                 ],
                 "Schedule tasks": [
                     ("D / S", "Edit due date / start date"),
@@ -398,11 +547,13 @@ class TaskListActionsMixin:
                 rect = row
         return QRect(viewport.mapToGlobal(rect.topLeft()), rect.size())
 
-    def _build_task_context_menu(self, targets: list[dict], *, dispatch=None) -> QMenu:
+    def _build_task_context_menu(self, targets: list[dict], *, dispatch=None, source_task=None) -> QMenu:
         """Build shared task actions; editor callers dispatch against their source line."""
         from .task_context_menu import build_task_context_menu
 
+        seed = source_task if source_task is not None else (targets[0].get("task") or {}) if targets else None
         callbacks = {
+            "new": lambda: self.create_task(seed),
             "complete": lambda: self._set_tasks_completed(targets, True),
             "reopen": lambda: self._set_tasks_completed(targets, False),
             "edit": self._open_task_editor,
@@ -412,8 +563,12 @@ class TaskListActionsMixin:
             "remove_indicators": self._remove_selected_task_indicators,
             "delete": self._delete_selected_tasks,
             "undo": self._undo_last_mutation,
+            "redo": self._redo_last_mutation,
+            "history": self._show_task_history,
         }
+        history = self._task_edit_history()
         return build_task_context_menu(
             self, targets, dispatch if dispatch is not None else lambda command: callbacks[command](),
             undo_available=bool(self._last_undo_id or self._last_undo_receipt), theme_anchor=self.task_tree,
+            redo_available=history.pending(redo=True) is not None, history_available=True,
         )

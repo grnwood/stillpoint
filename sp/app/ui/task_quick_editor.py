@@ -144,6 +144,7 @@ class TaskQuickEditor(QDialog):
         destination_required: bool = False,
         dialog_title: Optional[str] = None,
         open_page: Optional[Callable[[dict], None]] = None,
+        new_task: bool = False,
     ) -> None:
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.item = dict(item)
@@ -174,14 +175,14 @@ class TaskQuickEditor(QDialog):
             palette.setColor(role, QColor(color))
         self.setPalette(palette)
         self._apply_focus_style()
-        self.setWindowTitle(dialog_title or ("Process Capture" if triage else "Edit Task"))
+        self.setWindowTitle(dialog_title or ("Process Capture" if triage else "New Task" if new_task else "Edit Task"))
         self.setModal(True)
         self.resize(620, 590)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(10)
-        header = QLabel("▸ CAPTURE // PROCESS" if triage else "▸ TASK // EDIT")
+        header = QLabel("▸ CAPTURE // PROCESS" if triage else "▸ TASK // NEW" if new_task else "▸ TASK // EDIT")
         header.setObjectName("taskInspectorHeader")
         header_row = QHBoxLayout()
         header_row.addWidget(header)
@@ -190,6 +191,16 @@ class TaskQuickEditor(QDialog):
         self.urgency_badge.setObjectName("taskUrgencyBadge")
         self.urgency_badge.setAccessibleName("Task urgency and priority")
         header_row.addWidget(self.urgency_badge)
+        self.close_button = QToolButton(self)
+        self.close_button.setObjectName("taskEditorClose")
+        self.close_button.setText("×")
+        self.close_button.setAccessibleName("Close task editor")
+        self.close_button.setToolTip("Close task editor")
+        self.close_button.setCursor(Qt.PointingHandCursor)
+        self.close_button.setFocusPolicy(Qt.NoFocus)
+        self.close_button.setFixedSize(28, 24)
+        self.close_button.clicked.connect(self.reject)
+        header_row.addWidget(self.close_button)
         layout.addLayout(header_row)
         self.font_zoom_out = QToolButton(self)
         self.font_zoom_in = QToolButton(self)
@@ -515,7 +526,7 @@ class TaskQuickEditor(QDialog):
         }
 
         if self._vi_mode and not self.triage:
-            self._set_task_vi_edit_mode(False)
+            self._set_task_vi_edit_mode(bool(new_task))
             self._set_task_vi_edit_mode(False, editor=self.notes_edit)
 
         focus_map = {
@@ -629,6 +640,11 @@ class TaskQuickEditor(QDialog):
                 border: 2px solid {inspector.DIVIDER}; border-radius: 4px; padding: 6px 12px;
             }}
             QDialog#taskQuickEditor QPushButton:hover, QDialog#taskQuickEditor QToolButton:hover {{ border-color: {inspector.ACCENT}; }}
+            QDialog#taskQuickEditor QToolButton#taskEditorClose {{
+                color: {inspector.ERROR}; background: transparent; border: 1px solid transparent;
+                font-size: 22px; font-weight: bold; padding: 0 5px;
+            }}
+            QDialog#taskQuickEditor QToolButton#taskEditorClose:hover {{ border-color: {inspector.ERROR}; }}
             QDialog#taskQuickEditor QToolButton#taskCompletionCheckbox {{
                 background: transparent; border: 1px solid transparent; border-radius: 3px;
                 padding: 0; font-size: 18px; color: {task_checkbox_color(inspector.BACKGROUND)};

@@ -6,6 +6,31 @@ import pytest
 from sp.app.ui import keyboard_shortcuts
 
 
+def test_shortcut_search_filters_rows_and_categories_and_restores_all(qtbot):
+    from sp.app.ui.keyboard_shortcuts_dialog import KeyboardShortcutsDialog
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    dialog = KeyboardShortcutsDialog(window, groups={
+        "Pages": [("Save page", "Ctrl+S", ""), ("Open page", "Ctrl+O", "")],
+        "Tasks": [("Complete task", "Space", "Space"), ("Task history", "h", "h")],
+    })
+    qtbot.addWidget(dialog)
+    dialog.search_edit.setText("TASK complete")
+    assert dialog.categories.count() == 1
+    assert dialog.categories.item(0).text() == "Tasks"
+    assert "Complete task" in dialog.browser.toPlainText()
+    assert "Task history" not in dialog.browser.toPlainText()
+    assert "Save page" not in dialog.browser.toPlainText()
+    dialog.search_edit.setText("Space")
+    assert "Complete task" in dialog.browser.toPlainText()
+    dialog.search_edit.setText("<unmatched>")
+    assert dialog.categories.count() == 0
+    assert "No shortcuts match" in dialog.browser.toPlainText()
+    dialog.search_edit.clear()
+    assert dialog.categories.count() == 2
+    assert "Save page" in dialog.browser.toPlainText()
+
+
 @pytest.mark.parametrize("system,modifier,alternate", [("Darwin", "Cmd", "Option"), ("Windows", "Ctrl", "Alt"), ("Linux", "Ctrl", "Alt")])
 def test_shortcut_hints_use_platform_names_without_changing_physical_control(monkeypatch, system, modifier, alternate):
     monkeypatch.setattr(keyboard_shortcuts.platform, "system", lambda: system)

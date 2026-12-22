@@ -73,7 +73,7 @@ from .task_style import (
 from .task_list_actions import TaskListActionsMixin, TaskDateQuickMenu, _shortcut_table_html, TASK_MUTATION_GRACE_MS
 from .task_quick_editor import TaskQuickEditor
 from sp.app.capture_triage import list_triage_items, process_triage_item
-from sp.app.task_mutations import TaskMutationTarget, mutate_task, undo_file_mutation
+from sp.app.task_mutations import TaskMutationTarget, mutate_task
 
 TAG_PATTERN = re.compile(r"(?<![\w.+-])@([A-Za-z0-9_]+)")
 TAG_PREFIX_PATTERN = re.compile(r"(?<![\w.+-])@[\w_]*$")
@@ -2527,6 +2527,7 @@ class TaskPanel(TaskListActionsMixin, QWidget):
                     receipt["after"].update(result.get("after") or {})
                 self._last_undo_receipt = receipt if receipt["before"] else None
                 self._last_undo_id = None
+            self._record_task_edit(tasks, optimistic_changes, paths=changed_paths)
             self._invalidate_api_task_requests(preserve_cached=True)
             self._last_refresh_signature = None
             self._schedule_mutation_refresh(completion_only=not removed_stale and optimistic_changes == {"status": "done"})
@@ -2647,6 +2648,8 @@ class TaskPanel(TaskListActionsMixin, QWidget):
                 }
                 self._last_undo_id = None
             changed_paths = list(result.get("paths") or paths)
+            self._record_task_edit([capture], {}, paths=changed_paths,
+                                   description="Process capture · " + str(capture.get("text") or "Capture"))
             self._advance_after_refresh = dialog.save_and_next
             self._invalidate_api_task_requests()
             self._last_refresh_signature = None
@@ -2688,39 +2691,12 @@ class TaskPanel(TaskListActionsMixin, QWidget):
 
 
     def _undo_last_mutation(self) -> None:
-        if not self._last_undo_id and not self._last_undo_receipt:
-            return
-        self._prepare_list_focus_restore()
-        try:
-            if self._http_client and self._last_undo_id:
-                response = self._http_client.post(f"/api/tasks/undo/{self._last_undo_id}")
-                response.raise_for_status()
-                result = response.json()
-            else:
-                vault = self.vault_root or config.get_active_vault()
-                if not vault or not self._last_undo_receipt:
-                    return
-                result = undo_file_mutation(Path(vault), self._last_undo_receipt)
-            self._last_undo_id = None
-            self._last_undo_receipt = None
-            if not self._http_client:
-                from sp.app.capture_triage import invalidate_triage_cache
-
-                invalidate_triage_cache(Path(vault))
-            paths = list(result.get("paths") or [])
-            if paths:
-                self.taskDatesApplied.emit(paths)
-            self.statusRequested.emit("Task change undone.", 4000)
-            self._invalidate_api_task_requests()
-            self._last_refresh_signature = None
-            self._refresh_tasks()
-        except Exception as exc:
-            self._restore_list_focus_after_mutation = False
-            self._mutation_focus_task_id = None
-            self._show_mutation_error(exc)
+        super()._undo_last_mutation()
 
 
     def eventFilter(self, obj, event):
+        if self._claim_task_history_shortcut(obj, event):
+            return True
         if getattr(self, "tag_list", None):
             viewport = self.tag_list.viewport()
             if obj is viewport and event.type() == QEvent.MouseButtonRelease:
@@ -3580,7 +3556,8 @@ class TaskPanel(TaskListActionsMixin, QWidget):
             return
         try:
             from .task_board import launch
-            launch(Path(vault))
+            tags = " ".join("@" + tag.lstrip("@") for tag in sorted(self.active_tags, key=str.casefold))
+            launch(Path(vault), filter_text=tags)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Could not open Task Board", str(exc))
 
@@ -4065,7 +4042,7 @@ class TaskPanel(TaskListActionsMixin, QWidget):
         targets = self._collect_task_targets()
         if not targets:
             return
-        menu = self._build_task_context_menu(targets)
+        menu = self._build_task_context_menu(targets, source_task=task)
         if menu.actions():
             menu.exec(self.task_tree.viewport().mapToGlobal(pos))
 

@@ -101,7 +101,7 @@ def test_done_visibility_is_saved_and_restored_per_vault(board_vault, qtbot, vis
         config.reset_active_vault_context(token)
 
 
-def test_hidden_done_is_not_a_keyboard_move_destination(board_vault, qtbot):
+def test_keyboard_move_to_hidden_done_completes_with_feedback_and_keeps_column_focus(board_vault, qtbot):
     board = TaskBoardWindow(board_vault)
     qtbot.addWidget(board)
     task_id = board.lists[1].item(0).data(Qt.UserRole)["id"]
@@ -109,8 +109,91 @@ def test_hidden_done_is_not_a_keyboard_move_destination(board_vault, qtbot):
     cards = board.lists[2]
     cards.setFocus()
     QTest.keyClick(cards, Qt.Key_Right, Qt.ControlModifier | Qt.ShiftModifier)
+    assert task_id not in board.tasks
+    assert cards.count() == 0 and cards.hasFocus()
+    assert board.lists[-1].isHidden() and not board.lists[-1].count()
+    assert board._done_feedback is not None
+    assert board._done_feedback.title.text() == "✓ Moved to Done"
+    board.undo_move()
     assert board.tasks[task_id]["status"] == "todo"
     assert cards.count() == 1
+    assert board._done_feedback is None
+
+
+@pytest.mark.parametrize("key", [Qt.Key_Right, Qt.Key_L])
+@pytest.mark.parametrize("primary", [Qt.ControlModifier, Qt.MetaModifier])
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("show_done", [False, True])
+def test_keyboard_completion_animates_single_and_group_moves_and_supports_one_undo(
+        board_vault, qtbot, key, primary, count, show_done):
+    from PySide6.QtCore import QAbstractAnimation
+    board = TaskBoardWindow(board_vault)
+    qtbot.addWidget(board)
+    board.show_done.setChecked(show_done)
+    task_ids = [board.lists[1].item(row).data(Qt.UserRole)["id"] for row in range(count)]
+    assert board.move_tasks(task_ids, 2)
+    source = board.lists[2]
+    source.setCurrentRow(0)
+    source.setFocus()
+    if count == 2:
+        QTest.keyClick(source, Qt.Key_Down, Qt.ShiftModifier)
+    page = board_vault / "Open/Open.md"
+    before = page.read_text()
+    QTest.keyClick(source, key, primary | Qt.ShiftModifier | Qt.KeypadModifier)
+    feedback = board._done_feedback
+    assert feedback is not None and feedback.isVisible()
+    assert feedback.animations.state() == QAbstractAnimation.Running
+    assert feedback.ghost is not None
+    assert feedback.testAttribute(Qt.WA_TransparentForMouseEvents)
+    assert feedback.title.text() == ("✓ Moved to Done" if count == 1 else "✓ 2 tasks moved to Done")
+    assert page.read_text().count("- [x]") == count
+    if show_done:
+        assert board.lists[-1].hasFocus()
+        assert {item.data(Qt.UserRole)["id"] for item in board.lists[-1].selectedItems()} == set(task_ids)
+    else:
+        assert source.hasFocus() and board._last_board_lane == 2
+        assert not board.lists[-1].count()
+        assert all(task_id not in board.tasks for task_id in task_ids)
+    board.undo_move()
+    assert page.read_text() == before
+    assert board._done_feedback is None
+    assert all(board.tasks[task_id]["status"] == "todo" for task_id in task_ids)
+
+
+def test_done_animation_finishes_without_taking_keyboard_focus(board_vault, qtbot):
+    from sp.app.ui.task_done_feedback import TaskDoneFeedback
+    board = TaskBoardWindow(board_vault)
+    qtbot.addWidget(board)
+    task_id = board.lists[1].item(0).data(Qt.UserRole)["id"]
+    board.move_task(task_id, 2)
+    source = board.lists[2]
+    source.setFocus()
+    QTest.keyClick(source, Qt.Key_L, Qt.ControlModifier | Qt.ShiftModifier)
+    assert board._done_feedback is not None
+    QTest.qWait(1400)
+    assert board._done_feedback is None
+    assert source.hasFocus()
+    assert not board.findChildren(TaskDoneFeedback)
+
+
+def test_failed_keyboard_completion_does_not_animate_success(board_vault, qtbot, monkeypatch):
+    from sp.app.ui import task_board
+    board = TaskBoardWindow(board_vault)
+    qtbot.addWidget(board)
+    task_id = board.lists[1].item(0).data(Qt.UserRole)["id"]
+    board.move_task(task_id, 2)
+    source = board.lists[2]
+    source.setFocus()
+    before = (board_vault / "Open/Open.md").read_text()
+    errors = []
+    def fail(*args, **kwargs):
+        raise task_board.TaskConflictError("Task changed")
+    monkeypatch.setattr(task_board, "mutate_task", fail)
+    monkeypatch.setattr(task_board.QMessageBox, "warning", lambda *args: errors.append(args[-1]))
+    QTest.keyClick(source, Qt.Key_Right, Qt.ControlModifier | Qt.ShiftModifier)
+    assert errors == ["Task changed"]
+    assert board._done_feedback is None
+    assert (board_vault / "Open/Open.md").read_text() == before
 
 
 def test_completing_with_done_hidden_removes_card_and_undo_restores_it(board_vault, qtbot):

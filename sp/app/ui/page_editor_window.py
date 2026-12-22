@@ -446,7 +446,9 @@ class PageEditorWindow(QMainWindow):
         def dispatch(command):
             if not self._prepare_task_action():
                 return
-            if command in ("edit", "tags"):
+            if command == "new":
+                self._create_task_from_page_editor(task)
+            elif command in ("edit", "tags"):
                 self._edit_task_from_page_editor(
                     block_number, anchor_pos,
                     focus_field={"tags": "tags"}.get(command),
@@ -471,6 +473,29 @@ class PageEditorWindow(QMainWindow):
             self, [{"task": task}], dispatch, undo_available=bool(self._task_undo_id),
             theme_anchor=self.editor,
         )
+
+    def _create_task_from_page_editor(self, task):
+        from .new_task_dialog import open_new_task_dialog
+
+        result = open_new_task_dialog(self, tags=task.get("tags") or [],
+            known_tags=self._task_editor_known_tags(), vi_mode=bool(self._vi_enabled),
+            vault_accent_color=getattr(self, "_vault_accent_color", None),
+            prepare=lambda path: self._prepare_task_action(),
+            api_get=self._api_get, api_post=self._api_post)
+        if result is None:
+            return
+        self._task_undo_id = result.get("undo_id")
+        self._task_creation_paths = list(result["paths"])
+        self._task_status_undo = None
+        self._task_status_undo_content = None
+        if self._source_path in result["paths"]:
+            self._load_content()
+        for path in result["paths"]:
+            try:
+                self._open_in_main(path, force=True, refresh_only=True)
+            except Exception:
+                pass
+        self.statusBar().showMessage(f"Task created in {path_to_colon(result['task']['path'])}", 5000)
 
     def _show_task_date_menu(self, task: dict, role: str, anchor_pos) -> None:
         from .task_panel import TaskDateQuickMenu, TaskPanel
@@ -540,6 +565,7 @@ class PageEditorWindow(QMainWindow):
             return False
         self._task_undo_id = result.get("undo_id")
         status_only = set(changes) == {"status"}
+        self._task_creation_paths = []
         self._task_status_undo = (task["line"] - 1, task["status"]) if status_only else None
         self._task_status_undo_content = (
             self._saved_disk_content if self._saved_disk_content is not None else self._last_saved_content
@@ -564,6 +590,13 @@ class PageEditorWindow(QMainWindow):
         self._task_status_undo = None
         self._task_status_undo_content = None
         self._finish_task_action(inline_status=previous_status, persisted_content=previous_content)
+        for path in getattr(self, "_task_creation_paths", []):
+            if path != self._source_path:
+                try:
+                    self._open_in_main(path, force=True, refresh_only=True)
+                except Exception:
+                    pass
+        self._task_creation_paths = []
 
     def _edit_task_from_page_editor(self, block_number: int, anchor_pos, *, focus_field=None) -> None:
         """Edit one task using state and network ownership local to this window."""

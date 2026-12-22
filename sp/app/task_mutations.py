@@ -352,6 +352,15 @@ def mutate_task(
     }
 
 
+def reverse_file_mutation(receipt: dict) -> dict:
+    """Reverse a receipt so the same conflict checks can safely redo a change."""
+    return {"before": dict(receipt.get("after") or {}), "after": dict(receipt.get("before") or {}),
+            "attachment_moves": [dict(move, source=move["destination"], destination=move["source"],
+                                      source_page=move.get("destination_page", ""),
+                                      destination_page=move.get("source_page", ""))
+                                 for move in reversed(receipt.get("attachment_moves") or [])]}
+
+
 def undo_file_mutation(vault_root: Path, receipt: dict) -> dict:
     before = dict(receipt.get("before") or {})
     after = dict(receipt.get("after") or {})

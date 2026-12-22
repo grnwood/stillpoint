@@ -74,7 +74,7 @@ from .date_insert_dialog import DateInsertDialog, journal_day_file_days, journal
 from .screen_positioning import popup_available_geometry, clamp_popup_top_left
 from .task_tag_filter import TaskTagFilterDialog, normalized_tags
 from .task_list_actions import TaskListActionsMixin, TaskDateQuickMenu, TASK_MUTATION_GRACE_MS
-from sp.app.task_mutations import TaskMutationTarget, mutate_task, undo_file_mutation
+from sp.app.task_mutations import TaskMutationTarget, mutate_task
 
 
 PATH_ROLE = Qt.UserRole + 1
@@ -3239,6 +3239,8 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         return True
 
     def eventFilter(self, obj, event):  # type: ignore[override]
+        if self._claim_task_history_shortcut(obj, event):
+            return True
         if event.type() in (QEvent.Resize, QEvent.Show):
             if obj is getattr(self, "calendar_row", None):
                 self._single_shot_ui(0, self._update_calendar_layout)
@@ -5205,7 +5207,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
         targets = self._collect_task_date_targets()
         if not targets:
             return
-        menu = self._build_task_context_menu(targets)
+        menu = self._build_task_context_menu(targets, source_task=task)
         if menu.actions():
             menu.exec(self.tasks_due_list.viewport().mapToGlobal(pos))
 
@@ -5327,6 +5329,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
                     receipt["after"].update(result.get("after") or {})
                 self._last_undo_receipt = receipt if receipt["before"] else None
                 self._last_undo_id = None
+            self._record_task_edit(tasks, changes, paths=paths)
             self._mutation_grace_active = True
             self.tasks_due_list.setSortingEnabled(False)
             self._mutation_refresh_timer.start()
@@ -5374,23 +5377,7 @@ class CalendarPanel(TaskListActionsMixin, QWidget):
             self.tasks_due_list.setFocus(Qt.OtherFocusReason)
 
     def _undo_last_mutation(self):
-        if not self._last_undo_id and not self._last_undo_receipt:
-            return
-        try:
-            if self.http and self._last_undo_id:
-                response = self.http.post(f"/api/tasks/undo/{self._last_undo_id}")
-                response.raise_for_status()
-                result = response.json()
-            else:
-                result = undo_file_mutation(Path(self.vault_root), self._last_undo_receipt)
-            self._last_undo_id = None
-            self._last_undo_receipt = None
-            self._pending_task_position = self._capture_task_position()
-            self.taskDatesApplied.emit(result.get("paths") or [])
-            self.refresh_tasks()
-            self.tasksUpdated.emit()
-        except Exception as exc:
-            self._show_mutation_error(exc)
+        super()._undo_last_mutation()
 
     def _restore_expanded_paths(self, root: QTreeWidgetItem, expanded_paths: set[str]) -> None:
         def _walk(item: QTreeWidgetItem) -> None:

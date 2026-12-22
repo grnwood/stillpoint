@@ -48,6 +48,27 @@ def test_activation_arriving_during_startup_is_delivered_after_window_exists(qap
         owner.close()
 
 
+def test_selected_tags_arriving_at_startup_and_reopening_are_delivered(qapp, tmp_path):
+    name = "stillpoint-board-test-" + uuid.uuid4().hex
+    owner = TaskBoardInstance(name=name, lock_path=tmp_path / "board.lock")
+    contender = TaskBoardInstance(name=name, lock_path=tmp_path / "board.lock")
+    try:
+        assert owner.claim()
+        assert activate_running_board(name, filter_text="@alpha @beta")
+        filters = []
+        owner.filterRequested.connect(filters.append)
+        for _ in range(10):
+            qapp.processEvents()
+        assert filters == ["@alpha @beta"]
+        assert not contender.claim(filter_text="")
+        for _ in range(10):
+            qapp.processEvents()
+        assert filters == ["@alpha @beta", ""]
+    finally:
+        owner.close()
+        contender.close()
+
+
 def test_launch_surfaces_existing_board_without_spawning(monkeypatch, tmp_path):
     monkeypatch.setattr(task_board, "activate_running_board", lambda: True)
     monkeypatch.setattr(task_board.subprocess, "Popen", lambda *a, **kw: (_ for _ in ()).throw(
