@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -428,8 +429,16 @@ class DateInsertDialog(PickerDialog):
         vault_accent_color: Optional[str] = None,
     ) -> None:
         super().__init__(parent)
+        owner = parent.window() if parent is not None else None
+        self._nested_mac_modal = sys.platform == "darwin" and isinstance(owner, QDialog) and owner.isModal()
+        if self._nested_mac_modal:
+            # A native child dialog stays above its modal owner in the same
+            # macOS fullscreen Space; a Qt.Popup can end up behind that owner.
+            self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setWindowTitle("Insert Date")
         self.setModal(True)
+        if self._nested_mac_modal:
+            self.setWindowModality(Qt.WindowModal)
         self.resize(320, 360)
 
         self._valid_date: Optional[date] = None
@@ -533,6 +542,9 @@ class DateInsertDialog(PickerDialog):
     def showEvent(self, event) -> None:  # type: ignore[override]
         _enforce_calendar_dialog_width(self, self.calendar, 320)
         super().showEvent(event)
+        if self._nested_mac_modal:
+            self.raise_()
+            self.activateWindow()
 
     def _clamp_to_screen(self, pos: QPoint) -> QPoint:
         screen = QGuiApplication.screenAt(pos)

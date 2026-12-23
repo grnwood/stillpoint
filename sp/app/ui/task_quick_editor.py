@@ -161,6 +161,7 @@ class TaskQuickEditor(QDialog):
         self._focus_inputs: list[QWidget] = []
         self._combo_views: list[QWidget] = []
         self.notes_edit = None
+        self._draft_note_block = None
         inspector = self._inspector_colors = task_inspector_colors(parent or self, vault_accent_color)
         self._accent_color = inspector.ACCENT
         self._label_color = task_label_color()
@@ -279,6 +280,7 @@ class TaskQuickEditor(QDialog):
             self.text_edit.viInsertModeChanged.connect(self._update_vi_badge)
             self.text_edit.insertDateRequested.connect(lambda: self._insert_note_date(self.text_edit))
             self.text_edit.notesRequested.connect(self._focus_notes)
+            self.text_edit.newNoteRequested.connect(self._start_note)
             self.task_checkbox = QToolButton(self)
             self.task_checkbox.setObjectName("taskCompletionCheckbox")
             self.task_checkbox.setCheckable(True)
@@ -532,6 +534,7 @@ class TaskQuickEditor(QDialog):
         focus_map = {
             "text": self.text_edit,
             "notes": self.notes_edit,
+            "new_note": self.notes_edit,
             "tags": self.tags,
             "destination": self.destination,
             "due": self.due,
@@ -544,6 +547,8 @@ class TaskQuickEditor(QDialog):
         (initial if initial in self._focus_inputs else self.text_edit).setFocus()
         self._update_vi_badge()
         self._initial_edit_state = self._edit_state()
+        if focus_field == "new_note" and not self.triage:
+            self._start_note()
         for field in (self.start, self.due):
             field.textChanged.connect(self._update_semantic_colors)
         self.priority.currentIndexChanged.connect(self._update_semantic_colors)
@@ -683,9 +688,28 @@ class TaskQuickEditor(QDialog):
 
     def _notes_text(self):
         display = self.notes_edit.task_text()
+        block = self._draft_note_block
+        if (block is not None and block.isValid() and block == self.notes_edit.document().firstBlock()
+                and not block.text().strip()):
+            display = display.partition("\n")[2]
         if display == self._notes_display_original:
             return self._original_notes
         return "\n".join("\t" + line if line.strip() else "" for line in flat_note_text(display).split("\n"))
+
+    def _start_note(self):
+        cursor = self.notes_edit.textCursor()
+        cursor.movePosition(QTextCursor.Start)
+        block = self._draft_note_block
+        reuse_blank = (block is not None and block.isValid() and block == cursor.block()
+                       and not block.text().strip())
+        if self.notes_edit.task_text().strip() and not reuse_blank:
+            cursor.insertBlock()
+            cursor.movePosition(QTextCursor.Start)
+            self._draft_note_block = cursor.block()
+        self.notes_edit.setTextCursor(cursor)
+        self.notes_edit.setFocus()
+        self._set_task_vi_edit_mode(True, editor=self.notes_edit)
+        self.notes_edit.ensureCursorVisible()
 
     def _focus_notes(self, pasted=""):
         if pasted:
@@ -803,6 +827,7 @@ class TaskQuickEditor(QDialog):
                 self._set_task_vi_edit_mode(True, editor=field)
                 cursor.insertText(text)
                 field.setTextCursor(cursor)
+        self.activateWindow()
         field.setFocus()
 
     def _complete_tag(self, _text: str) -> None:
@@ -1041,6 +1066,14 @@ class TaskQuickEditor(QDialog):
         self._cycle_editor_focus(direction)
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if (watched is self.text_edit and self._vi_mode and not self.triage
+                and not self.text_edit._vi_insert_mode
+                and event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
+                and event.key() == Qt.Key_Space and not (event.modifiers() & ~Qt.KeypadModifier)):
+            event.accept()
+            if event.type() == QEvent.KeyPress and not event.isAutoRepeat():
+                self.task_checkbox.toggle()
+            return True
         if (event.type() == QEvent.KeyPress and event.key() == Qt.Key_G
                 and not (event.modifiers() & ~Qt.KeypadModifier) and self._vi_mode
                 and not self.triage and self._open_page is not None

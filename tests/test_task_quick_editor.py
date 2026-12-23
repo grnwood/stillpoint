@@ -499,23 +499,124 @@ def test_vi_o_opens_indented_note_and_enters_insert_mode(qtbot):
     assert editor.values()["notes"] == "\tA note\n\tAnother note"
 
 
-@pytest.mark.parametrize("notes,insert", [("", True), ("\t  ", True), ("\tFirst comment\n\tSecond comment", False)])
-def test_title_o_focuses_notes_in_the_appropriate_mode(qtbot, notes, insert):
+@pytest.mark.parametrize("notes", ["", "\t  ", "\tFirst comment\n\tSecond comment"])
+def test_title_o_starts_a_first_note_without_saving_an_empty_draft(qtbot, notes):
     editor = TaskQuickEditor({"text": "Task", "notes": notes}, vi_mode=True)
     qtbot.addWidget(editor)
     editor.text_edit.setFocus()
     QTest.keyClick(editor.text_edit, Qt.Key_O)
     assert editor.notes_edit.hasFocus()
-    assert editor.notes_edit._vi_insert_mode == insert
+    assert editor.notes_edit._vi_insert_mode
     assert editor.values()["notes"] == notes
-    assert ("background-color: transparent" not in editor._vi_status_label.styleSheet()) == insert
-    if not insert:
-        QTest.keyClick(editor.notes_edit, Qt.Key_J)
-        assert editor.notes_edit.textCursor().blockNumber() == 1
-        assert editor.values()["notes"] == notes
-        QTest.keyClick(editor.notes_edit, Qt.Key_I)
-        assert editor.notes_edit._vi_insert_mode
-        assert "background-color: transparent" not in editor._vi_status_label.styleSheet()
+    assert editor._edit_state() == editor._initial_edit_state
+    assert editor.notes_edit.textCursor().position() == 0
+    if notes.strip():
+        assert editor.notes_edit.toPlainText() == "\nFirst comment\nSecond comment"
+    assert "background-color: transparent" not in editor._vi_status_label.styleSheet()
+
+
+def test_new_first_note_preserves_existing_notes_and_undo_removes_draft(qtbot):
+    notes = "\tFirst [link](https://example.com)\n\tSecond note"
+    editor = TaskQuickEditor({"text": "Task", "notes": notes}, vi_mode=True)
+    qtbot.addWidget(editor)
+    QTest.keyClick(editor.text_edit, Qt.Key_O)
+    QTest.keyClicks(editor.notes_edit, "Newest note")
+    assert editor.values()["notes"] == "\tNewest note\n" + notes
+    assert editor.values()["expected_notes"] == notes
+    assert editor.values()["text"] == "Task"
+    QTest.keyClick(editor.notes_edit, Qt.Key_Escape)
+    QTest.keyClick(editor.notes_edit, Qt.Key_U)
+    assert editor.values()["notes"] == notes
+    assert editor._edit_state() == editor._initial_edit_state
+
+
+def test_untyped_first_note_does_not_prompt_on_close(qtbot, monkeypatch):
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tExisting note"}, vi_mode=True)
+    qtbot.addWidget(editor)
+    monkeypatch.setattr(task_quick_editor.TaskSaveChangesDialog, "question",
+                        lambda *args: pytest.fail("An untouched note must not count as an edit"))
+    QTest.keyClick(editor.text_edit, Qt.Key_O)
+    editor.reject()
+    assert editor.result() == QDialog.Rejected
+
+
+@pytest.mark.parametrize("fullscreen", [False, True])
+@pytest.mark.parametrize("save_date", [False, True])
+def test_note_date_picker_stays_above_modal_editor_and_restores_focus(qtbot, monkeypatch, fullscreen, save_date):
+    import sys
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QGuiApplication, QTextCursor
+    from PySide6.QtWidgets import QApplication, QMainWindow
+    from sp.app.ui.date_insert_dialog import DateInsertDialog
+
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    window.showFullScreen() if fullscreen else window.show()
+    if fullscreen and QGuiApplication.platformName() == "cocoa":
+        QTest.qWait(900)
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tA note "}, window)
+    qtbot.addWidget(editor)
+    editor.show()
+    editor.notes_edit.setFocus()
+    cursor = editor.notes_edit.textCursor()
+    cursor.movePosition(QTextCursor.End)
+    editor.notes_edit.setTextCursor(cursor)
+    before = editor.notes_edit.toPlainText()
+    observed = []
+
+    class Calendar(DateInsertDialog):
+        def exec(self):
+            def choose():
+                observed.append((self.isVisible(), QApplication.activeModalWidget() is self,
+                                 self.windowHandle().transientParent() is editor.windowHandle(),
+                                 self.windowType(), self.windowModality()))
+                self._apply_date(date(2026, 12, 23))
+                self.accept() if save_date else self.reject()
+            QTimer.singleShot(80, self, choose)
+            return super().exec()
+
+    monkeypatch.setattr(task_quick_editor, "DateInsertDialog", Calendar)
+    editor._insert_note_date(editor.notes_edit)
+    expected_type = Qt.Dialog if sys.platform == "darwin" else Qt.Popup
+    expected_modality = Qt.WindowModal if sys.platform == "darwin" else Qt.ApplicationModal
+    assert observed == [(True, True, True, expected_type, expected_modality)]
+    QTest.qWait(80)
+    assert editor.notes_edit.hasFocus()
+    assert editor.notes_edit.toPlainText() == before + ("2026-12-23" if save_date else "")
+    assert window.isFullScreen() == fullscreen
+
+
+@pytest.mark.parametrize("status", ["todo", "done"])
+def test_space_toggles_completion_only_in_task_input_navigation_mode(qtbot, status):
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tA note", "status": status}, vi_mode=True)
+    qtbot.addWidget(editor)
+    editor.text_edit.setFocus()
+    original = editor.values()
+    QTest.keyClick(editor.text_edit, Qt.Key_Space)
+    assert editor.values()["status"] == ("done" if status == "todo" else "todo")
+    assert editor.task_checkbox.isChecked() == (status == "todo")
+    assert editor.text_edit.hasFocus() and not editor.text_edit._vi_insert_mode
+    assert editor.values()["text"] == original["text"]
+    assert editor.values()["notes"] == original["notes"]
+    QTest.keyClick(editor.text_edit, Qt.Key_Space)
+    assert editor.values() == original
+    editor.notes_edit.setFocus()
+    QTest.keyClick(editor.notes_edit, Qt.Key_Space)
+    assert editor.values()["status"] == status
+
+
+@pytest.mark.parametrize("vi_mode", [False, True])
+@pytest.mark.parametrize("field_name", ["text_edit", "notes_edit"])
+def test_space_in_edit_mode_stays_a_space(qtbot, vi_mode, field_name):
+    editor = TaskQuickEditor({"text": "Task", "notes": "\tA note"}, vi_mode=vi_mode)
+    qtbot.addWidget(editor)
+    field = getattr(editor, field_name)
+    field.setFocus()
+    if vi_mode:
+        QTest.keyClick(field, Qt.Key_I)
+    QTest.keyClick(field, Qt.Key_Space)
+    assert field.toPlainText().startswith(" ")
+    assert editor.status.currentData() == "todo"
 
 
 def test_task_status_bar_uses_the_shared_ins_badge_and_tracks_focused_field(qtbot, qapp, monkeypatch, tmp_path):

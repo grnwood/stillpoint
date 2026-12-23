@@ -2,10 +2,11 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialog, QMenu, QMessageBox
 
 from sp.app.task_creation import append_new_task
 from sp.app.ui import task_board
+from sp.app.ui.keyboard_shortcuts_dialog import KeyboardShortcutsDialog
 from tests.test_task_board import board_setup, card_texts
 
 
@@ -230,7 +231,120 @@ def test_card_context_menu_undo_redo_tracks_history(board_setup):
     menu.close()
     empty_menu = QMenu(board)
     board._add_history_menu(empty_menu)
-    assert [action.isEnabled() for action in empty_menu.actions() if not action.isSeparator()] == [True, False]
+    assert [action.isEnabled() for action in empty_menu.actions() if not action.isSeparator()] == [True, False, True]
+
+
+@pytest.mark.parametrize("surface", ["cards", "empty", "toolbar", "window"])
+def test_shift_h_opens_read_only_board_history_with_live_undo_redo_state(board_setup, surface):
+    board, _, _ = board_setup
+    for number in range(12):
+        board.task_command(find_task(board, "First"), "complete" if number % 2 == 0 else "reopen")
+    board.undo_move()
+    target = {"cards": board.lists[1], "empty": board.lists[0],
+              "toolbar": board.fullscreen_button, "window": board}[surface]
+    target.setFocus()
+    QTest.keyClick(target, Qt.Key_H, Qt.ShiftModifier)
+    dialog = board._task_history_dialog
+    assert dialog.isVisible() and dialog.windowTitle() == "Task Board History"
+    assert dialog.table.rowCount() == 10
+    assert dialog.table.editTriggers() == QAbstractItemView.NoEditTriggers
+    assert dialog.table.item(0, 2).text() == "Undone"
+    assert dialog.table.item(1, 2).text() == "Applied"
+    assert dialog.summary.text() == "9 applied · 1 undone · 10 retained"
+    assert dialog.next_undo.text() == "Next undo: " + board._history.pending().description
+    assert dialog.next_redo.text() == "Next redo: " + board._history.pending(redo=True).description
+    board.undo_move()
+    assert dialog.summary.text() == "8 applied · 2 undone · 10 retained"
+    board.redo_move()
+    assert dialog.summary.text() == "9 applied · 1 undone · 10 retained"
+    board.show_history()
+    assert board._task_history_dialog is dialog
+    dialog.reject()
+    assert board._task_history_dialog is None
+    board.history_button.click()
+    assert board._task_history_dialog is not dialog
+    board._task_history_dialog.reject()
+
+
+def test_history_binding_preserves_left_movement_and_search_typing(board_setup):
+    board, _, _ = board_setup
+    cards = board.lists[2]
+    cards.setCurrentRow(0)
+    cards.setFocus()
+    task_id = cards.currentItem().data(Qt.UserRole)["id"]
+    QTest.keyClick(cards, Qt.Key_H, Qt.ControlModifier | Qt.ShiftModifier)
+    assert board._task_lanes[task_id] == 1
+    assert getattr(board, "_task_history_dialog", None) is None
+    QTest.keyClick(board.lists[1], Qt.Key_H)
+    assert board.lists[0].hasFocus()
+    board.filter_edit.setFocus()
+    QTest.keyClicks(board.filter_edit, "Huy")
+    assert board.filter_edit.text() == "Huy"
+    assert getattr(board, "_task_history_dialog", None) is None
+
+
+def test_both_shortcut_popups_document_undo_redo_and_history(board_setup, qtbot):
+    board, _, _ = board_setup
+    board.open_shortcut_help()
+    popup = next(dialog for dialog in board.findChildren(KeyboardShortcutsDialog)
+                 if dialog.windowTitle() == "Task Board Shortcuts")
+    main = KeyboardShortcutsDialog(board)
+    qtbot.addWidget(main)
+    for dialog in (popup, main):
+        dialog.search_edit.setText("kanban task changes history")
+        text = dialog.browser.toPlainText()
+        assert "Undo up to 10 task changes" in text and "Redo undone task change" in text
+        assert "View task edit history" in text and "Shift+H" in text
+        for key in ("Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z"):
+            assert QKeySequence(key).toString(QKeySequence.NativeText) in text
+    popup.reject()
+    main.reject()
+
+
+@pytest.mark.parametrize("surface", ["cards", "empty", "toolbar", "window"])
+def test_slash_focuses_board_search_without_inserting_slash(board_setup, surface):
+    board, _, _ = board_setup
+    board.filter_edit.setText("First")
+    target = {"cards": board.lists[1], "empty": board.lists[0],
+              "toolbar": board.fullscreen_button, "window": board}[surface]
+    target.setFocus()
+    QTest.keyClick(target, Qt.Key_Slash)
+    assert board.filter_edit.hasFocus()
+    assert board.filter_edit.text() == "First"
+    assert board.filter_edit.selectedText() == "First"
+    QTest.keyClicks(board.filter_edit, "Second/task")
+    assert board.filter_edit.text() == "Second/task"
+
+
+@pytest.mark.parametrize("save", [False, True])
+def test_board_o_adds_first_note_only_after_save(board_setup, monkeypatch, save):
+    board, page, original = board_setup
+    monkeypatch.setattr(task_board.config, "load_vi_mode_enabled", lambda: True)
+    task = find_task(board, "First")
+    cards = board.lists[1]
+    cards.setCurrentRow(0)
+    cards.setFocus()
+    observations = []
+
+    def edit(dialog):
+        dialog.show()
+        dialog.activateWindow()
+        QApplication.processEvents()
+        observations.append((dialog.focusWidget() is dialog.notes_edit, dialog.notes_edit._vi_insert_mode,
+                             dialog.notes_edit.textCursor().position()))
+        QTest.keyClicks(dialog.notes_edit, "New note")
+        observations.append(page.read_text() == original)
+        dialog.hide()
+        return QDialog.Accepted if save else QDialog.Rejected
+
+    monkeypatch.setattr(task_board.TaskQuickEditor, "exec", edit)
+    QTest.keyClick(cards, Qt.Key_O)
+    assert observations == [(True, True, 0), True]
+    if save:
+        assert page.read_text().splitlines()[task["line"]] == "\tNew note"
+        assert len(board._history.entries) == 1
+        board.undo_move()
+    assert page.read_text() == original
 
 
 def test_display_changes_do_not_consume_history(board_setup):

@@ -164,6 +164,112 @@ def test_e_opens_keyboard_editor(qtbot, monkeypatch) -> None:
     assert opened == [True]
 
 
+@pytest.mark.parametrize("triage", [False, True])
+def test_search_letters_never_navigate_or_open_task_popups(qtbot, monkeypatch, triage):
+    panel = TaskPanel()
+    qtbot.addWidget(panel)
+    _add_task(panel)
+    monkeypatch.setattr(panel, "_is_vi_mode", lambda: True)
+    monkeypatch.setattr(panel, "_refresh_tasks", lambda: None)
+    panel._triage_mode = triage
+    for method in ("_open_task_editor", "_open_triage_editor", "_open_task_date_quick_menu",
+                   "_edit_selected_tags", "_show_task_history", "_show_task_shortcuts",
+                   "_apply_task_mutation", "_remove_selected_task_indicators", "_cycle_selected_priority"):
+        monkeypatch.setattr(panel, method, lambda *args, **kwargs: pytest.fail("Search triggered a task command"))
+    panel.show()
+    panel.search.setFocus()
+    query = "journal keep dates e s d t p r h u y n a f ? /"
+    QTest.keyClicks(panel.search, query)
+    assert panel.search.hasFocus()
+    assert panel.search.text() == query
+
+
+def test_pending_task_refresh_does_not_steal_search_focus(qtbot, monkeypatch):
+    panel = TaskPanel()
+    qtbot.addWidget(panel)
+    task = _add_task(panel)
+    panel._prepare_list_focus_restore()
+    panel.show()
+    panel.search.setFocus()
+    panel._restore_list_focus()
+    assert panel.search.hasFocus()
+    panel._focus_after_removed_task = task
+    panel._restore_focus_after_removed_task({task["id"]: panel.task_tree.currentItem()})
+    assert panel.search.hasFocus()
+
+
+@pytest.mark.parametrize("key,modifiers", [(Qt.Key_Return, Qt.NoModifier), (Qt.Key_Enter, Qt.NoModifier),
+                                         (Qt.Key_Enter, Qt.KeypadModifier)])
+def test_enter_from_search_focuses_first_matching_task_without_opening_it(qtbot, monkeypatch, key, modifiers):
+    panel = TaskPanel()
+    qtbot.addWidget(panel)
+    rows = [dict(id=f"/Page/Page.md:{line}", path="/Page/Page.md", line=line, text=text,
+                 status="todo", priority=0, tags=[]) for line, text in enumerate(("Alpha release", "Beta release"), 1)]
+    monkeypatch.setattr(panel, "_fetch_tasks_api", lambda query, *args, **kwargs:
+                        [task for task in rows if query.casefold() in task["text"].casefold()])
+    monkeypatch.setattr(panel, "_refresh_tags", lambda: None)
+    opened = []
+    monkeypatch.setattr(panel, "_emit_task_activation", opened.append)
+    panel.show()
+    panel.search.setText("release")
+    panel.task_tree.setCurrentItem(panel.task_tree.topLevelItem(1))
+    panel.search.setFocus()
+    QTest.keyClick(panel.search, key, modifiers)
+    assert panel.task_tree.hasFocus()
+    assert panel.task_tree.currentItem() is panel._visible_items()[0]
+    assert panel.task_tree.selectedItems() == [panel.task_tree.currentItem()]
+    assert panel.search.text() == "release"
+    assert not opened
+
+
+def test_enter_without_matching_tasks_keeps_task_search_focus(qtbot, monkeypatch):
+    panel = TaskPanel()
+    qtbot.addWidget(panel)
+    monkeypatch.setattr(panel, "_fetch_tasks_api", lambda *args, **kwargs: [])
+    monkeypatch.setattr(panel, "_refresh_tags", lambda: None)
+    panel.search.setText("Nothing matches")
+    panel.search.setFocus()
+    QTest.keyClick(panel.search, Qt.Key_Return)
+    assert panel.search.hasFocus()
+    assert panel.task_tree.topLevelItemCount() == 0
+    assert panel._pending_search_focus is None
+
+
+@pytest.mark.parametrize("cancel", [None, "typing", "focus"])
+def test_enter_waits_for_remote_search_results_without_stealing_later_focus(qtbot, monkeypatch, cancel):
+    panel = TaskPanel()
+    qtbot.addWidget(panel)
+    panel.set_http_client(object())
+    panel.set_remote_mode(True)
+    monkeypatch.setattr(panel, "_refresh_tags", lambda: None)
+    monkeypatch.setattr(panel, "_single_shot_ui", lambda _delay, callback: callback())
+    monkeypatch.setattr(panel, "_queue_remote_task_fetch", lambda key, params:
+                        panel._api_task_inflight.update({key: panel._api_task_generation}))
+    panel.show()
+    panel.task_tree.clear()
+    panel.search.setText("release")
+    panel.search.setFocus()
+    QTest.keyClick(panel.search, Qt.Key_Return)
+    assert panel.search.hasFocus()
+    assert not panel._search_refresh_timer.isActive()
+    key = next(key for key in panel._api_task_inflight if key[0] == "release")
+    if cancel == "typing":
+        QTest.keyClicks(panel.search, " more")
+    elif cancel == "focus":
+        panel.show_completed.setFocus()
+    task = dict(id="/Page/Page.md:1", path="/Page/Page.md", line=1, text="Release task",
+                status="todo", priority=0, tags=[])
+    panel._api_task_result_queue.put(("ok", panel._api_task_generation, key, [task], 1.0))
+    panel._drain_remote_task_results()
+    if cancel is None:
+        assert panel.task_tree.hasFocus()
+        assert panel.task_tree.currentItem().data(0, Qt.UserRole) == task
+    elif cancel == "typing":
+        assert panel.search.hasFocus() and panel.search.text() == "release more"
+    else:
+        assert panel.show_completed.hasFocus()
+
+
 def test_m_does_not_open_move_in_task_editor(qtbot, monkeypatch) -> None:
     panel = TaskPanel()
     qtbot.addWidget(panel)
@@ -202,6 +308,7 @@ def test_r_advances_to_next_task_and_restores_tree_focus(qtbot, monkeypatch) -> 
     panel.task_tree.clearSelection()
     panel.task_tree.setCurrentItem(first_item)
     first_item.setSelected(True)
+    panel.task_tree.setFocus()
     monkeypatch.setattr(panel, "_apply_task_mutation", lambda *_args, **_kwargs: True)
 
     QTest.keyClick(panel.task_tree, Qt.Key_R)
@@ -227,6 +334,7 @@ def test_task_mutation_restores_same_list_position_when_row_disappears(qtbot, mo
     third = _add_task(panel, line=5, text="Third")
     second_item = panel.task_tree.topLevelItem(1)
     panel.task_tree.setCurrentItem(second_item)
+    panel.task_tree.setFocus()
     scroll_values: list[int] = []
     monkeypatch.setattr(
         panel.task_tree.verticalScrollBar(),

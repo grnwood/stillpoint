@@ -144,8 +144,10 @@ def test_search_can_type_sort_letters_and_both_shortcut_popups_document_sorts(so
     assert not board._column_sorts
     board.open_shortcut_help()
     popup = next(dialog for dialog in board.findChildren(QDialog) if dialog.windowTitle() == "Task Board Shortcuts")
-    text = " ".join(label.text() for label in popup.findChildren(QLabel))
-    assert all(sequence in text for sequence in ("Shift+S", "Shift+D", "Shift+P"))
+    assert isinstance(popup, KeyboardShortcutsDialog)
+    popup.search_edit.setText("sort")
+    text = popup.browser.toPlainText()
+    assert "sort by start date" in text and "sort by due date" in text and "sort by priority" in text
     popup.close()
     dialog = KeyboardShortcutsDialog(board)
     qtbot.addWidget(dialog)

@@ -938,23 +938,42 @@ def test_calendar_context_menu_clears_only_the_date_filter(board_setup):
     assert card_texts(board.lists[1]) == ["First", "Second", "Third", "Fourth"]
 
 
-def test_tab_from_search_focuses_first_filtered_card_without_waiting_for_debounce(board_setup):
+@pytest.mark.parametrize("key,modifiers", [(Qt.Key_Tab, Qt.NoModifier), (Qt.Key_Return, Qt.NoModifier),
+                                         (Qt.Key_Enter, Qt.NoModifier), (Qt.Key_Enter, Qt.KeypadModifier)])
+def test_search_accept_focuses_first_filtered_card_without_waiting_for_debounce(board_setup, key, modifiers):
     board, _, _ = board_setup
     board.show()
     board.filter_edit.setFocus()
     board.filter_edit.setText("Doing")
-    QTest.keyClick(board.filter_edit, Qt.Key_Tab)
+    QTest.keyClick(board.filter_edit, key, modifiers)
     assert board.lists[2].hasFocus()
     assert board.lists[2].currentItem().text() == "Doing"
     assert board.lists[2].currentItem().isSelected()
+    assert board.filter_edit.text() == "Doing"
+    assert not board._filter_timer.isActive()
 
     board.filter_edit.setFocus()
     board.filter_edit.setText("")
-    QTest.keyClick(board.filter_edit, Qt.Key_Tab)
+    QTest.keyClick(board.filter_edit, key, modifiers)
     assert board.lists[1].hasFocus()
     assert board.lists[1].currentItem().text() == "First"
     QTest.keyClick(board.lists[1], Qt.Key_Down)
     assert board.lists[1].currentItem().text() == "Second"
+
+
+@pytest.mark.parametrize("key", [Qt.Key_Return, Qt.Key_Enter])
+def test_enter_with_no_matching_cards_keeps_search_focus(board_setup, monkeypatch, key):
+    board, _, _ = board_setup
+    opened = []
+    monkeypatch.setattr(board, "edit_task", opened.append)
+    board.filter_edit.setFocus()
+    board.filter_edit.setText("No matching tasks")
+    QTest.keyClick(board.filter_edit, key)
+    assert board.filter_edit.hasFocus()
+    assert board.filter_edit.text() == "No matching tasks"
+    assert not board._filter_timer.isActive()
+    assert not any(cards.count() for cards in board.lists)
+    assert not opened
 
 
 def test_question_mark_opens_shortcuts_only_outside_search(board_setup):

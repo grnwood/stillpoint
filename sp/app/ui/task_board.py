@@ -284,11 +284,23 @@ class BoardCardDelegate(QStyledItemDelegate):
         fill.setColorAt(0, background.lighter(140 if dark else 104))
         fill.setColorAt(1, background.lighter(108) if dark else background.darker(108))
         painter.fillPath(path, background if colors else fill)
-        selection_outline = accent.lighter(155) if dark else accent.darker(130)
+        selection_outline = QColor.fromRgbF(accent.redF() * .35 + .65,
+                                             accent.greenF() * .35 + .65,
+                                             accent.blueF() * .35 + .65)
         ink = QColor(colors["fg"]) if colors else option.palette.color(QPalette.Text)
         rim = QColor(*(round(ink.getRgb()[i] * .32 + background.getRgb()[i] * .68) for i in range(3)))
         border = selection_outline if selected or focused else rim
-        painter.setPen(QPen(border, 3 if selected or focused else 1.5))
+        if selected or focused:
+            if focused:
+                glow = QColor(selection_outline)
+                glow.setAlpha(80)
+                painter.setPen(QPen(glow, 10))
+                painter.drawPath(path)
+            # A dark outer edge keeps the bright accent distinct even on
+            # yellow, orange, or red task backgrounds.
+            painter.setPen(QPen(QColor(12, 12, 16, 235), 7 if focused else 5))
+            painter.drawPath(path)
+        painter.setPen(QPen(border, 4 if focused else 3 if selected else 1.5))
         painter.drawPath(path)
         painter.save()
         painter.setClipPath(path)
@@ -517,7 +529,7 @@ class BoardList(QListWidget):
                 self.board.go_to_page(item.data(Qt.UserRole))
             event.accept()
             return
-        commands = {Qt.Key_E: "edit", Qt.Key_D: "due", Qt.Key_S: "start", Qt.Key_T: "tags",
+        commands = {Qt.Key_E: "edit", Qt.Key_O: "new_note", Qt.Key_D: "due", Qt.Key_S: "start", Qt.Key_T: "tags",
                     Qt.Key_R: "remove_indicators", Qt.Key_Delete: "delete"}
         if modifiers == Qt.NoModifier and key in commands:
             item = self._current_card()
@@ -922,7 +934,7 @@ class TaskBoardWindow(QMainWindow):
         self._fullscreen_shortcut.setAutoRepeat(False)
         self._fullscreen_shortcut.activated.connect(self.toggle_fullscreen)
         self.preset_combo = QComboBox()
-        self.preset_combo.setMinimumWidth(150)
+        self.preset_combo.setMinimumWidth(140)
         self.preset_combo.setToolTip("Apply a saved task filter")
         toolbar.addWidget(self.preset_combo)
         self.unsaved_filter_label = QLabel("Unsaved changes")
@@ -964,15 +976,18 @@ class TaskBoardWindow(QMainWindow):
         self.show_done.setChecked(config.load_task_board_show_done())
         self.show_done.setToolTip("Load and show completed tasks")
         self.show_done.toggled.connect(self._show_done_changed)
-        self.undo_button = QPushButton("Undo")
+        self.undo_button = QToolButton()
+        self.undo_button.setText("Undo")
         self.undo_button.setEnabled(False)
         self.undo_button.clicked.connect(self.undo_move)
         toolbar.addWidget(self.undo_button)
-        self.redo_button = QPushButton("Redo")
+        self.redo_button = QToolButton()
+        self.redo_button.setText("Redo")
         self.redo_button.setEnabled(False)
         self.redo_button.clicked.connect(self.redo_move)
         toolbar.addWidget(self.redo_button)
-        self.history_button = QPushButton("History")
+        self.history_button = QToolButton()
+        self.history_button.setText("History")
         self.history_button.setToolTip("Task edit history and undo/redo state (Shift+H)")
         self.history_button.clicked.connect(self.show_history)
         toolbar.addWidget(self.history_button)
@@ -1032,11 +1047,15 @@ class TaskBoardWindow(QMainWindow):
                 if is_question or is_shift_f:
                     event.accept()
                     return True
-            if (event.type() == QEvent.KeyPress and event.key() == Qt.Key_Tab
-                    and event.modifiers() == Qt.NoModifier):
+            if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Tab, Qt.Key_Return, Qt.Key_Enter)
+                    and (event.modifiers() & ~Qt.KeypadModifier) == Qt.NoModifier):
                 if self._filter_timer.isActive():
                     self._filter_changed()
-                if self._focus_first_card(Qt.TabFocusReason):
+                reason = Qt.TabFocusReason if event.key() == Qt.Key_Tab else Qt.ShortcutFocusReason
+                if self._focus_first_card(reason):
+                    return True
+                if event.key() != Qt.Key_Tab:
+                    event.accept()
                     return True
             return super().eventFilter(watched, event)
         if event.type() == QEvent.ShortcutOverride and board_history_action(event):
@@ -1070,6 +1089,10 @@ class TaskBoardWindow(QMainWindow):
 
     def _type_filter_text(self, event):
         modifiers = event.modifiers() & ~Qt.KeypadModifier
+        if event.key() == Qt.Key_Slash and modifiers == Qt.NoModifier:
+            self._focus_filter()
+            event.accept()
+            return True
         text = event.text()
         if modifiers not in (Qt.NoModifier, Qt.ShiftModifier) or not text or not text.isprintable():
             return False
@@ -1106,8 +1129,8 @@ class TaskBoardWindow(QMainWindow):
 
     def open_shortcut_help(self):
         dialog = KeyboardShortcutsDialog(self, groups=BOARD_SHORTCUT_GROUPS, title="Task Board Shortcuts",
-            description="These keys apply while cards or board controls have focus, including empty columns. "
-                        "Board navigation keys work with or without vi mode. In search, type normally; "
+            description="Task commands apply to the focused card. Navigation and undo/redo/history also work "
+                        "from board controls and empty columns, with or without vi mode. In search, type normally; "
                         "other printable keys start filtering from the board.")
         dialog.open()
 
@@ -1898,7 +1921,7 @@ class TaskBoardWindow(QMainWindow):
         if command in ("undo", "redo"):
             self._navigate_board_history(redo=command == "redo")
             return
-        if command in ("edit", "due", "start", "tags"):
+        if command in ("edit", "new_note", "due", "start", "tags"):
             self.edit_task(task, focus_field={"edit": "text"}.get(command, command))
             return
         if command == "delete" and QMessageBox.question(self, "Delete task", "Delete this task?",

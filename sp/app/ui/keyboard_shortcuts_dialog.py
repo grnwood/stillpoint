@@ -91,6 +91,7 @@ _GROUPS = {
     "Tasks and calendar": (
         ("Task list: undo / redo up to 10 edits", "Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z", "u / y"),
         ("Task list: view edit history", "h", "h"),
+        ("Task list search: apply search and focus first matching task", "Enter", "Enter"),
         ("Toggle task completion", "F12", "Space"),
         ("Edit task", "Ctrl+Alt+E", "e"),
         ("Remove task markers", "Ctrl+Alt+R", "r"),
@@ -119,6 +120,8 @@ _GROUPS = {
     ),
     "Task editor and review": (
         ("Task editor: save and close", "Ctrl+Enter", ""),
+        ("Task editor: add a new first note line from task input", "", "o"),
+        ("Task editor: toggle completion with task input focused in navigation mode", "", "Space"),
         ("Git diff: next / previous change", "Ctrl+J / Ctrl+K / Shift+J / Shift+K", ""),
         ("Quick Capture review: move", "M", ""),
         ("Quick Capture review: undo", "Ctrl+Z", ""),

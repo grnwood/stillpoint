@@ -9,6 +9,7 @@ from .markdown_editor import MarkdownEditor
 
 class TaskTextEditor(MarkdownEditor):
     notesRequested = Signal(str)
+    newNoteRequested = Signal()
 
     def __init__(self, parent=None, *, role="buffer"):
         super().__init__(parent)
@@ -65,7 +66,7 @@ class TaskTextEditor(MarkdownEditor):
 
     def _vi_open_line_below(self):
         if self.role == "title":
-            self.notesRequested.emit("")
+            self.newNoteRequested.emit()
             return
         if self.role == "notes":
             return super()._vi_open_line_below()
@@ -79,7 +80,7 @@ class TaskTextEditor(MarkdownEditor):
 
     def _vi_open_line_above(self):
         if self.role == "title":
-            self.notesRequested.emit("")
+            self.newNoteRequested.emit()
             return
         if self.role == "notes":
             return super()._vi_open_line_above()
