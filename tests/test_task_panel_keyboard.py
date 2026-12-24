@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from PySide6.QtCore import Qt
+from datetime import date
+
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QTreeWidgetItem
+from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 
 from sp.app.ui.task_panel import TaskDateQuickMenu, TaskPanel, _shortcut_table_html
 
@@ -196,6 +199,151 @@ def test_pending_task_refresh_does_not_steal_search_focus(qtbot, monkeypatch):
     panel._focus_after_removed_task = task
     panel._restore_focus_after_removed_task({task["id"]: panel.task_tree.currentItem()})
     assert panel.search.hasFocus()
+
+
+@pytest.mark.parametrize("from_search", [False, True])
+def test_escape_clears_filters_and_selects_first_task(qtbot, monkeypatch, from_search):
+    panel = TaskPanel()
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.search.setText("@work")
+    panel.active_tags.add("work")
+    panel._date_filter_start = date.today()
+    focused = panel.search if from_search else panel.task_tree
+    focused.setFocus()
+
+    def refresh():
+        assert not panel.search.text()
+        assert not panel.active_tags
+        assert panel._date_filter_start is None
+        panel.task_tree.clear()
+        _add_task(panel, line=1, text="First")
+        _add_task(panel, line=2, text="Second")
+
+    monkeypatch.setattr(panel, "_refresh_tasks", refresh)
+    QTest.keyClick(focused, Qt.Key_Escape)
+
+    first = panel.task_tree.topLevelItem(0)
+    assert panel.task_tree.hasFocus()
+    assert panel.task_tree.currentItem() is first
+    assert panel.task_tree.selectedItems() == [first]
+
+
+@pytest.mark.parametrize("key,expected", [("/", ""), ("@", "@")])
+def test_search_shortcuts_work_from_an_empty_task_list(qtbot, monkeypatch, key, expected):
+    panel = TaskPanel()
+    qtbot.addWidget(panel)
+    monkeypatch.setattr(panel, "_refresh_tasks", lambda: None)
+    panel.show()
+    panel.task_tree.clear()
+    panel.focus_first_task()
+    assert panel.task_tree.hasFocus()
+
+    QTest.keyClicks(panel.task_tree, key)
+
+    assert panel.search.hasFocus()
+    assert panel.search.text() == expected
+
+
+@pytest.mark.parametrize("source", ["tree_with_layout_mapping", "tree_with_key_only", "toolbar"])
+def test_at_sign_reaches_task_search_and_following_letters_build_a_tag(qtbot, monkeypatch, source):
+    panel = TaskPanel()
+    qtbot.addWidget(panel)
+    monkeypatch.setattr(panel, "_fetch_tasks_api", lambda *args, **kwargs: [])
+    monkeypatch.setattr(panel, "_cycle_selected_priority", lambda: pytest.fail("Ran a task command for @"))
+    panel.search.setText("previous search")
+    target = panel.show_completed if source == "toolbar" else panel.task_tree
+    target.setFocus()
+
+    if source == "tree_with_layout_mapping":
+        QApplication.sendEvent(target, QKeyEvent(QEvent.KeyPress, Qt.Key_P, Qt.ShiftModifier, "@"))
+    elif source == "tree_with_key_only":
+        QApplication.sendEvent(target, QKeyEvent(QEvent.KeyPress, Qt.Key_At, Qt.ShiftModifier))
+    else:
+        QTest.keyClicks(target, "@")
+
+    assert panel.search.hasFocus()
+    assert panel.search.text() == "@"
+    QTest.keyClicks(panel.search, "work")
+    assert panel.search.text() == "@work"
+
+
+@pytest.mark.parametrize("active_filter", [None, "tag", "search"])
+def test_slash_after_task_navigation_only_refreshes_when_a_filter_changes(qapp, qtbot, monkeypatch, active_filter):
+    panel = TaskPanel()
+    qtbot.addWidget(panel)
+    refreshes = []
+    monkeypatch.setattr(panel, "_fetch_tasks_api", lambda *args, **kwargs: refreshes.append(True) or [])
+    panel.show()
+    if active_filter == "search":
+        panel.search.setText("First")
+        refreshes.clear()
+    _add_task(panel, line=1, text="First")
+    _add_task(panel, line=2, text="Second")
+    if active_filter == "tag":
+        panel.active_tags.add("work")
+    panel.focus_first_task()
+    QTest.keyClick(panel.task_tree, Qt.Key_Down)
+    second = panel.task_tree.topLevelItem(1)
+    assert panel.task_tree.currentItem() is second
+
+    QTest.keyClicks(panel.task_tree, "/")
+
+    assert panel.search.hasFocus()
+    assert not panel.search.text()
+    assert panel.task_tree.currentItem() is second
+    assert not refreshes
+    assert not panel.active_tags
+    qapp.processEvents()
+    assert bool(refreshes) == bool(active_filter)
+    if not active_filter:
+        assert panel.task_tree.currentItem() is second
+
+
+def test_escape_selects_first_task_when_remote_results_arrive(qtbot, monkeypatch):
+    panel = TaskPanel()
+    qtbot.addWidget(panel)
+    panel.set_http_client(object())
+    panel.set_remote_mode(True)
+    monkeypatch.setattr(panel, "_refresh_tags", lambda: None)
+    monkeypatch.setattr(panel, "_single_shot_ui", lambda _delay, callback: callback())
+    monkeypatch.setattr(panel, "_queue_remote_task_fetch", lambda key, params:
+                        panel._api_task_inflight.update({key: panel._api_task_generation}))
+    panel.show()
+    panel.search.setText("release")
+    panel.search.setFocus()
+    QTest.keyClick(panel.search, Qt.Key_Escape)
+    assert panel.task_tree.hasFocus()
+    assert panel.task_tree.currentItem() is None
+
+    key = next(key for key in panel._api_task_inflight if not key[0] and key[3] and key[4])
+    task = dict(id="/Page/Page.md:1", path="/Page/Page.md", line=1, text="First task",
+                status="todo", priority=0, tags=[])
+    panel._api_task_result_queue.put(("ok", panel._api_task_generation, key, [task], 1.0))
+    panel._drain_remote_task_results()
+    assert panel.task_tree.hasFocus()
+    assert panel.task_tree.selectedItems() == [panel.task_tree.topLevelItem(0)]
+
+
+def test_activating_tasks_opens_the_tab_and_selects_the_first_task(qtbot):
+    from types import SimpleNamespace
+
+    from sp.app.ui.main_window import MainWindow
+    from sp.app.ui.tabbed_right_panel import TabbedRightPanel
+
+    right = TabbedRightPanel(enable_tasks=True, enable_calendar=False, enable_link_navigator=False, enable_map=False)
+    qtbot.addWidget(right)
+    right.show()
+    panel = right.task_panel
+    _add_task(panel, line=1, text="First")
+    _add_task(panel, line=2, text="Second")
+    right.tabs.setCurrentWidget(right.attachments_panel)
+    window = SimpleNamespace(_feature_tasks_enabled=True, _detached_panels=[], right_panel=right,
+                             _ensure_right_panel_visible=lambda: None)
+    MainWindow._focus_tasks_panel(window)
+    assert right.tabs.currentWidget() is panel
+    assert panel.task_tree.hasFocus()
+    assert panel.task_tree.currentItem() is panel.task_tree.topLevelItem(0)
 
 
 @pytest.mark.parametrize("key,modifiers", [(Qt.Key_Return, Qt.NoModifier), (Qt.Key_Enter, Qt.NoModifier),

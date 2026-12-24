@@ -257,6 +257,7 @@ class TaskPanel(TaskListActionsMixin, QWidget):
         self._remote_search_debounce_ms = 180
         self._search_commit_next = False
         self._pending_search_focus: Optional[str] = None
+        self._pending_first_task = False
         self._search_refresh_timer = QTimer(self)
         self._search_refresh_timer.setSingleShot(True)
         self._search_refresh_timer.timeout.connect(self._refresh_tasks)
@@ -691,8 +692,8 @@ class TaskPanel(TaskListActionsMixin, QWidget):
         """Ensure sensible default focus inside the Tasks tab."""
         self.search.setFocusPolicy(Qt.StrongFocus)
         self.setFocusPolicy(Qt.StrongFocus)
-        self.search.setFocus()
         self.task_tree.setFocusPolicy(Qt.StrongFocus)
+        self.task_tree.setFocus()
         self.search.installEventFilter(self)
         self.task_tree.installEventFilter(self)
 
@@ -2222,6 +2223,23 @@ class TaskPanel(TaskListActionsMixin, QWidget):
         except Exception:
             pass
 
+    def focus_first_task(self) -> None:
+        """Give the list keyboard focus and select its first task."""
+        self.task_tree.setFocus(Qt.ShortcutFocusReason)
+        self._pending_first_task = not self._select_first_task()
+
+    def _select_first_task(self) -> bool:
+        # A temporary QTreeWidgetItemIterator here can crash when Qt clears the tree.
+        for row in range(self.task_tree.topLevelItemCount()):
+            item = self.task_tree.topLevelItem(row)
+            if not item.isHidden():
+                self.task_tree.clearSelection()
+                self.task_tree.setCurrentItem(item)
+                item.setSelected(True)
+                self.task_tree.scrollToItem(item)
+                return True
+        return False
+
 
     def _normalize_destination(self, value: Optional[str]) -> Optional[str]:
         cleaned = str(value or "").strip()
@@ -2696,6 +2714,8 @@ class TaskPanel(TaskListActionsMixin, QWidget):
 
 
     def eventFilter(self, obj, event):
+        if obj is self.task_tree and event.type() == QEvent.FocusOut:
+            self._pending_first_task = False
         if obj is self.search:
             if event.type() == QEvent.FocusOut:
                 self._pending_search_focus = None
@@ -2723,6 +2743,16 @@ class TaskPanel(TaskListActionsMixin, QWidget):
                     return True
         if obj in (self.search, self.task_tree) and event.type() == QEvent.KeyPress:
             mods = event.modifiers() & ~Qt.KeypadModifier
+            if obj is self.task_tree and self._handle_task_search_shortcut(event):
+                return True
+            if event.key() == Qt.Key_Escape and mods == Qt.NoModifier:
+                if obj is self.task_tree and self._triage_mode:
+                    self._triage_btn.setChecked(False)
+                    self.focus_first_task()
+                else:
+                    self._clear_task_filters()
+                event.accept()
+                return True
             if obj is self.search and _should_suspend_nav_for_tag(
                 self.search.text(), self.search.cursorPosition(), self._available_tags
             ):
@@ -2751,10 +2781,6 @@ class TaskPanel(TaskListActionsMixin, QWidget):
                         self._open_triage_editor("delete")
                         event.accept()
                         return True
-                    if key == Qt.Key_Escape:
-                        self._triage_btn.setChecked(False)
-                        event.accept()
-                        return True
                 elif self._handle_task_command_key(event):
                     return True
                 if event.text() == "?":
@@ -2772,40 +2798,48 @@ class TaskPanel(TaskListActionsMixin, QWidget):
                     self._emit_task_activation(current)
                     event.accept()
                     return True
-            if obj is self.task_tree and event.text() == "@":
-                if self.task_tree.currentItem():
-                    # Reset other filters before jumping into tag search
-                    self.active_tags.clear()
-                    self.search.clear()
-                    self.search.setFocus(Qt.ShortcutFocusReason)
-                    cursor_pos = self.search.cursorPosition()
-                    if cursor_pos < 0:
-                        cursor_pos = len(self.search.text())
-                    self.search.setCursorPosition(cursor_pos)
-                    self.search.insert("@")
-                    event.accept()
-                    return True
-            if (
-                obj is self.task_tree
-                and event.text() == "/"
-                and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
-            ):
-                # Vim-style quick focus for plain-text task search.
-                self.active_tags.clear()
-                self.search.clear()
-                self.search.setFocus(Qt.ShortcutFocusReason)
-                self.search.setCursorPosition(len(self.search.text()))
-                event.accept()
-                return True
             # Search owns typed letters, including vi j/k. Only explicit
             # arrows may leave search to navigate the matching task rows.
             if (obj is self.task_tree or event.key() in (Qt.Key_Up, Qt.Key_Down)) and self._handle_task_nav_key(event):
                 return True
         return super().eventFilter(obj, event)
 
+    def _handle_task_search_shortcut(self, event) -> bool:
+        text = event.text()
+        mods = event.modifiers() & ~Qt.KeypadModifier
+        plain = mods in (Qt.NoModifier, Qt.ShiftModifier)
+        if text == "@" or (not text and event.key() == Qt.Key_At and plain):
+            self._begin_task_search("@")
+        elif text == "/" and plain:
+            self._begin_task_search("")
+        else:
+            return False
+        event.accept()
+        return True
+
+    def _begin_task_search(self, text: str) -> None:
+        text_changed = self.search.text() != text
+        changed = text_changed or bool(self.active_tags)
+        self.active_tags.clear()
+        self.search.setFocus(Qt.ShortcutFocusReason)
+        if text_changed:
+            with QSignalBlocker(self.search):
+                self.search.clear()
+                if text:
+                    self.search.insert(text)
+        self.search.setCursorPosition(len(text))
+        if changed:
+            self._pending_search_focus = None
+            # The shortcut is handled by the task tree. Rebuild its rows after
+            # Qt finishes dispatching the key.
+            self._search_refresh_timer.start(0)
+
     def keyPressEvent(self, event):
-        if self.search.hasFocus() and event.key() not in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Escape):
-            super().keyPressEvent(event)
+        if self.search.hasFocus():
+            if event.key() not in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Escape):
+                super().keyPressEvent(event)
+                return
+        elif self._handle_task_search_shortcut(event):
             return
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             current = self.task_tree.currentItem()
@@ -2822,13 +2856,20 @@ class TaskPanel(TaskListActionsMixin, QWidget):
         if self._handle_task_nav_key(event):
             return
         if event.key() == Qt.Key_Escape:
-            self.active_tags.clear()
-            self.search.clear()
-            self._clear_date_filter()
-            self._refresh_tasks()
+            self._clear_task_filters()
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def _clear_task_filters(self) -> None:
+        self._search_refresh_timer.stop()
+        self._pending_search_focus = None
+        self.active_tags.clear()
+        with QSignalBlocker(self.search):
+            self.search.clear()
+        self._clear_date_filter()
+        self._refresh_tasks()
+        self.focus_first_task()
 
 
     def _is_vi_mode(self) -> bool:
@@ -3027,24 +3068,23 @@ class TaskPanel(TaskListActionsMixin, QWidget):
         self._search_commit_next = True
         self._pending_search_focus = self.search.text()
         self._refresh_tasks()
-        self._focus_first_search_result()
+        self._finish_pending_task_focus()
 
-    def _focus_first_search_result(self) -> None:
-        if self._pending_search_focus is None or self._mutation_grace_active:
+    def _finish_pending_task_focus(self) -> None:
+        if self._mutation_grace_active:
+            return
+        if self._pending_first_task and self.task_tree.hasFocus():
+            self._pending_first_task = not self._select_first_task()
+        if self._pending_search_focus is None:
             return
         if self.search.text() != self._pending_search_focus or not self.search.hasFocus():
             self._pending_search_focus = None
             return
-        items = self._visible_items()
-        if not items:
+        if not self._select_first_task():
             if not self._api_task_inflight:
                 self._pending_search_focus = None
             return
         self._pending_search_focus = None
-        self.task_tree.clearSelection()
-        self.task_tree.setCurrentItem(items[0])
-        items[0].setSelected(True)
-        self.task_tree.scrollToItem(items[0])
         self.task_tree.setFocus(Qt.ShortcutFocusReason)
 
     def _commit_active_search_tag(self) -> None:
@@ -3106,6 +3146,7 @@ class TaskPanel(TaskListActionsMixin, QWidget):
     def clear(self) -> None:
         self._search_refresh_timer.stop()
         self._pending_search_focus = None
+        self._pending_first_task = False
         self._mutation_refresh_timer.stop()
         self._index_recovery_offered = False
         self._recovery_scroll = None
@@ -3286,7 +3327,7 @@ class TaskPanel(TaskListActionsMixin, QWidget):
         data_started_at = performance_start()
         if self._triage_mode:
             self._refresh_triage()
-            self._focus_first_search_result()
+            self._finish_pending_task_focus()
             emit_performance_span("panel.tasks.data", data_started_at, fields={"triage": True})
             return
         self._set_task_filter_controls_enabled(True)
@@ -3434,7 +3475,7 @@ class TaskPanel(TaskListActionsMixin, QWidget):
             self._refresh_tags()
             self._update_summary_footer([])
             self._restore_list_focus()
-            self._focus_first_search_result()
+            self._finish_pending_task_focus()
             emit_performance_span("panel.tasks.tree_build", tree_started_at, fields={"visible_tasks": 0})
             return
         task_map = {task["id"]: task for task in tasks}
@@ -3539,7 +3580,7 @@ class TaskPanel(TaskListActionsMixin, QWidget):
         self._restore_list_focus()
         self._refresh_tags()
         self._update_summary_footer(visible_tasks)
-        self._focus_first_search_result()
+        self._finish_pending_task_focus()
         if self._recovery_scroll is not None:
             horizontal, vertical = self._recovery_scroll
             self._single_shot_ui(0, lambda: self.task_tree.horizontalScrollBar().setValue(horizontal))

@@ -535,12 +535,8 @@ class TabbedRightPanel(QWidget):
                 except Exception:
                     widget.setFocus(Qt.OtherFocusReason)
                 return
-            # For task panel, focus the search box specifically
             if self.task_panel and widget == self.task_panel:
-                if hasattr(widget, "focus_search"):
-                    widget.focus_search()
-                else:
-                    widget.setFocus(Qt.OtherFocusReason)
+                self.task_panel.focus_first_task()
             elif self.link_panel and widget == self.link_panel:
                 target_page = self._pending_link_page if self._pending_link_page is not None else self._current_relative_path
                 self.link_panel.refresh(target_page)

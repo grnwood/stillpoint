@@ -98,6 +98,11 @@ class PanelCompanion(QuickCaptureCompanion):
         if self.channel is not None:
             self.channel.send(dict(type="focus_search"))
 
+    def focus_first_task(self):
+        self.present()
+        if self.channel is not None:
+            self.channel.send(dict(type="focus_first_task"))
+
     def window(self):
         return self
 
@@ -226,6 +231,8 @@ class PanelHost(LinkNavigatorHost):
             self._state_timer.start(50)
         elif message.get("type") == "focus_search" and self.kind == "tasks":
             self.panel.focus_search()
+        elif message.get("type") == "focus_first_task" and self.kind == "tasks":
+            self.panel.focus_first_task()
         else:
             super().message(message)
 
@@ -333,6 +340,8 @@ class PanelHost(LinkNavigatorHost):
         _activate_capture_application()
         if self.kind == "calendar":
             self.panel.begin_keyboard_navigation()
+        else:
+            self.panel.focus_first_task()
         QTimer.singleShot(0, lambda: self.channel.send(dict(type="ready",
             application=self.app.applicationName(), has_icon=not self.app.windowIcon().isNull())))
 

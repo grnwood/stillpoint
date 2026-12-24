@@ -3674,7 +3674,7 @@ class MainWindow(QMainWindow):
 
         if self._feature_tasks_enabled:
             tasks_action = QAction("Tasks", self)
-            tasks_action.triggered.connect(self._focus_tasks_search)
+            tasks_action.triggered.connect(self._focus_tasks_panel)
             go_menu.addAction(tasks_action)
 
         if self._feature_tags_enabled:
@@ -4451,7 +4451,7 @@ class MainWindow(QMainWindow):
         # Keep right-rail destinations available in both edit and reading mode.
         self._right_header_actions = {}
         for key, title, asset, callback in (
-            ("tasks", "Tasks", "complete-task.svg", self._focus_tasks_search),
+            ("tasks", "Tasks", "complete-task.svg", self._focus_tasks_panel),
             ("calendar", "Calendar", "calendar-days.svg", self._focus_calendar_tab),
             ("links", "Link Navigator", "link-navigator.svg", self._focus_link_navigator),
             ("map", "Map", "mindmap.svg", self._focus_map_tab),
@@ -4612,10 +4612,7 @@ class MainWindow(QMainWindow):
         copy_link_shortcut.activated.connect(self._copy_current_page_link)
         focus_tasks_shortcut = QShortcut(QKeySequence("Ctrl+\\"), self)
         focus_tasks_shortcut.setContext(Qt.ApplicationShortcut)
-        focus_tasks_shortcut.activated.connect(self._focus_tasks_search)
-        focus_tasks_shortcut2 = QShortcut(QKeySequence("Ctrl+Backslash"), self)
-        focus_tasks_shortcut2.setContext(Qt.ApplicationShortcut)
-        focus_tasks_shortcut2.activated.connect(self._focus_tasks_search)
+        focus_tasks_shortcut.activated.connect(self._focus_tasks_panel)
         date_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
         date_shortcut.activated.connect(self._insert_date)
         rename_shortcut = QShortcut(QKeySequence(Qt.Key_F2), self)
@@ -22726,68 +22723,32 @@ class MainWindow(QMainWindow):
                 continue
         return None
 
-    def _focus_tasks_search(self) -> None:
-        """Focus the Tasks tab search bar. If external task window exists, focus that instead."""
+    def _focus_tasks_panel(self) -> None:
+        """Focus the first task in the detached or docked list."""
         if not self._feature_tasks_enabled:
             return
         companion = getattr(self, "_task_companion", None)
         if companion is not None and not companion._finished:
             companion.refresh()
-            companion.focus_search()
+            companion.focus_first_task()
             return
         # First check if there's an external task panel window
         for window in self._detached_panels:
             if window.windowTitle() == "Tasks" and window.isVisible():
                 try:
-                    # Bring external window to front and focus it
                     window.raise_()
                     window.activateWindow()
-                    # Focus the search box in the external panel
                     central_widget = window.centralWidget()
-                    if hasattr(central_widget, "focus_search"):
-                        central_widget.focus_search()
-                    elif hasattr(central_widget, "search"):
-                        central_widget.search.setFocus(Qt.ShortcutFocusReason)
+                    if hasattr(central_widget, "focus_first_task"):
+                        central_widget.focus_first_task()
                     return
                 except Exception:
                     pass
-        
-        # No external window - ensure right panel is visible if hidden
         self._ensure_right_panel_visible()
-        
-        # Switch to Tasks tab (this will trigger _focus_current_tab but that's OK)
-        self.right_panel.tabs.setCurrentIndex(0)
-        
-        # Use QTimer to defer focus until tab switch completes and UI updates
-        QTimer.singleShot(0, self._deferred_focus_tasks_search)
-    
-    def _deferred_focus_tasks_search(self) -> None:
-        """Deferred helper to focus task search after tab switch completes."""
-        try:
-            # Get the search box directly
-            search_box = getattr(self.right_panel.task_panel, "search", None)
-            if search_box and search_box.isVisible():
-                # Ensure editor doesn't have focus
-                self.editor.clearFocus()
-                # Set focus on search box
-                search_box.setFocus(Qt.TabFocusReason)
-                search_box.selectAll()
-                # Process events to ensure focus is applied
-                from PySide6.QtCore import QCoreApplication
-                QCoreApplication.processEvents()
-                # Schedule one more focus attempt after a delay to catch any focus-stealing
-                QTimer.singleShot(100, lambda: self._force_search_focus(search_box))
-        except Exception:
-            pass
-    
-    def _force_search_focus(self, search_box) -> None:
-        """Force focus to search box, called a short time after initial focus attempt."""
-        try:
-            if search_box and search_box.isVisible():
-                search_box.setFocus(Qt.TabFocusReason)
-                search_box.selectAll()
-        except Exception:
-            pass
+        panel = self.right_panel.task_panel
+        if panel is not None:
+            self.right_panel.tabs.setCurrentWidget(panel)
+            panel.focus_first_task()
 
     def _focus_calendar_tab(self) -> None:
         """Switch to Calendar tab and focus calendar widget."""

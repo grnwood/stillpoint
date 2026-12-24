@@ -485,8 +485,11 @@ class TaskListActionsMixin:
                     ("Shift+[ / ]", "Move due date back / forward one week"),
                 ],
                 "Navigate the list": [
-                    *([("Enter from search", "Apply search and focus first matching task")]
-                      if hasattr(self, "search") else []),
+                    *([
+                        ("Enter from search", "Apply search and focus first matching task"),
+                        ("@", "Start a tag search"),
+                        ("Esc", "Clear filters and focus the first task"),
+                    ] if hasattr(self, "search") else []),
                     ("Enter", "Open source and focus editor"),
                     ("g (vi mode)", "Go to the task's source page and line"),
                     ("Shift+Enter", "Open source and keep list focus"),

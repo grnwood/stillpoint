@@ -233,6 +233,7 @@ def test_panel_runs_in_separate_process_with_own_icon(qtbot, tmp_path, monkeypat
         assert proxy.has_application_icon
         proxy.refresh()
         if kind == "tasks":
+            proxy.focus_first_task()
             proxy.focus_search()
         proxy.close()
         wait_for(lambda: bool(exited))

@@ -95,7 +95,7 @@ _GROUPS = {
         ("Toggle task completion", "F12", "Space"),
         ("Edit task", "Ctrl+Alt+E", "e"),
         ("Remove task markers", "Ctrl+Alt+R", "r"),
-        ("Focus task search", "Ctrl+\\", ""),
+        ("Focus first task", "Ctrl+\\", ""),
         ("Move between dates", "Left / Down / Up / Right", "h / j / k / l"),
         ("Extend date range", "Shift+Arrow", "Shift+h/j/k/l"),
         ("Select today", "", "t"),
