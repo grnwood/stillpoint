@@ -149,7 +149,7 @@ from .git_widgets import CommitBeforePushDialog, GitCommitViewer, GitDiffEditor,
 from . import theme as theme_module
 from sp.app.ui.ai_actions_data import AI_ACTION_GROUPS
 from sp.server import search_index
-from sp.server.adapters.files import LEGACY_SUFFIX, PAGE_SUFFIX, PAGE_SUFFIXES, strip_page_suffix, is_indexable_page
+from sp.server.adapters.files import LEGACY_SUFFIX, PAGE_SUFFIX, PAGE_SUFFIXES, strip_page_suffix, is_indexable_page, is_page_reference
 from sp.app import obsidian_import, zim_import
 from sp import VERSION as APP_VERSION
 
@@ -13676,7 +13676,10 @@ class MainWindow(QMainWindow):
         """Open the requested, last-opened, or home page for a new vault view."""
         if not self.vault_root or not self.vault_root_name or self.current_path:
             return
-        if preferred_path:
+        if preferred_path and (
+            is_page_reference(self._normalize_root_page_path(preferred_path))
+            or Path(preferred_path).suffix.lower() not in PAGE_SUFFIXES
+        ):
             if source_line is None:
                 self._open_file(preferred_path)
             else:
@@ -13689,16 +13692,9 @@ class MainWindow(QMainWindow):
         if last_file:
             # Verify the file still exists
             try:
-                if self._remote_mode:
-                    # For remote vaults, check via API
-                    if self._page_exists(last_file):
-                        self._open_file(last_file)
-                        return
-                else:
-                    # For local vaults, check filesystem
-                    abs_path = Path(self.vault_root) / last_file.lstrip("/")
-                    if abs_path.exists():
-                        self._open_file(last_file)
+                if self._page_exists(last_file):
+                    self._open_file(last_file)
+                    if self.current_path:
                         return
             except Exception:
                 pass
@@ -13719,8 +13715,13 @@ class MainWindow(QMainWindow):
     def _page_exists(self, rel_path: str) -> bool:
         if not rel_path:
             return False
+        rel_path = self._normalize_root_page_path(rel_path)
+        if not is_page_reference(rel_path):
+            return False
         if self.vault_root and not self._remote_mode:
-            return (Path(self.vault_root) / rel_path.lstrip("/")).exists()
+            root = Path(self.vault_root)
+            target = root / rel_path.lstrip("/")
+            return target.is_file() and is_indexable_page(root, target)
         try:
             return config.page_exists(rel_path)
         except Exception:

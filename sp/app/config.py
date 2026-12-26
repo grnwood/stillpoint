@@ -15,7 +15,7 @@ from pathlib import Path
 from threading import RLock, local
 from typing import Any, Iterable, Literal, Optional, Sequence, TypedDict
 
-from sp.server.adapters.files import PAGE_SUFFIX, PAGE_SUFFIXES, strip_page_suffix
+from sp.server.adapters.files import PAGE_SUFFIX, PAGE_SUFFIXES, is_page_reference, strip_page_suffix
 from sp.logging_flags import log_enabled
 
 GLOBAL_CONFIG = Path.home() / ".stillpoint_config.json"
@@ -5142,12 +5142,12 @@ def get_home_page_path() -> Optional[str]:
     if not conn:
         return None
     try:
-        row = conn.execute(
-            "SELECT path FROM pages WHERE parent_path = ? "
-            "ORDER BY display_order IS NULL, display_order, path LIMIT 1",
+        rows = conn.execute(
+            "SELECT path FROM pages WHERE parent_path = ? AND deleted = 0 "
+            "ORDER BY display_order IS NULL, display_order, path",
             ("/",),
-        ).fetchone()
-        return row[0] if row else None
+        )
+        return next((path for (path,) in rows if is_page_reference(path)), None)
     except sqlite3.OperationalError:
         return None
 

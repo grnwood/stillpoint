@@ -4,8 +4,10 @@ import json
 import socket
 import threading
 import time
+from pathlib import Path
 
 import httpx
+import pytest
 from PySide6.QtCore import QTimer
 
 from sp.app import config, indexer
@@ -26,6 +28,42 @@ def test_initial_page_can_load_hidden_with_explicit_path(main_window, monkeypatc
 
     main_window._auto_load_initial_file()
     assert main_window.current_path == "/PageB/PageB.md"
+
+
+@pytest.mark.parametrize("source", ["last_file", "home", "preferred"])
+def test_startup_skips_existing_non_page_markdown(main_window, monkeypatch, source) -> None:
+    path = "/.github/copilot-instructions.md"
+    ordinary_file = Path(main_window.vault_root) / path.lstrip("/")
+    ordinary_file.parent.mkdir()
+    ordinary_file.write_text("# Copilot instructions\n", encoding="utf-8")
+    monkeypatch.setattr(config, "load_last_file", lambda: path if source == "last_file" else None)
+    monkeypatch.setattr(config, "get_home_page_path", lambda: path if source == "home" else "/PageB/PageB.md")
+    requests = []
+    post = main_window.http.post
+
+    def track_post(endpoint, json=None):
+        if endpoint == "/api/file/read":
+            requests.append(json["path"])
+        return post(endpoint, json=json)
+
+    monkeypatch.setattr(main_window.http, "post", track_post)
+    main_window._auto_load_initial_file(preferred_path=path if source == "preferred" else None)
+
+    assert path not in requests
+    assert main_window.current_path == ("/PageA/PageA.md" if source == "home" else "/PageB/PageB.md")
+    assert ordinary_file.read_text(encoding="utf-8") == "# Copilot instructions\n"
+
+
+def test_home_page_index_skips_stale_non_page_files(tmp_path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    token = config.push_active_vault_context(str(vault))
+    try:
+        config.ensure_page_entry("/.github/copilot-instructions.md")
+        config.ensure_page_entry("/Home/Home.md")
+        assert config.get_home_page_path() == "/Home/Home.md"
+    finally:
+        config.reset_active_vault_context(token)
 
 
 def test_visible_page_hydration_waits_for_actual_paint(main_window, monkeypatch) -> None:

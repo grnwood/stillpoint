@@ -5,7 +5,7 @@ import shutil
 import traceback
 from contextlib import contextmanager
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import RLock
 from typing import Dict, List
 
@@ -94,20 +94,27 @@ def _ensure_valid_page_name(path: Path, *, allow_legacy: bool = True) -> None:
         raise FileAccessError("Page files must share the same name as their parent folder.")
 
 
+def is_page_reference(path: str) -> bool:
+    """Check the structure of a vault-relative page path without accessing disk."""
+    relative = PurePosixPath(path.lstrip("/"))
+    return (
+        len(relative.parts) >= 2
+        and ".." not in relative.parts
+        and not any(part in {".stillpoint", ".sp_folder", ".git", ".codex"} for part in relative.parts[:-1])
+        and is_page_suffix(relative.suffix)
+        and relative.stem == relative.parent.name
+    )
+
+
 def is_indexable_page(root: Path, path: Path) -> bool:
     """Whether a file belongs to the actionable StillPoint page namespace."""
     root, path = root.resolve(), path.resolve()
-    if not path.is_relative_to(root) or path.parent == root:
+    if not path.is_relative_to(root):
         return False
-    if any(part in {".stillpoint", ".sp_folder", ".git", ".codex"} for part in path.relative_to(root).parts[:-1]):
-        return False
-    if path_crosses_nested_vault(root, path):
-        return False
-    try:
-        _ensure_valid_page_name(path)
-    except FileAccessError:
-        return False
-    return True
+    return (
+        is_page_reference(path.relative_to(root).as_posix())
+        and not path_crosses_nested_vault(root, path)
+    )
 
 
 def _ensure_page_scaffold(directory: Path) -> Path:
