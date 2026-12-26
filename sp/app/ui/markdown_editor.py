@@ -49,6 +49,7 @@ from PySide6.QtGui import (
     QTextCursor,
     QSyntaxHighlighter,
     QTextImageFormat,
+    QTextLength,
     QTextFormat,
     QDesktopServices,
     QGuiApplication,
@@ -1713,6 +1714,8 @@ class MarkdownEditor(QTextEdit):
         self._inline_ocr_progress: Optional[QProgressDialog] = None
         self._inline_ocr_context: Optional[InlineImageContext] = None
         self._vault_root: Optional[Path] = None
+        self._fit_inline_images = False
+        self._fitted_image_resources: dict[str, tuple[QImage, int]] = {}
         self._remote_mode = False
         self._remote_cache_root: Optional[Path] = None
         self._api_base: Optional[str] = None
@@ -1766,6 +1769,7 @@ class MarkdownEditor(QTextEdit):
         self._page_load_logger: Optional[PageLoadLogger] = None
         self._open_in_window_callback: Optional[Callable[[str], None]] = None
         self._page_navigation_enabled = True
+        self._image_enter_activation_enabled = True
         self._filter_nav_callback: Optional[Callable[[str], None]] = None
         self._move_text_callback: Optional[Callable[[str, str], bool]] = None
         self._move_page_callback: Optional[Callable[[], None]] = None
@@ -1837,6 +1841,10 @@ class MarkdownEditor(QTextEdit):
         self._hr_resize_timer.setInterval(120)
         self._hr_resize_timer.setSingleShot(True)
         self._hr_resize_timer.timeout.connect(self._refresh_hr_selections)
+        self._fit_image_timer = QTimer(self)
+        self._fit_image_timer.setInterval(80)
+        self._fit_image_timer.setSingleShot(True)
+        self._fit_image_timer.timeout.connect(self._refresh_fitted_image_resources)
         self._hr_live_refresh_enabled = os.getenv("SP_HR_LIVE_REFRESH", "0") in ("1", "true", "True")
         self._disable_inline_images = os.getenv("SP_DISABLE_INLINE_IMAGES", "0") in ("1", "true", "True")
         # Qt's SVG image plugin can crash in native paint on some Linux setups.
@@ -1953,6 +1961,7 @@ class MarkdownEditor(QTextEdit):
             "_document_scan_timer",
             "_hr_retry_timer",
             "_hr_resize_timer",
+            "_fit_image_timer",
             "_camel_refresh_timer",
             "_vi_activation_timer",
             "_vi_prefix_timer",
@@ -3621,6 +3630,9 @@ class MarkdownEditor(QTextEdit):
         self._page_navigation_enabled = bool(enabled)
         if not enabled:
             self.viewport().setCursor(Qt.IBeamCursor)
+
+    def set_image_enter_activation_enabled(self, enabled: bool) -> None:
+        self._image_enter_activation_enabled = bool(enabled)
 
     def _activate_link(self, target: str) -> bool:
         if not self._page_navigation_enabled:
@@ -5401,6 +5413,7 @@ class MarkdownEditor(QTextEdit):
             return
         if (event.key() in (Qt.Key_Return, Qt.Key_Enter)
                 and navigation_modifiers == Qt.NoModifier
+                and self._image_enter_activation_enabled
                 and self._open_cursor_image()):
             event.accept()
             return
@@ -9307,6 +9320,8 @@ class MarkdownEditor(QTextEdit):
         self._apply_scroll_past_end_margin()
         # Rebuild HR display lines for new viewport width (debounced)
         self._hr_resize_timer.start()
+        if self._fit_inline_images and self._fitted_image_resources:
+            self._fit_image_timer.start()
 
     def _to_display(self, text: str) -> str:
         def _symbol_for(state: str) -> str:
@@ -10859,13 +10874,15 @@ class MarkdownEditor(QTextEdit):
                         image_formats[fragment.position()] = fmt.toImageFormat()
                 it += 1
             block = block.next()
+        utf16_positions = _utf16_positions(text) if image_formats else None
         pos = 0
         while pos < end:
             ch = text[pos]
             if ch == "\ufffc":
-                cursor.setPosition(pos)
+                document_pos = utf16_positions[pos] if utf16_positions is not None else pos
+                cursor.setPosition(document_pos)
                 fmt = cursor.charFormat()
-                img_fmt = image_formats.get(pos)
+                img_fmt = image_formats.get(document_pos)
                 if img_fmt is None:
                     if fmt.isImageFormat():
                         img_fmt = fmt.toImageFormat()
@@ -11129,7 +11146,44 @@ class MarkdownEditor(QTextEdit):
             fmt.setProperty(IMAGE_PROP_WIDTH, width_val)
         else:
             fmt.setProperty(IMAGE_PROP_WIDTH, 0)
+        if self._fit_inline_images:
+            # Store the original width in the format, and use a dedicated
+            # image resource for each requested width. Updating resources on
+            # resize affects layout without adding document edits to undo.
+            resource_url = QUrl.fromLocalFile(str(resolved))
+            resource_url.setScheme("sp-map-image")
+            resource_url.setQuery(f"map-width={width_val}")
+            fmt.setName(resource_url.toString())
+            fmt.clearProperty(QTextFormat.ImageWidth)
+            fmt.clearProperty(QTextFormat.ImageHeight)
+            fmt.setMaximumWidth(QTextLength(QTextLength.PercentageLength, 100))
+            self._fitted_image_resources[fmt.name()] = (image, width_val)
+            self._update_fitted_image_resource(fmt.name(), image, width_val)
         return fmt
+
+    def _update_fitted_image_resource(self, name: str, image: QImage, requested_width: int) -> None:
+        document = self.document()
+        margin = 2 * document.documentMargin()
+        available_width = max(1, int(self.viewport().width() - margin))
+        available_height = max(1, int(self.viewport().height() - margin))
+        width = min(
+            requested_width or image.width(),
+            available_width,
+            available_height * image.width() / image.height(),
+        )
+        scaled = image.scaledToWidth(max(1, int(width)), Qt.SmoothTransformation)
+        document.addResource(QTextDocument.ImageResource, QUrl(name), scaled)
+
+    def _refresh_fitted_image_resources(self) -> None:
+        if not self._fitted_image_resources or not self.isVisible():
+            return
+        if self._mutations_blocked():
+            self._fit_image_timer.start()
+            return
+        for name, (image, requested_width) in self._fitted_image_resources.items():
+            self._update_fitted_image_resource(name, image, requested_width)
+        document = self.document()
+        document.markContentsDirty(0, document.characterCount())
 
     def _resolve_image_path(self, raw_path: str) -> Optional[Path]:
         if not raw_path:
@@ -11343,6 +11397,16 @@ class MarkdownEditor(QTextEdit):
                 img_fmt.setWidth(0)
                 img_fmt.setHeight(0)
         
+        if self._fit_inline_images:
+            fitted = self._create_image_format(
+                str(img_fmt.property(IMAGE_PROP_ORIGINAL) or image_name),
+                str(img_fmt.property(IMAGE_PROP_ALT) or ""),
+                str(width) if width else None,
+            )
+            if fitted is None:
+                return
+            img_fmt = fitted
+
         # Replace the image at cursor position
         img_pos = cursor.position()
         cursor.beginEditBlock()

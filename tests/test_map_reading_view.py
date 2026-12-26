@@ -1,15 +1,32 @@
 import pytest
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, QTimer, Qt
 from PySide6.QtGui import QTextTable
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QSizeGrip
+from PySide6.QtWidgets import QApplication, QMessageBox, QSizeGrip
 
 from sp.app import config
 from sp.app.ui.map_panel import MapPanel, _map_popup_position
+from sp.app.ui.save_changes_dialog import TaskSaveChangesDialog
+
+
+@pytest.fixture(autouse=True)
+def dismiss_unanswered_node_prompt(qapp):
+    timer = QTimer()
+
+    def dismiss():
+        box = QApplication.activeModalWidget()
+        if isinstance(box, TaskSaveChangesDialog):
+            box.done(QMessageBox.Discard)
+
+    timer.timeout.connect(dismiss)
+    timer.start(3000)
+    yield
+    timer.stop()
 
 
 @pytest.fixture
-def panel(qtbot, monkeypatch):
+def panel(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "GLOBAL_CONFIG", tmp_path / "preferences.json")
     monkeypatch.setattr(config, "load_vi_mode_enabled", lambda: False)
     widget = MapPanel()
     widget.set_window_mode_control(visible=True)
@@ -46,6 +63,7 @@ def test_body_popup_vi_escape_keeps_position_then_moves_to_column_zero(panel, mo
     QTest.keyClick(popup.editor, Qt.Key_Escape)
     assert popup.editor.textCursor().positionInBlock() == 0
     assert panel._body_editor is popup
+    monkeypatch.setattr(TaskSaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
     popup.reject()
 
 
@@ -141,6 +159,8 @@ def test_reader_to_edit_reuses_heading_without_building_draft_reader(panel, monk
     QTest.keyClick(popup.reading_view.browser, Qt.Key_Return)
     assert popup.editor.toPlainText() == "Uncommitted draft"
     assert popup.heading_view.browser.document() is document
+    monkeypatch.setattr(TaskSaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
+    popup.reject()
 
 
 @pytest.mark.parametrize("modifier", [Qt.ControlModifier, Qt.MetaModifier])
@@ -236,6 +256,7 @@ def test_enter_opens_reader_then_focused_vi_navigation(panel, monkeypatch, edit_
     assert popup.editor._vi_mode_active
     assert not popup.editor._vi_insert_mode
     assert panel._current_markdown == original
+    monkeypatch.setattr(TaskSaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
     popup.reject()
 
 
@@ -520,7 +541,8 @@ def test_sidebar_navigates_without_hover_or_click_popups(panel, trigger, hover_e
         assert not button.isVisible()
 
 
-def test_returning_to_sidebar_closes_detached_popups(panel):
+def test_returning_to_sidebar_closes_detached_popups(panel, monkeypatch):
+    monkeypatch.setattr(TaskSaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
     original = panel._current_markdown
     panel._show_selected_node_note_popup()
     assert panel._content_tooltip.isVisible()
@@ -564,3 +586,280 @@ def test_sidebar_click_and_enter_scroll_main_editor(main_window, monkeypatch, tr
     assert panel.preview_label.hasFocus()
     assert not panel._content_tooltip.isVisible()
     assert panel._body_editor is None
+
+
+@pytest.mark.parametrize("large_width", ["", "{width=600}"])
+def test_map_images_fit_popups_without_changing_markdown(panel, qtbot, tmp_path, monkeypatch, large_width):
+    from PySide6.QtGui import QImage, QTextCursor
+
+    monkeypatch.setattr(config, "get_active_vault", lambda: str(tmp_path))
+    page_dir = tmp_path / "Notes"
+    page_dir.mkdir()
+    image = QImage(600, 300, QImage.Format_RGB32)
+    image.fill(Qt.red)
+    assert image.save(str(page_dir / "image.png"))
+    portrait = QImage(300, 600, QImage.Format_RGB32)
+    portrait.fill(Qt.blue)
+    assert portrait.save(str(page_dir / "portrait.png"))
+    body = (f"![large](./image.png){large_width}\n\n"
+            "![small](./image.png){width=100}\n\n![portrait](./portrait.png)\n")
+    original = "# Root\n\n## Details\n\n" + body
+    panel.set_content("/Notes/Page.md", original)
+    panel._set_selected_node(next(node for node in panel._collect_nodes(panel._latest_root) if node.label == "Details"))
+
+    def image_fragments(editor):
+        fragments = []
+        block = editor.document().begin()
+        while block.isValid():
+            for iterator in block:
+                fragment = iterator.fragment()
+                if fragment.isValid() and fragment.charFormat().isImageFormat():
+                    fragments.append(fragment)
+            block = block.next()
+        return fragments
+
+    def widths(editor):
+        return [fragment.charFormat().toImageFormat().width() for fragment in image_fragments(editor)]
+
+    panel._show_selected_node_note_popup()
+    reader = panel._content_tooltip
+    reader.resize(340, 400)
+    QTest.qWait(250)
+    assert len(widths(reader._editor)) == 3 and 100 < widths(reader._editor)[0] < 340
+    assert widths(reader._editor)[1] == 100
+    narrow = widths(reader._editor)[0]
+    reader.resize(750, 260)
+    QTest.qWait(250)
+    assert 100 < widths(reader._editor)[0] < 400
+    assert widths(reader._editor)[1] == 100
+    large_format = image_fragments(reader._editor)[0].charFormat().toImageFormat()
+    assert large_format.height() == pytest.approx(large_format.width() / 2)
+    assert large_format.height() <= reader._editor.viewport().height()
+    portrait_format = image_fragments(reader._editor)[2].charFormat().toImageFormat()
+    assert portrait_format.height() <= reader._editor.viewport().height()
+    assert portrait_format.height() == pytest.approx(portrait_format.width() * 2)
+    short_portrait_width = portrait_format.width()
+    reader.resize(750, 600)
+    QTest.qWait(250)
+    assert widths(reader._editor)[0] == 600
+    assert widths(reader._editor)[2] > short_portrait_width
+    assert narrow < 600
+
+    assert panel._edit_selected_body()
+    popup = panel._body_editor
+    popup.resize(340, 400)
+    editor = popup.editor
+    QTest.qWait(250)
+    assert len(image_fragments(editor)) == 3
+
+    def rendered_height(index=0):
+        cursor = QTextCursor(editor.document())
+        cursor.setPosition(image_fragments(editor)[index].position() + 1)
+        return editor.cursorRect(cursor).height()
+
+    QTest.qWait(250)
+    assert 100 < rendered_height() < 170
+    popup.resize(750, 260)
+    QTest.qWait(250)
+    assert 50 < rendered_height() < 200
+    assert rendered_height() <= editor.viewport().height()
+    assert rendered_height(1) == 50
+    assert rendered_height(2) <= editor.viewport().height()
+    short_portrait_height = rendered_height(2)
+    popup.resize(750, 600)
+    QTest.qWait(250)
+    assert rendered_height() == 300
+    assert rendered_height(2) > short_portrait_height
+    assert body.strip() in editor.to_markdown()
+    popup.set_reading_view(True)
+    QTest.qWait(250)
+    assert widths(popup.reading_view.browser)[:2] == [600, 100]
+    changes = []
+    panel.headingReorderRequested.connect(lambda *args: changes.append(args))
+    popup.saveRequested.emit()
+    assert panel._body_editor is None
+    assert panel._current_markdown == original
+    assert not changes
+
+
+def test_detached_map_receives_hydrated_main_editor_images(main_window, qtbot, monkeypatch):
+    from pathlib import Path
+    from PySide6.QtGui import QImage, QTextCursor, QTextDocument
+    from PySide6.QtCore import QUrl
+
+    monkeypatch.setattr("sp.app.ui.main_window.sys.platform", "linux")
+    monkeypatch.setattr(config, "has_active_vault", lambda: True)
+    monkeypatch.setattr(config, "get_active_vault", lambda: main_window.vault_root)
+    monkeypatch.setattr(main_window, "_save_current_file", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main_window, "_apply_geometry_persistence", lambda *args: None)
+    main_window._open_file("/PageA/PageA.md")
+    image = QImage(600, 300, QImage.Format_RGB32)
+    image.fill(Qt.red)
+    assert image.save(str(Path(main_window.vault_root) / "PageA" / "image.png"))
+    original = "# Root\n\n## Follow-up\nA quote 🙂\n\n![quote](./image.png){width=300}\n"
+    main_window.editor.set_markdown(original)
+    QTest.qWait(500)
+    assert "\ufffc" in main_window.editor.toPlainText()
+    assert main_window.editor.to_markdown() == original
+
+    main_window._open_map_panel_window()
+    panel = main_window._detached_map_panels[0]
+    qtbot.addWidget(panel.window())
+    QTest.qWait(80)
+    assert panel._current_markdown == original
+    node = next(node for node in panel._collect_nodes(panel._latest_root) if node.label == "Follow-up")
+    panel._set_selected_node(node)
+    assert panel._show_selected_node_note_popup()
+    reader = panel._content_tooltip.reading_view
+    QTest.qWait(150)
+    assert "![quote](./image.png){width=300}" in reader.last_markdown
+    assert reader._image_layout
+    source = reader.browser.document().baseUrl().resolved(QUrl("./image.png"))
+    rendered = reader.browser.document().resource(QTextDocument.ImageResource, source)
+    assert rendered is not None
+
+    assert panel._edit_selected_body()
+    popup = panel._body_editor
+    QTest.qWait(250)
+    assert "\ufffc" in popup.editor.toPlainText()
+    assert "![quote](./image.png){width=300}" in popup.editor.to_markdown()
+    cursor = popup.editor.textCursor()
+    cursor.movePosition(QTextCursor.Start)
+    cursor.insertText("Updated\n")
+    monkeypatch.setattr(main_window, "_editor_has_focus", lambda: False)
+    popup.saveRequested.emit()
+    pending = main_window._pending_map_sync_entry(main_window.current_path)
+    assert pending is not None
+    assert "Updated\n" in pending["content"]
+    assert "![quote](./image.png){width=300}" in pending["content"]
+    assert "\ufffc" not in pending["content"]
+    main_window._apply_pending_editor_sync_if_needed(main_window.current_path)
+    QTest.qWait(500)
+    assert "\ufffc" in main_window.editor.toPlainText()
+    assert "![quote](./image.png){width=300}" in main_window.editor.to_markdown()
+    main_window._refresh_detached_map_panels(main_window.current_path)
+    assert "![quote](./image.png){width=300}" in panel._current_markdown
+
+
+@pytest.mark.parametrize("choice", [QMessageBox.Save, QMessageBox.Discard, QMessageBox.Cancel])
+def test_dirty_map_editor_escape_uses_task_keyboard_confirmation(panel, choice):
+    original = panel._current_markdown
+    assert panel._edit_selected_body()
+    popup = panel._body_editor
+    assert not popup.is_dirty()
+    assert popup.header.mode.text() == "Editing"
+    initial = popup.editor.to_markdown()
+    popup.editor.setPlainText("Updated node\n")
+    assert popup.is_dirty()
+    assert "Unsaved" in popup.header.mode.text()
+    popup.set_reading_view(True)
+    assert popup.header.mode.text() == "Reading · Unsaved"
+    popup.set_reading_view(False)
+    popup.editor.setPlainText(initial)
+    assert not popup.is_dirty()
+    assert popup.header.mode.text() == "Editing"
+    popup.editor.setPlainText("Updated node")
+
+    errors = []
+
+    def choose():
+        box = QApplication.activeModalWidget()
+        try:
+            assert isinstance(box, TaskSaveChangesDialog)
+            QTest.qWait(20)
+            assert box.windowTitle() == "Unsaved node edits"
+            save = box.button(QMessageBox.Save)
+            forget = box.button(QMessageBox.Discard)
+            assert save.text() == "Save changes"
+            assert forget.text() == "Forget changes"
+            assert save.hasFocus()
+            if choice == QMessageBox.Discard:
+                QTest.keyClick(save, Qt.Key_Tab)
+                assert forget.hasFocus()
+                QTest.keyClick(forget, Qt.Key_Return)
+            elif choice == QMessageBox.Cancel:
+                QTest.keyClick(save, Qt.Key_Escape)
+            else:
+                QTest.keyClick(save, Qt.Key_Return)
+        except BaseException as exc:
+            errors.append(exc)
+            if box:
+                box.done(QMessageBox.Cancel)
+
+    QTimer.singleShot(0, choose)
+    QTest.keyClick(popup.editor, Qt.Key_Escape)
+    assert not errors
+    if choice == QMessageBox.Cancel:
+        QTest.qWait(50)
+        assert panel._body_editor is popup
+        assert popup.isVisible()
+        assert popup.is_dirty()
+        assert popup.editor.toPlainText() == "Updated node"
+        assert panel._current_markdown == original
+        QTest.keyClick(popup.editor, Qt.Key_Return, Qt.ControlModifier)
+        assert panel._body_editor is None
+        assert "Updated node" in panel._current_markdown
+    else:
+        assert panel._body_editor is None
+        assert ("Updated node" in panel._current_markdown if choice == QMessageBox.Save
+                else panel._current_markdown == original)
+
+
+def test_dirty_map_editor_close_preserves_draft_if_prompt_or_save_is_cancelled(panel, monkeypatch):
+    assert panel._edit_selected_body()
+    popup = panel._body_editor
+    popup.editor.setPlainText("## Invalid heading")
+    prompts = []
+    monkeypatch.setattr(TaskSaveChangesDialog, "question",
+                        lambda *args: prompts.append(args) or QMessageBox.Save)
+    popup.close()
+    assert len(prompts) == 1
+    assert popup.isVisible()
+    assert popup.is_dirty()
+    assert "Use the map controls" in popup.error_label.text()
+    monkeypatch.setattr(TaskSaveChangesDialog, "question", lambda *args: QMessageBox.Cancel)
+    assert not panel.close()
+    assert panel.isVisible()
+    assert popup.isVisible()
+    assert popup.editor.toPlainText() == "## Invalid heading"
+    monkeypatch.setattr(TaskSaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
+    assert panel.close()
+    assert panel._body_editor is None
+
+
+@pytest.mark.parametrize("mode", ["normal", "vi_insert", "vi_navigation"])
+@pytest.mark.parametrize("key", [Qt.Key_Return, Qt.Key_Enter])
+def test_enter_on_map_image_edits_text_without_opening_image_editor(panel, tmp_path, monkeypatch, mode, key):
+    from PySide6.QtGui import QImage, QTextCursor
+
+    monkeypatch.setattr(config, "get_active_vault", lambda: str(tmp_path))
+    monkeypatch.setattr(config, "load_vi_mode_enabled", lambda: mode != "normal")
+    image = QImage(300, 200, QImage.Format_RGB32)
+    image.fill(Qt.red)
+    assert image.save(str(tmp_path / "image.png"))
+    panel.set_content("/Page.md", "# Root\n\n## Details\n\n![image](./image.png)\n")
+    panel._set_selected_node(next(node for node in panel._collect_nodes(panel._latest_root) if node.label == "Details"))
+    assert panel._edit_selected_body()
+    popup = panel._body_editor
+    QTest.qWait(250)
+    assert "\ufffc" in popup.editor.toPlainText()
+    assert not popup.is_dirty()
+    if mode == "vi_insert":
+        popup.editor._enter_vi_insert_mode()
+    opens = []
+    monkeypatch.setattr(popup.editor, "_open_image_editor", lambda *args: opens.append(args))
+    cursor = popup.editor.textCursor()
+    cursor.setPosition(popup.editor.toPlainText().index("\ufffc") + 1)
+    popup.editor.setTextCursor(cursor)
+    blocks_before = popup.editor.document().blockCount()
+    QTest.keyClick(popup.editor, key)
+    assert not opens
+    if mode == "vi_navigation":
+        assert popup.editor.document().blockCount() == blocks_before
+        assert not popup.is_dirty()
+    else:
+        assert popup.editor.document().blockCount() == blocks_before + 1
+        assert popup.is_dirty()
+    QTest.keyClick(popup.editor, Qt.Key_Return, Qt.ControlModifier)
+    assert panel._body_editor is None
+    assert "![image](./image.png)" in panel._current_markdown

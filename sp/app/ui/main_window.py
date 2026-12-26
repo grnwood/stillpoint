@@ -19869,14 +19869,7 @@ class MainWindow(QMainWindow):
             return
         if path != self.current_path:
             return
-        pending_entry = self._pending_map_sync_entry(path)
-        if pending_entry is not None:
-            current_text = str(pending_entry.get("content", ""))
-        else:
-            try:
-                current_text = self.editor.toPlainText()
-            except Exception:
-                current_text = ""
+        current_text = self._get_editor_text_for_path(path)
         if self.editor._from_display(current_text) != self.editor._from_display(base_text):
             self.statusBar().showMessage("Map edit cancelled: the page changed while detached editing was active.", 5000)
             return
@@ -19884,13 +19877,9 @@ class MainWindow(QMainWindow):
             self._queue_pending_editor_sync_from_map(path, new_text, focus_line)
             self._restore_map_source_focus(source, focus_line, target=focus_target, expected_content=new_text)
             return
-        cursor = QTextCursor(self.editor.document())
         self._suspend_autosave = True
         try:
-            cursor.beginEditBlock()
-            cursor.select(QTextCursor.Document)
-            cursor.insertText(new_text)
-            cursor.endEditBlock()
+            self.editor.replace_markdown_in_place(new_text)
         finally:
             self._suspend_autosave = False
         try:
@@ -22025,7 +22014,7 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("")
 
     def _get_editor_text_for_path(self, rel_path: Optional[str]) -> str:
-        """Return live editor text when it matches the requested relative path."""
+        """Return live Markdown, including inline images, for the requested page."""
         if not rel_path:
             return ""
         try:
@@ -22041,7 +22030,7 @@ class MainWindow(QMainWindow):
             return str(pending_entry.get("content", ""))
         if target_norm and current_norm and target_norm == current_norm:
             try:
-                return self.editor.toPlainText()
+                return self.editor.to_markdown()
             except Exception:
                 return ""
         return ""

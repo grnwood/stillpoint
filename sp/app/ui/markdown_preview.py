@@ -1569,8 +1569,10 @@ class MarkdownReadingView(QWidget):
 
     def _fit_images_to_viewport(self, *, reset: bool = False) -> None:
         """Give Qt explicit responsive image boxes so visual and layout sizes agree."""
-        available_width = max(64.0, float(self.browser.viewport().width() - 80 - READING_CURSOR_GUTTER))
         document = self.browser.document()
+        margin = 2 * document.documentMargin() if self.preference_scope == "map" else 80
+        available_width = max(64.0, self.browser.viewport().width() - margin - READING_CURSOR_GUTTER)
+        available_height = max(1.0, self.browser.viewport().height() - 2 * document.documentMargin())
         if reset:
             layouts: dict[int, tuple[int, float, float, float]] = {}
             block = document.begin()
@@ -1610,7 +1612,10 @@ class MarkdownReadingView(QWidget):
         for position, (length, natural_width, natural_height, maximum_width) in (
             self._image_layout.items()
         ):
-            target_width = max(1.0, min(maximum_width, available_width))
+            width_limit = available_width
+            if self.preference_scope == "map":
+                width_limit = min(width_limit, available_height * natural_width / natural_height)
+            target_width = max(1.0, min(maximum_width, width_limit))
             target_height = max(1.0, target_width * natural_height / natural_width)
             cursor = QTextCursor(document)
             cursor.setPosition(position)

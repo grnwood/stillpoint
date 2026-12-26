@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizeGrip,
@@ -37,6 +38,7 @@ from .keyboard_shortcuts import is_vi_navigation_chord, shortcut_hint
 from .canvas_navigation import native_zoom_steps, wheel_action, zoom_factor, install_primary_wheel_zoom
 from .screen_positioning import popup_available_geometry, clamp_popup_top_left, fit_size_to_bounds
 from .shortcut_reference import shortcut_table_html
+from .save_changes_dialog import TaskSaveChangesDialog
 from .theme import apply_menu_theme, theme_color, theme_value
 
 
@@ -495,11 +497,13 @@ class _MapContentTooltip(QFrame):
             )
         self.node_id = node_id
         self.header.title.set_title(heading)
-        self._source_editor.set_context(None, page_path)
+        vault_root = config.get_active_vault()
+        self._source_editor.set_context(vault_root, page_path)
+        base_directory = (Path(vault_root) / page_path.lstrip("/")).parent if vault_root and page_path else None
         self._source_editor.set_markdown(markdown_text)
         self.reading_view.match_editor_layout(self._source_editor)
         self.reading_view.set_vi_enabled(config.load_vi_mode_enabled())
-        self.reading_view.set_markdown(markdown_text)
+        self.reading_view.set_markdown(markdown_text, base_directory=base_directory)
         try:
             self._editor.document().setModified(False)
         except Exception:
@@ -747,14 +751,15 @@ class _MapBodyEditDialog(QDialog):
         self._reader_source = parent._content_tooltip._source_editor
         self._reading_view = None
         self._heading_render_key = None
+        self._close_prompt_active = False
         self.setWindowTitle(f"Edit content — {heading}")
         self.setAttribute(Qt.WA_DeleteOnClose)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
         vi = config.load_vi_mode_enabled()
-        escape_hint = "Vi: i edits · Esc: navigation, line start, cancel" if vi else "Esc cancels"
-        self._edit_hint = shortcut_hint(f"Ctrl+Space previews · Ctrl+Enter saves · {escape_hint} · Click outside cancels")
+        escape_hint = "Vi: i edits · Esc: navigation, line start, close" if vi else "Esc closes"
+        self._edit_hint = shortcut_hint(f"Ctrl+Space previews · Ctrl+Enter saves · {escape_hint} · Click outside closes")
         self.hint = QLabel(self._edit_hint)
         self.hint.setObjectName("mapNoteHint")
         self.hint.setWordWrap(True)
@@ -768,8 +773,13 @@ class _MapBodyEditDialog(QDialog):
         header.addWidget(self.font_larger_button)
         layout.addWidget(self.header)
         self.editor = MarkdownEditor(self)
-        self.editor.set_context(None, getattr(parent, "_current_page_path", None))
+        vault_root = config.get_active_vault()
+        page_path = parent._current_page_path
+        self.editor.set_context(vault_root, page_path)
+        self.editor._fit_inline_images = True
+        self._base_directory = (Path(vault_root) / page_path.lstrip("/")).parent if vault_root and page_path else None
         self.editor.set_page_navigation_enabled(False)
+        self.editor.set_image_enter_activation_enabled(False)
         self.editor.set_task_hover_edit_enabled(False)
         self.editor.set_vi_mode_enabled(vi)
         self.editor.setPlaceholderText("Write this heading’s content…")
@@ -781,6 +791,9 @@ class _MapBodyEditDialog(QDialog):
             self.editor.clear()
         self.editor.installEventFilter(self)
         self._reading_view_enabled = False
+        self._initial_editor_text = self.editor.to_markdown()
+        self.editor.textChanged.connect(self._update_dirty_indicator)
+        self._update_dirty_indicator()
         self.heading_view = _MapBodyHeading(self)
         edit_page = QWidget(self)
         edit_layout = QVBoxLayout(edit_page)
@@ -842,18 +855,58 @@ class _MapBodyEditDialog(QDialog):
 
     def set_reading_view(self, enabled: bool) -> None:
         self._reading_view_enabled = enabled
-        self.header.mode.setText("Reading" if enabled else "Editing")
+        self._update_dirty_indicator()
         if enabled:
             self.reading_view.match_editor_layout(self._reader_source)
             self.reading_view.set_base_font_point_size(self._read_font_size)
             self.reading_view.set_vi_enabled(config.load_vi_mode_enabled())
-            self.reading_view.set_markdown(self._draft_markdown())
+            self.reading_view.set_markdown(self._draft_markdown(), base_directory=self._base_directory)
         self._stack.setCurrentWidget(self.reading_view if enabled else self._edit_page)
         self.reading_toggle.blockSignals(True)
         self.reading_toggle.setChecked(enabled)
         self.reading_toggle.blockSignals(False)
-        self.hint.setText(shortcut_hint("Enter or double-click edits · Ctrl+Space toggles editing · Esc cancels" if enabled else self._edit_hint))
+        self.hint.setText(shortcut_hint("Enter or double-click edits · Ctrl+Space toggles editing · Esc closes" if enabled else self._edit_hint))
         (self.reading_view.browser if enabled else self.editor).setFocus(Qt.OtherFocusReason)
+
+    def is_dirty(self) -> bool:
+        return self.editor.to_markdown() != self._initial_editor_text
+
+    def _update_dirty_indicator(self) -> None:
+        dirty = self.is_dirty()
+        mode = "Reading" if self._reading_view_enabled else "Editing"
+        badge = self.header.mode
+        badge.setText(f"{mode} · Unsaved" if dirty else mode)
+        badge.setToolTip("Unsaved changes" if dirty else "All changes saved")
+        if badge.property("unsaved") != dirty:
+            badge.setProperty("unsaved", dirty)
+            badge.setStyleSheet(
+                f"background-color: {theme_value('page_editor_window.badge.dirty_bg', '#e57373')}; "
+                f"color: {theme_value('page_editor_window.badge.dirty_text', '#000000')}; font-weight: bold;"
+                if dirty else ""
+            )
+
+    def reject(self) -> None:
+        if self._close_prompt_active:
+            return
+        if not self.is_dirty():
+            super().reject()
+            return
+        self._close_prompt_active = True
+        try:
+            choice = TaskSaveChangesDialog.question(
+                self, "Unsaved node edits", "Save changes to this node?",
+                QMessageBox.Save | QMessageBox.Discard, QMessageBox.Save,
+            )
+            if choice == QMessageBox.Discard:
+                super().reject()
+            elif choice == QMessageBox.Save:
+                self.saveRequested.emit()
+            if self.isVisible():
+                self.raise_()
+                self.activateWindow()
+                (self.reading_view.browser if self._reading_view_enabled else self.editor).setFocus(Qt.OtherFocusReason)
+        finally:
+            self._close_prompt_active = False
 
     def _change_font_size(self, delta: int) -> None:
         self.parentWidget()._change_map_font_size(delta, reading=self._reading_view_enabled)
@@ -875,7 +928,7 @@ class _MapBodyEditDialog(QDialog):
                 or reader._base_font_point_size != self._read_font_size):
             reader.match_editor_layout(self._reader_source)
             reader.set_base_font_point_size(self._read_font_size)
-            reader.set_markdown(self._heading_markdown)
+            reader.set_markdown(self._heading_markdown, base_directory=self._base_directory)
         self.heading_view.copy_heading(reader.browser)
         self._heading_render_key = render_key
 
@@ -888,7 +941,8 @@ class _MapBodyEditDialog(QDialog):
             line, screen_y = self.reading_view.reading_view_position()
             self.reading_view.match_editor_layout(self._reader_source)
             self.reading_view.set_base_font_point_size(reading)
-            self.reading_view.set_markdown(self._draft_markdown(), source_line=line, anchor_global_y=screen_y)
+            self.reading_view.set_markdown(self._draft_markdown(), base_directory=self._base_directory,
+                                           source_line=line, anchor_global_y=screen_y)
 
     def eventFilter(self, watched, event):
         reader = self._reading_view.browser if self._reading_view is not None else None
@@ -896,10 +950,18 @@ class _MapBodyEditDialog(QDialog):
                 and event.type() == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton):
             self.set_reading_view(False)
             return True
+        if (self.isVisible() and event.type() == QEvent.Close
+                and watched is self.parentWidget().window()):
+            self.reject()
+            if self.isVisible():
+                event.ignore()
+                return True
+        if self._close_prompt_active:
+            return super().eventFilter(watched, event)
         if self.isVisible() and event.type() == QEvent.MouseButtonPress and isinstance(watched, QWidget):
             if watched is not self and not self.isAncestorOf(watched):
                 self.reject()
-                return False
+                return self.isVisible()
         if self.isVisible() and event.type() == QEvent.ApplicationDeactivate:
             self.reject()
             return False
@@ -941,11 +1003,12 @@ class _MapBodyEditDialog(QDialog):
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
-        if event.type() == QEvent.ActivationChange and self.isVisible() and not self.isActiveWindow():
+        if (event.type() == QEvent.ActivationChange and self.isVisible()
+                and not self.isActiveWindow() and not self._close_prompt_active):
             QTimer.singleShot(0, self, self._cancel_if_inactive)
 
     def _cancel_if_inactive(self) -> None:
-        if not self.isVisible() or self.isActiveWindow():
+        if not self.isVisible() or self.isActiveWindow() or self._close_prompt_active:
             return
         # Editor-owned menus/dialogs can take activation while remaining part
         # of this editing interaction.
@@ -1375,13 +1438,15 @@ class MapPanel(QWidget):
 
     def set_window_mode_control(self, *, visible: bool, windowed: bool = False) -> None:
         """Show and update the detached mind-map window mode control."""
+        if not visible and self._body_editor is not None:
+            self._body_editor.reject()
+            if self._body_editor is not None:
+                return
         self._detached_window = visible
         for control in (self.note_toggle_btn, self.note_font_smaller_btn, self.note_font_larger_btn):
             control.setVisible(visible)
         if not visible:
             self._cancel_hover_tooltip()
-            if self._body_editor is not None:
-                self._body_editor.reject()
         self.window_mode_btn.setVisible(visible)
         self.close_window_btn.setVisible(visible)
         self.window_mode_btn.setProperty("windowed", windowed)
@@ -2528,7 +2593,6 @@ class MapPanel(QWidget):
         initial_body = "".join(lines[start:end])
         heading_markdown = lines[start - 1].strip() if start > 0 else ""
         popup = _MapBodyEditDialog(self, node.heading_text or node.label, initial_body, heading_markdown=heading_markdown)
-        initial_editor_text = popup.editor.toPlainText()
         self._body_editor = popup
         self._update_tooltip_font_size()
 
@@ -2540,10 +2604,10 @@ class MapPanel(QWidget):
             if self._current_page_path != path or self._current_markdown != original:
                 popup.show_error("This page changed while you were editing. Copy your draft, then reopen the node to edit the latest content.")
                 return
-            if popup.editor.toPlainText() == initial_editor_text:
+            body = popup.editor.to_markdown()
+            if body == popup._initial_editor_text:
                 popup.accept()
                 return
-            body = popup.editor.to_markdown()
             if any(HEADING_MARK_PATTERN.match(line) or (line and heading_level_from_char(line.lstrip()[:1])) for line in body.splitlines()):
                 popup.show_error("Use the map controls to add or rename headings. This editor changes body content only.")
                 return

@@ -2,9 +2,10 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import QKeyEvent, QPalette, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QScrollArea
+from PySide6.QtWidgets import QApplication, QMessageBox, QScrollArea
 
 from sp.app.ui.map_panel import MapPanel, ZoomablePreviewLabel
+from sp.app.ui.save_changes_dialog import TaskSaveChangesDialog
 
 
 def _node_by_label(panel: MapPanel, label: str):
@@ -1162,7 +1163,9 @@ def test_detached_ctrl_enter_edits_body_without_adding_map_undo(qtbot, monkeypat
     assert not panel._redo_stack
 
 
-def test_body_editor_cancel_and_unchanged_save_leave_page_untouched(qtbot):
+def test_body_editor_cancel_and_unchanged_save_leave_page_untouched(qtbot, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(TaskSaveChangesDialog, "question", lambda *args: prompts.append(args) or QMessageBox.Discard)
     panel = MapPanel()
     qtbot.addWidget(panel)
     original = "# Root\n\n## Parent\nbody\n"
@@ -1173,6 +1176,7 @@ def test_body_editor_cancel_and_unchanged_save_leave_page_untouched(qtbot):
     popup = panel._body_editor
     popup.editor.setPlainText("Discard this")
     QTest.keyClick(popup.editor, Qt.Key_Escape)
+    assert len(prompts) == 1
     assert panel._body_editor is None
     assert panel._current_markdown == original
     _press(panel, Qt.Key_Return, Qt.ControlModifier)
@@ -1226,7 +1230,7 @@ def test_ctrl_enter_from_review_uses_the_current_map_mode(qtbot, detached):
 
 
 @pytest.mark.parametrize("new_path", ["/Test.md", "/Other.md"])
-def test_body_editor_detects_external_changes_without_losing_draft(qtbot, new_path):
+def test_body_editor_detects_external_changes_without_losing_draft(qtbot, monkeypatch, new_path):
     panel = MapPanel()
     qtbot.addWidget(panel)
     panel.set_content("/Test.md", "# Root\n\n## Parent\nbody\n")
@@ -1242,6 +1246,8 @@ def test_body_editor_detects_external_changes_without_losing_draft(qtbot, new_pa
     assert popup.editor.toPlainText() == "My draft"
     assert "page changed" in popup.error_label.text()
     assert panel._current_markdown == external
+    monkeypatch.setattr(TaskSaveChangesDialog, "question", lambda *args: QMessageBox.Discard)
+    popup.reject()
 
 
 def test_body_editor_keeps_headings_in_map_controls(qtbot):
@@ -1657,7 +1663,9 @@ def test_content_dots_show_own_body_separately_from_child_content(qtbot):
         assert float(dot.attrib["r"]) <= 3
 
 
-def test_body_popup_click_outside_cancels_without_changing_page_or_undo(qtbot):
+def test_body_popup_click_outside_cancels_without_changing_page_or_undo(qtbot, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(TaskSaveChangesDialog, "question", lambda *args: prompts.append(args) or QMessageBox.Discard)
     panel = MapPanel()
     panel.set_window_mode_control(visible=True)
     qtbot.addWidget(panel)
@@ -1676,6 +1684,7 @@ def test_body_popup_click_outside_cancels_without_changing_page_or_undo(qtbot):
     edits = []
     panel.headingReorderRequested.connect(lambda *args: edits.append(args))
     QTest.mouseClick(panel.preview_label, Qt.LeftButton, pos=QPoint(5, 5))
+    assert len(prompts) == 1
     assert panel._body_editor is None
     assert not popup.isVisible()
     assert panel._current_markdown == before
@@ -1702,7 +1711,9 @@ def test_body_popup_internal_clicks_do_not_cancel_and_save_button_still_works(qt
     assert "Saved text" in panel._current_markdown
 
 
-def test_body_popup_application_deactivation_cancels_draft(qtbot):
+def test_body_popup_application_deactivation_cancels_draft(qtbot, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(TaskSaveChangesDialog, "question", lambda *args: prompts.append(args) or QMessageBox.Discard)
     panel = MapPanel()
     panel.set_window_mode_control(visible=True)
     qtbot.addWidget(panel)
@@ -1712,6 +1723,7 @@ def test_body_popup_application_deactivation_cancels_draft(qtbot):
     panel._edit_selected_body()
     panel._body_editor.editor.setPlainText("Discard on leaving")
     QApplication.sendEvent(QApplication.instance(), QEvent(QEvent.ApplicationDeactivate))
+    assert len(prompts) == 1
     assert panel._body_editor is None
     assert panel._current_markdown == original
 
