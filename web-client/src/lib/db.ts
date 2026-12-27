@@ -47,8 +47,8 @@ export class StillPointDatabase extends Dexie {
   tasks!: Table<Task, string>;
   outbox!: Table<OutboxItem, number>;
 
-  constructor() {
-    super('stillpoint-web-client');
+  constructor(vaultKey: string) {
+    super(`stillpoint-web-client.${vaultKey}`);
     
     this.version(1).stores({
       pages: 'page_id, path, updated, rev, deleted',
@@ -58,5 +58,3 @@ export class StillPointDatabase extends Dexie {
     });
   }
 }
-
-export const db = new StillPointDatabase();

@@ -7,6 +7,7 @@ import path from 'path'
 // https://vite.dev/config/
 const certPath = process.env.DEV_SSL_CERT
 const keyPath = process.env.DEV_SSL_KEY
+const proxyTarget = process.env.DEV_API_PROXY_TARGET || 'http://localhost:8000'
 const httpsConfig =
   certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)
     ? {
@@ -64,23 +65,27 @@ export default defineConfig({
     https: httpsConfig,
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        target: proxyTarget,
         changeOrigin: true
       },
       '/auth': {
-        target: 'http://localhost:8000',
+        target: proxyTarget,
         changeOrigin: true
       },
       '/sync': {
-        target: 'http://localhost:8000',
+        target: proxyTarget,
         changeOrigin: true
       },
       '/recent': {
-        target: 'http://localhost:8000',
+        target: proxyTarget,
         changeOrigin: true
       },
       '/tags': {
-        target: 'http://localhost:8000',
+        target: proxyTarget,
+        changeOrigin: true
+      },
+      '/files': {
+        target: proxyTarget,
         changeOrigin: true
       }
     }

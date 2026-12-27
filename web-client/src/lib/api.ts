@@ -1,4 +1,4 @@
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000';
 
 export interface AuthTokens {
   access_token: string;
@@ -17,23 +17,36 @@ export class APIError extends Error {
   }
 }
 
-class APIClient {
+export class APIClient {
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
   private serverPasswordHash: string | null = null;
+  private readonly tokenKey: string;
+  private readonly sessionId: string;
+  readonly vaultPath: string | null;
+  private tokenGeneration = 0;
 
-  constructor() {
-    // Load tokens from localStorage
-    this.accessToken = localStorage.getItem('access_token');
-    this.refreshToken = localStorage.getItem('refresh_token');
+  constructor(vaultPath: string | null = null) {
+    this.vaultPath = vaultPath;
+    this.tokenKey = `stillpoint.vault.tokens.${JSON.stringify([API_BASE_URL, vaultPath])}`;
+    this.sessionId = `pwa-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+    const stored = vaultPath ? sessionStorage.getItem(this.tokenKey) : null;
+    if (stored) {
+      try {
+        const tokens: AuthTokens = JSON.parse(stored);
+        this.accessToken = tokens.access_token;
+        this.refreshToken = tokens.refresh_token;
+      } catch {
+        sessionStorage.removeItem(this.tokenKey);
+      }
+    }
     this.serverPasswordHash = sessionStorage.getItem('server_password_hash');
   }
 
   setTokens(tokens: AuthTokens) {
     this.accessToken = tokens.access_token;
     this.refreshToken = tokens.refresh_token;
-    localStorage.setItem('access_token', tokens.access_token);
-    localStorage.setItem('refresh_token', tokens.refresh_token);
+    sessionStorage.setItem(this.tokenKey, JSON.stringify(tokens));
   }
 
   async setServerPassword(password: string): Promise<void> {
@@ -54,10 +67,10 @@ class APIClient {
   }
 
   clearTokens() {
+    this.tokenGeneration++;
     this.accessToken = null;
     this.refreshToken = null;
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
+    sessionStorage.removeItem(this.tokenKey);
   }
 
   private async request<T>(
@@ -67,6 +80,9 @@ class APIClient {
     const url = `${API_BASE_URL}${endpoint}`;
     const isFormData = options.body instanceof FormData;
     const headers = new Headers(options.headers || {});
+    if (this.vaultPath) {
+      headers.set('X-Stillpoint-Window-Id', this.sessionId);
+    }
     if (!headers.has('Content-Type') && !isFormData) {
       headers.set('Content-Type', 'application/json');
     }
@@ -112,17 +128,20 @@ class APIClient {
 
   async refreshAccessToken(): Promise<boolean> {
     if (!this.refreshToken) return false;
+    const generation = this.tokenGeneration;
 
     try {
       const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${this.refreshToken}`,
+          'X-Stillpoint-Window-Id': this.sessionId,
         },
       });
 
       if (response.ok) {
         const tokens: AuthTokens = await response.json();
+        if (generation !== this.tokenGeneration) return false;
         this.setTokens(tokens);
         return true;
       }
@@ -130,7 +149,7 @@ class APIClient {
       console.error('Token refresh failed:', error);
     }
 
-    this.clearTokens();
+    if (generation === this.tokenGeneration) this.clearTokens();
     return false;
   }
 
@@ -179,10 +198,15 @@ class APIClient {
   }
 
   async selectVault(path: string) {
+    if (path !== this.vaultPath) throw new Error('Vault does not match this session');
     return this.request<{ root: string }>('/api/vault/select', {
       method: 'POST',
       body: JSON.stringify({ path }),
     });
+  }
+
+  rawFileUrl(path: string) {
+    return `${API_BASE_URL}/api/file/raw?path=${encodeURIComponent(path)}&window_id=${encodeURIComponent(this.sessionId)}`;
   }
 
   async getTree(path: string = '/', recursive: boolean = true) {
@@ -193,7 +217,7 @@ class APIClient {
 
   // Page endpoints
   async readPage(path: string, viewed = false) {
-    return this.request<{ content: string; rev?: number; mtime_ns?: number }>('/api/file/read', {
+    return this.request<{ content: string; rev?: number; mtime_ns?: number; content_sha256: string }>('/api/file/read', {
       method: 'POST',
       body: JSON.stringify({ path, viewed }),
     });
@@ -205,7 +229,7 @@ class APIClient {
       headers['If-Match'] = String(ifMatch);
     }
 
-    return this.request<{ ok: boolean; rev?: number; mtime_ns?: number }>('/api/file/write', {
+    return this.request<{ ok: boolean; rev?: number; mtime_ns?: number; content_sha256: string }>('/api/file/write', {
       method: 'POST',
       headers,
       body: JSON.stringify({ path, content }),

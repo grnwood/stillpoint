@@ -9,34 +9,38 @@ import addPageIcon from '../assets/addpage.svg';
 import addImageIcon from '../assets/add-image.svg';
 import cameraIcon from '../assets/camera.svg';
 import microphoneIcon from '../assets/microphone.svg';
-import { API_BASE_URL, APIError, apiClient } from '../lib/api';
+import { APIError, APIClient } from '../lib/api';
+import { hasPageEdits, reconcilePageContent } from '../lib/page-sync';
+import { photoDimensions } from '../lib/camera-photo';
+import { CameraCapture } from './CameraCapture';
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
-const CACHE_PREFIX = 'stillpoint.page.cache.';
-const SERVER_PREFIX = 'stillpoint.page.server.';
+type Vault = { name: string; path: string };
 
 type HomePageProps = {
+  apiClient: APIClient;
+  vaultKey: string;
+  activeVault: Vault;
+  knownVaults: Vault[];
+  onSwitchVault: (vault: Vault) => void;
+  onChooseVault: () => void;
   headerLeft?: React.ReactNode;
   onLogout?: () => void;
 };
 
-export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
+export const HomePage: React.FC<HomePageProps> = ({ apiClient, vaultKey, activeVault, knownVaults, onSwitchVault, onChooseVault, headerLeft, onLogout }) => {
+  const CACHE_PREFIX = `stillpoint.page.cache.${vaultKey}.`;
+  const SERVER_PREFIX = `stillpoint.page.server.${vaultKey}.`;
   const [recentPages, setRecentPages] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [activePath, setActivePath] = useState('');
   const [content, setContent] = useState('');
   const [serverContent, setServerContent] = useState<string | null>(null);
+  const [serverHash, setServerHash] = useState<string | null>(null);
   const [loadingPage, setLoadingPage] = useState(false);
   const [hydrating, setHydrating] = useState(false);
-  const [currentRev, setCurrentRev] = useState<number | null>(null);
-  const [serverRev, setServerRev] = useState<number | null>(null);
-  const [currentMtime, setCurrentMtime] = useState<number | null>(null);
-  const [serverMtime, setServerMtime] = useState<number | null>(null);
   const [conflict, setConflict] = useState(false);
-  const [conflictContent, setConflictContent] = useState<string | null>(null);
-  const [conflictRev, setConflictRev] = useState<number | null>(null);
-  const [conflictMtime, setConflictMtime] = useState<number | null>(null);
   const [attachments, setAttachments] = useState<string[]>([]);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [error, setError] = useState('');
@@ -47,6 +51,10 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
   const [tagMatches, setTagMatches] = useState<string[]>([]);
   const [tagQuery, setTagQuery] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const [cameraError, setCameraError] = useState('');
+  const [isAttachingImage, setIsAttachingImage] = useState(false);
   const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [isRecordingPaused, setIsRecordingPaused] = useState(false);
   const [audioSupportError, setAudioSupportError] = useState('');
@@ -55,7 +63,9 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const contentTopRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
-  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraRequest = useRef(0);
+  const imageBusy = useRef(false);
   const micInputRef = useRef<HTMLInputElement | null>(null);
   const audioRecorderRef = useRef<MediaRecorder | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
@@ -64,6 +74,12 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
   const recordStartRef = useRef<number | null>(null);
   const recordTimerRef = useRef<number | null>(null);
   const recordAccumulatedRef = useRef(0);
+
+  useEffect(() => () => {
+    cameraRequest.current++;
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+  }, []);
 
   const cleanupRecordingState = () => {
     if (recordTimerRef.current) {
@@ -78,8 +94,11 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
   const saveTimeoutRef = useRef<number | null>(null);
   const contentRef = useRef(content);
   const serverContentRef = useRef(serverContent);
-  const serverRevRef = useRef(serverRev);
-  const serverMtimeRef = useRef(serverMtime);
+  const pageGeneration = useRef(0);
+  const saveEpoch = useRef(0);
+  const savingPage = useRef<number | null>(null);
+  const failedSave = useRef<{ generation: number; content: string } | null>(null);
+  useEffect(() => () => { pageGeneration.current++; }, []);
   const toolbarButtonStyle: React.CSSProperties = {
     padding: '6px 10px',
     border: '1px solid #222',
@@ -107,6 +126,24 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
 
   const pageName = activePath ? formatPagePath(activePath) : '';
 
+  const leaveVault = (action: () => void) => {
+    if (cameraOpen || imageBusy.current) {
+      setError('Finish attaching the photo before leaving this vault.');
+      return;
+    }
+    if (isRecordingAudio) {
+      setError('Finish the audio recording before leaving this vault.');
+      return;
+    }
+    if (activePath && !hydrating && !loadingPage && content !== serverContent) {
+      // Keep unsaved edits with their original vault even if the network is down.
+      localStorage.setItem(`${CACHE_PREFIX}${activePath}`, content);
+      if (serverContent !== null) localStorage.setItem(`${SERVER_PREFIX}${activePath}`, serverContent);
+    }
+    stopAudioPlayback();
+    action();
+  };
+
   const toPageRelativePath = (attachmentPath: string) => {
     if (!attachmentPath || !activePath) return attachmentPath;
     const pageParts = activePath.replace(/^\/+/, '').split('/');
@@ -128,6 +165,7 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
 
   // Helper to create a new page at the current level
   const handleCreateNewPage = async () => {
+    if (cameraOpen || imageBusy.current) return;
     const nameInput = window.prompt('Enter a page name');
     if (nameInput === null) return;
     const rawName = nameInput.trim();
@@ -158,21 +196,14 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
     try {
       await apiClient.writePage(newPath, '', undefined);
       const pageInfo = await apiClient.readPage(newPath);
+      pageGeneration.current++;
       setActivePath(newPath);
-      setContent('');
+      setContent(pageInfo.content);
       setIsEditing(true);
       setSaveStatus('idle');
       setServerContent(pageInfo.content ?? '');
-      const nextRev = typeof pageInfo.rev === 'number' ? pageInfo.rev : null;
-      const nextMtime = typeof pageInfo.mtime_ns === 'number' ? pageInfo.mtime_ns : null;
-      setCurrentRev(nextRev);
-      setServerRev(nextRev);
-      setCurrentMtime(nextMtime);
-      setServerMtime(nextMtime);
+      setServerHash(pageInfo.content_sha256);
       setConflict(false);
-      setConflictContent(null);
-      setConflictRev(null);
-      setConflictMtime(null);
       setAttachments([]);
     } catch (err: any) {
       setError(err.message || 'Failed to create new page');
@@ -184,15 +215,64 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
       setError('Open or create a page before attaching images.');
       return;
     }
-    imageInputRef.current?.click();
+    if (!imageBusy.current && !loadingPage && !hydrating) imageInputRef.current?.click();
   };
 
-  const handleCameraButtonClick = () => {
+  const closeCamera = () => {
+    cameraRequest.current++;
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    setCameraStream(null);
+    setCameraOpen(false);
+  };
+
+  const handleCameraButtonClick = async () => {
     if (!activePath) {
       setError('Open or create a page before attaching images.');
       return;
     }
-    cameraInputRef.current?.click();
+    if (cameraOpen || imageBusy.current || loadingPage || hydrating) return;
+    const request = ++cameraRequest.current;
+    setCameraOpen(true);
+    setCameraError('');
+    setError('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Camera access requires HTTPS and a compatible browser. You can choose an existing photo instead.');
+      return;
+    }
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280, max: 1280 },
+            height: { ideal: 720, max: 960 },
+            frameRate: { ideal: 15, max: 30 },
+          },
+        });
+      } catch (err) {
+        if (request !== cameraRequest.current) return;
+        if (!(err instanceof Error) || err.name !== 'OverconstrainedError') throw err;
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 } },
+        });
+      }
+      if (request !== cameraRequest.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      cameraStreamRef.current = stream;
+      setCameraStream(stream);
+    } catch (err) {
+      if (request !== cameraRequest.current) return;
+      const message = err instanceof Error && err.name === 'NotAllowedError'
+        ? 'Camera permission was denied. Enable camera access in your browser or choose an existing photo.'
+        : 'Could not open the camera. Close other apps using the camera or choose an existing photo.';
+      setCameraError(message);
+    }
   };
 
   const handleMicButtonClick = () => {
@@ -208,73 +288,77 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
   };
 
   const downscaleImageIfNeeded = async (file: File): Promise<File> => {
-    const MAX_DIMENSION = 640; // more aggressive cap
-    const SCALE_FALLBACK = 0.3; // fallback even more aggressive
-    const TARGET_SIZE = 0.5 * 1024 * 1024; // aim even smaller
-    const MAX_SAFE_SIZE = 8 * 1024 * 1024; // warn if above this
-    if (!file.type.startsWith('image/')) return file;
-    if (file.size > MAX_SAFE_SIZE) {
-      setError('Image is too large to process safely on this device. Please choose a smaller image.');
-      return file;
-    }
+    const MAX_DIMENSION = 640;
+    const TARGET_SIZE = 0.5 * 1024 * 1024;
+    const MAX_SAFE_SIZE = 8 * 1024 * 1024;
+    if (!file.type.startsWith('image/') || file.size <= TARGET_SIZE || file.size > MAX_SAFE_SIZE) return file;
+    let bitmap: ImageBitmap | null = null;
+    let canvas: HTMLCanvasElement | null = null;
     try {
-      const bitmap = await createImageBitmap(file);
-      const { width, height } = bitmap;
-      const longest = Math.max(width, height);
-      const baseScale = longest > MAX_DIMENSION ? MAX_DIMENSION / longest : 1;
-      const scale = Math.min(baseScale, SCALE_FALLBACK);
-      const nextW = Math.max(1, Math.round(width * scale));
-      const nextH = Math.max(1, Math.round(height * scale));
-      if (file.size <= TARGET_SIZE && scale >= 1) {
-        bitmap.close?.();
-        return file;
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = nextW;
-      canvas.height = nextH;
+      bitmap = await createImageBitmap(file, { resizeWidth: MAX_DIMENSION, resizeQuality: 'medium' });
+      const dimensions = photoDimensions(bitmap.width, bitmap.height, MAX_DIMENSION);
+      canvas = document.createElement('canvas');
+      canvas.width = dimensions.width;
+      canvas.height = dimensions.height;
       const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        bitmap.close?.();
-        return file;
-      }
+      if (!ctx) return file;
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      bitmap.close?.();
+      bitmap.close();
+      bitmap = null;
       const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.5)
+        canvas!.toBlob((b) => resolve(b), 'image/jpeg', 0.5)
       );
-      // Release memory
-      canvas.width = 1;
-      canvas.height = 1;
       if (!blob) return file;
-      return new File([blob], file.name, { type: 'image/jpeg', lastModified: Date.now() });
+      return new File([blob], `${file.name.replace(/\.[^.]+$/, '')}.jpg`, { type: 'image/jpeg', lastModified: Date.now() });
     } catch {
-      setError('Failed to process image. Try a smaller one.');
       return file;
+    } finally {
+      bitmap?.close();
+      if (canvas) {
+        canvas.width = 1;
+        canvas.height = 1;
+      }
     }
   };
 
-  const handleImagesSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files || []);
-    event.target.value = '';
-    if (!files.length || !activePath) return;
+  const attachImages = async (files: File[], resize: boolean) => {
+    if (!files.length || !activePath || imageBusy.current) return;
+    imageBusy.current = true;
+    setIsAttachingImage(true);
+    const path = activePath;
+    const generation = pageGeneration.current;
     setError('');
     try {
-      const processed: File[] = [];
       for (const file of files) {
-        // Downscale large images to reduce memory pressure on mobile
-        processed.push(await downscaleImageIfNeeded(file));
+        const processed = resize ? await downscaleImageIfNeeded(file) : file;
+        if (generation !== pageGeneration.current) return;
+        const result = await apiClient.attachFiles(path, [processed]);
+        if (generation !== pageGeneration.current) return;
+        const attachmentPaths = result.attachments || [];
+        if (!attachmentPaths.length) throw new Error('The server did not return an attachment.');
+        setAttachments((prev) => Array.from(new Set([...prev, ...attachmentPaths])));
+        setContent((prev) => {
+          const md = attachmentPaths.map((p) => `![](${toPageRelativePath(p)})`).join('\n');
+          return prev ? `${prev}\n\n${md}\n` : `${md}\n`;
+        });
       }
-      const result = await apiClient.attachFiles(activePath, processed);
-      const attachmentPaths = result.attachments || [];
-      if (!attachmentPaths.length) return;
-      setAttachments((prev) => Array.from(new Set([...prev, ...attachmentPaths])));
-      setContent((prev) => {
-        const md = attachmentPaths.map((p) => `![](${toPageRelativePath(p)})`).join('\n');
-        return prev ? `${prev}\n\n${md}\n` : `${md}\n`;
-      });
     } catch (err: any) {
-      setError(err.message || 'Failed to attach images');
+      if (generation === pageGeneration.current) setError(err.message || 'Failed to attach images');
+    } finally {
+      imageBusy.current = false;
+      if (generation === pageGeneration.current) setIsAttachingImage(false);
     }
+  };
+
+  const handleImagesSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = '';
+    void attachImages(files, true);
+  };
+
+  const handleCameraPhoto = (file: File) => {
+    closeCamera();
+    void attachImages([file], false);
   };
 
   const handleAudioSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -493,7 +577,7 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
 
   const buildFileUrl = (vaultPath: string) => {
     if (!vaultPath) return '';
-    return `${API_BASE_URL}/api/file/raw?path=${encodeURIComponent(vaultPath)}`;
+    return apiClient.rawFileUrl(vaultPath);
   };
 
   const resolveWikiTarget = (raw: string) => {
@@ -650,61 +734,73 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
     setTagMatches(filtered);
   };
 
+  const cachePage = (path: string, local: string, base: string) => {
+    localStorage.setItem(`${CACHE_PREFIX}${path}`, local);
+    localStorage.setItem(`${SERVER_PREFIX}${path}`, base);
+  };
+
+  const acceptServerPage = (path: string, remote: { content: string; content_sha256: string }, local: string) => {
+    contentRef.current = local;
+    serverContentRef.current = remote.content;
+    setContent(local);
+    setServerContent(remote.content);
+    setServerHash(remote.content_sha256);
+    setConflict(false);
+    cachePage(path, local, remote.content);
+  };
+
   const openPage = async (path: string) => {
-    if (!path) return;
+    if (!path || cameraOpen || imageBusy.current) return;
+    const generation = ++pageGeneration.current;
+    failedSave.current = null;
     setError('');
     setActivePath(path);
     setLoadingPage(true);
     setHydrating(true);
     setSaveStatus('idle');
     setServerContent(null);
-    setCurrentRev(null);
-    setServerRev(null);
-    setCurrentMtime(null);
-    setServerMtime(null);
+    setServerHash(null);
     setConflict(false);
-    setConflictContent(null);
-    setConflictRev(null);
-    setConflictMtime(null);
     setAttachments([]);
     setIsEditing(false);
-    const cacheKey = `${CACHE_PREFIX}${path}`;
-    const cached = localStorage.getItem(cacheKey);
-    if (cached !== null) {
-      setContent(cached);
-    } else {
-      setContent('');
-    }
+    const cached = localStorage.getItem(`${CACHE_PREFIX}${path}`);
+    const cachedServer = localStorage.getItem(`${SERVER_PREFIX}${path}`);
+    contentRef.current = cached ?? '';
+    serverContentRef.current = cachedServer;
+    setContent(cached ?? '');
     try {
       const result = await apiClient.readPage(path, true);
-      const nextRev = typeof result.rev === 'number' ? result.rev : null;
-      const nextMtime = typeof result.mtime_ns === 'number' ? result.mtime_ns : null;
-      setServerContent(result.content);
-      setCurrentRev(nextRev);
-      setServerRev(nextRev);
-      setCurrentMtime(nextMtime);
-      setServerMtime(nextMtime);
-      if (cached === null) {
-        setContent(result.content);
+      if (generation !== pageGeneration.current) return;
+      const merged = reconcilePageContent(cached, cachedServer, result.content);
+      if (merged.conflict) {
+        setServerContent(cachedServer);
+        setConflict(true);
+        setSaveStatus('error');
+      } else {
+        acceptServerPage(path, result, merged.content);
       }
       try {
         const attachmentResult = await apiClient.listAttachments(path);
+        if (generation !== pageGeneration.current) return;
         const attachmentPaths = (attachmentResult.attachments || []).map((item) => item.attachment_path);
         setAttachments(attachmentPaths);
       } catch (err) {
         console.error('Failed to load attachments:', err);
       }
     } catch (err: any) {
+      if (generation !== pageGeneration.current) return;
+      setServerContent(cachedServer);
       setError(err.message || 'Failed to load page');
     } finally {
-      setLoadingPage(false);
-      setHydrating(false);
-      requestAnimationFrame(() => {
-        contentTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        if (editorRef.current) {
-          editorRef.current.focus();
-        }
-      });
+      if (generation === pageGeneration.current) {
+        setLoadingPage(false);
+        setHydrating(false);
+        requestAnimationFrame(() => {
+          if (generation !== pageGeneration.current) return;
+          contentTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          editorRef.current?.focus();
+        });
+      }
     }
   };
 
@@ -756,155 +852,121 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
     });
   };
 
-  useEffect(() => {
-    if (!activePath) return;
-    if (hydrating || loadingPage) return;
-    if (conflict) return;
-    if (saveTimeoutRef.current) {
-      window.clearTimeout(saveTimeoutRef.current);
-    }
-    const cacheKey = `${CACHE_PREFIX}${activePath}`;
-    updateTagMatches(content, editorRef.current?.selectionStart || 0);
-    saveTimeoutRef.current = window.setTimeout(async () => {
-      try {
-        setSaveStatus('saving');
-        // For new pages (no rev/mtime), skip If-Match and write directly
-        let latestRev = currentRev;
-        let latestMtime = currentMtime;
-        let isNewPage = latestRev === null && latestMtime === null;
-        let ifMatchValue: string | undefined = undefined;
-        if (!isNewPage) {
-          try {
-            const info = await apiClient.readPage(activePath);
-            latestRev = typeof info.rev === 'number' ? info.rev : null;
-            latestMtime = typeof info.mtime_ns === 'number' ? info.mtime_ns : null;
-          } catch {}
-          ifMatchValue = latestMtime !== null ? `mtime:${latestMtime}` : (latestRev !== null ? `rev:${latestRev}` : undefined);
+  const savePage = async (force = false) => {
+    if (!activePath || savingPage.current === pageGeneration.current) return;
+    const generation = pageGeneration.current;
+    const path = activePath;
+    const draft = content;
+    const base = serverContent;
+    if (!force && (!hasPageEdits(draft, base) || !serverHash)) return;
+    savingPage.current = generation;
+    saveEpoch.current++;
+    setError('');
+    setSaveStatus('saving');
+    try {
+      const result = await apiClient.writePage(path, draft, force ? undefined : `sha256:${serverHash}`);
+      if (generation !== pageGeneration.current) {
+        // An older request must not overwrite a newer page's cache.
+        if (localStorage.getItem(`${SERVER_PREFIX}${path}`) === base) {
+          cachePage(path, localStorage.getItem(`${CACHE_PREFIX}${path}`) ?? draft, draft);
         }
-        const result = await apiClient.writePage(activePath, content, isNewPage ? undefined : ifMatchValue);
-        localStorage.setItem(cacheKey, content);
-        localStorage.setItem(`${SERVER_PREFIX}${activePath}`, content);
-        setSaveStatus('saved');
-        if (typeof result.rev === 'number') {
-          setCurrentRev(result.rev);
-          setServerRev(result.rev);
-        }
-        if (typeof result.mtime_ns === 'number') {
-          setCurrentMtime(result.mtime_ns);
-          setServerMtime(result.mtime_ns);
-        }
-        setServerContent(content);
-      } catch (err: any) {
-        if (err instanceof APIError && err.status === 409) {
-          // On conflict, fetch latest server revision/mtime and content
-          try {
-            const info = await apiClient.readPage(activePath);
-            if (info.content === content) {
-              // Server already has our content; just adopt its metadata and mark saved.
-              const nextRev = typeof info.rev === 'number' ? info.rev : null;
-              const nextMtime = typeof info.mtime_ns === 'number' ? info.mtime_ns : null;
-              setCurrentRev(nextRev);
-              setServerRev(nextRev);
-              setCurrentMtime(nextMtime);
-              setServerMtime(nextMtime);
-              setServerContent(content);
-              setConflict(false);
-              setConflictContent(null);
-              setConflictRev(null);
-              setConflictMtime(null);
-              localStorage.setItem(cacheKey, content);
-              localStorage.setItem(`${SERVER_PREFIX}${activePath}`, content);
-              setSaveStatus('saved');
-              return;
-            }
-            // True conflict: show conflict UI and stop retrying
-            // Update local mtime/rev from server before showing conflict
-            if (typeof info.rev === 'number') {
-              setCurrentRev(info.rev);
-              setServerRev(info.rev);
-            }
-            if (typeof info.mtime_ns === 'number') {
-              setCurrentMtime(info.mtime_ns);
-              setServerMtime(info.mtime_ns);
-            }
+        return;
+      }
+      cachePage(path, contentRef.current, draft);
+      serverContentRef.current = draft;
+      setServerContent(draft);
+      setServerHash(result.content_sha256);
+      setConflict(false);
+      failedSave.current = null;
+      setSaveStatus('saved');
+    } catch (err) {
+      if (generation !== pageGeneration.current) return;
+      if (err instanceof APIError && err.status === 409) {
+        try {
+          const remote = await apiClient.readPage(path);
+          if (generation !== pageGeneration.current) return;
+          const local = contentRef.current;
+          // A completed save or matching remote content is not a conflict.
+          const merged = reconcilePageContent(local, remote.content === draft ? draft : base, remote.content);
+          if (merged.conflict) {
             setConflict(true);
-            setConflictRev(typeof info.rev === 'number' ? info.rev : null);
-            setConflictMtime(typeof info.mtime_ns === 'number' ? info.mtime_ns : null);
-            setConflictContent(typeof info.content === 'string' ? info.content : '');
-            setSaveStatus('error');
-            return;
-          } catch (retryErr: any) {
-            const detail = retryErr.detail as { current_rev?: number; current_mtime_ns?: number; current_content?: string } | undefined;
-            setConflict(true);
-            setConflictRev(typeof detail?.current_rev === 'number' ? detail?.current_rev : null);
-            setConflictMtime(typeof detail?.current_mtime_ns === 'number' ? detail?.current_mtime_ns : null);
-            setConflictContent(typeof detail?.current_content === 'string' ? detail.current_content : '');
             setSaveStatus('error');
             return;
           }
+          acceptServerPage(path, remote, merged.content);
+          if (merged.content === remote.content) {
+            failedSave.current = null;
+            setSaveStatus('saved');
+            return;
+          }
+          if (remote.content !== base) {
+            failedSave.current = null;
+            setSaveStatus('idle');
+            return;
+          }
+        } catch (readError) {
+          console.error('Failed to verify save conflict:', readError);
         }
-        console.error('Save failed:', err);
-        setSaveStatus('error');
       }
-    }, 800);
-    return () => {
-      if (saveTimeoutRef.current) {
-        window.clearTimeout(saveTimeoutRef.current);
-      }
-    };
-  }, [content, activePath, hydrating, loadingPage, conflict, currentRev]);
+      if (generation !== pageGeneration.current) return;
+      failedSave.current = { generation, content: draft };
+      setError('Could not save the page. Your local edits are retained.');
+      setSaveStatus('error');
+    } finally {
+      saveEpoch.current++;
+      if (savingPage.current === generation) savingPage.current = null;
+    }
+  };
 
   useEffect(() => {
     contentRef.current = content;
     serverContentRef.current = serverContent;
-    serverRevRef.current = serverRev;
-    serverMtimeRef.current = serverMtime;
-  }, [content, serverContent, serverRev, serverMtime]);
+  }, [content, serverContent]);
 
   useEffect(() => {
-    if (!activePath) return;
+    if (!activePath || hydrating || loadingPage) return;
+    if (serverContent === null) return;
+    cachePage(activePath, content, serverContent);
+    if (!hasPageEdits(content, serverContent)) return;
+    if (conflict || !serverHash || saveStatus === 'saving') return;
+    if (failedSave.current?.generation === pageGeneration.current && failedSave.current.content === content) return;
+    updateTagMatches(content, editorRef.current?.selectionStart || 0);
+    const generation = pageGeneration.current;
+    saveTimeoutRef.current = window.setTimeout(() => {
+      if (generation === pageGeneration.current) void savePage();
+    }, 800);
+    return () => {
+      if (saveTimeoutRef.current !== null) window.clearTimeout(saveTimeoutRef.current);
+    };
+  }, [content, activePath, hydrating, loadingPage, conflict, serverContent, serverHash, saveStatus]);
+
+  useEffect(() => {
+    if (!activePath || hydrating || loadingPage) return;
+    const generation = pageGeneration.current;
     let cancelled = false;
+    let polling = false;
     const poll = async () => {
+      if (polling || savingPage.current === generation) return;
+      polling = true;
+      const epoch = saveEpoch.current;
       try {
-        const result = await apiClient.readPage(activePath);
-        if (cancelled) return;
-        const nextRev = typeof result.rev === 'number' ? result.rev : null;
-        const nextMtime = typeof result.mtime_ns === 'number' ? result.mtime_ns : null;
-        const prevRev = serverRevRef.current;
-        const prevMtime = serverMtimeRef.current;
-        if (nextMtime !== null && prevMtime !== null) {
-          if (nextMtime == prevMtime) {
-            return;
-          }
-        } else if (nextRev === null || nextRev === prevRev) {
+        const remote = await apiClient.readPage(activePath);
+        if (cancelled || generation !== pageGeneration.current || epoch !== saveEpoch.current) return;
+        const base = serverContentRef.current;
+        const local = contentRef.current;
+        if (remote.content === base && serverHash === remote.content_sha256 && !conflict) return;
+        const merged = reconcilePageContent(base === null && local === '' ? null : local, base, remote.content);
+        if (merged.conflict) {
+          setConflict(true);
+          setSaveStatus('error');
           return;
         }
-        const localContent = contentRef.current;
-        const currentServerContent = serverContentRef.current ?? '';
-        if (localContent === result.content) {
-          setServerContent(result.content);
-          setCurrentRev(nextRev);
-          setServerRev(nextRev);
-          setCurrentMtime(nextMtime);
-          setServerMtime(nextMtime);
-          return;
-        }
-        if (localContent === currentServerContent) {
-          setContent(result.content);
-          setServerContent(result.content);
-          setCurrentRev(nextRev);
-          setServerRev(nextRev);
-          setCurrentMtime(nextMtime);
-          setServerMtime(nextMtime);
-          return;
-        }
-        setConflict(true);
-        setConflictRev(nextRev);
-        setConflictMtime(nextMtime);
-        setConflictContent(result.content);
-        setSaveStatus('error');
+        acceptServerPage(activePath, remote, merged.content);
+        if (merged.content === remote.content) setSaveStatus('idle');
       } catch (err) {
         console.error('Polling failed:', err);
+      } finally {
+        polling = false;
       }
     };
     const intervalId = window.setInterval(poll, 5000);
@@ -912,95 +974,25 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, [activePath]);
+  }, [activePath, hydrating, loadingPage, serverHash, conflict]);
 
   const handleReloadFromServer = async () => {
-    if (!activePath) return;
-    let serverText = conflictContent;
-    let nextRev = conflictRev;
-    let nextMtime = conflictMtime;
-
-    if (serverText === null || serverText === undefined) {
-      try {
-        const result = await apiClient.readPage(activePath);
-        serverText = result.content;
-        nextRev = typeof result.rev === 'number' ? result.rev : null;
-        nextMtime = typeof result.mtime_ns === 'number' ? result.mtime_ns : null;
-      } catch (err) {
-        console.error('Failed to reload server version:', err);
-        return;
-      }
+    if (!activePath || savingPage.current === pageGeneration.current) return;
+    const generation = pageGeneration.current;
+    try {
+      const remote = await apiClient.readPage(activePath);
+      if (generation !== pageGeneration.current) return;
+      acceptServerPage(activePath, remote, remote.content);
+      failedSave.current = null;
+      setError('');
+      setSaveStatus('idle');
+    } catch (err) {
+      setError('Could not reload the server version.');
     }
-
-    setContent(serverText ?? '');
-    setServerContent(serverText ?? '');
-    setCurrentRev(nextRev);
-    setServerRev(nextRev);
-    setCurrentMtime(nextMtime);
-    setServerMtime(nextMtime);
-    setConflict(false);
-    setConflictContent(null);
-    setConflictRev(null);
-    setConflictMtime(null);
-    setSaveStatus('idle');
   };
 
   const handleOverwriteServer = async () => {
-    if (!activePath) return;
-    setSaveStatus('saving');
-    try {
-      const ifMatchValue = conflict
-        ? undefined
-        : (currentMtime !== null
-          ? `mtime:${currentMtime}`
-          : (currentRev !== null ? `rev:${currentRev}` : undefined));
-      const result = await apiClient.writePage(activePath, content, ifMatchValue);
-      if (typeof result.rev === 'number') {
-        setCurrentRev(result.rev);
-        setServerRev(result.rev);
-      }
-      if (typeof result.mtime_ns === 'number') {
-        setCurrentMtime(result.mtime_ns);
-        setServerMtime(result.mtime_ns);
-      }
-      setServerContent(content);
-      setConflict(false);
-      setConflictContent(null);
-      setConflictRev(null);
-      setConflictMtime(null);
-      setSaveStatus('saved');
-    } catch (err: any) {
-      if (err instanceof APIError && err.status === 409) {
-        try {
-          // Force overwrite without any precondition if the first attempt conflicted
-          const forced = await apiClient.writePage(activePath, content, undefined);
-          if (typeof forced.rev === 'number') {
-            setCurrentRev(forced.rev);
-            setServerRev(forced.rev);
-          }
-          if (typeof forced.mtime_ns === 'number') {
-            setCurrentMtime(forced.mtime_ns);
-            setServerMtime(forced.mtime_ns);
-          }
-          setServerContent(content);
-          setConflict(false);
-          setConflictContent(null);
-          setConflictRev(null);
-          setConflictMtime(null);
-          setSaveStatus('saved');
-          return;
-        } catch (forceErr: any) {
-          const detail = forceErr.detail as { current_rev?: number; current_mtime_ns?: number; current_content?: string } | undefined;
-          setConflict(true);
-          setConflictRev(typeof detail?.current_rev === 'number' ? detail?.current_rev : null);
-          setConflictMtime(typeof detail?.current_mtime_ns === 'number' ? detail?.current_mtime_ns : null);
-          setConflictContent(typeof detail?.current_content === 'string' ? detail.current_content : '');
-          setSaveStatus('error');
-          return;
-        }
-      }
-      setSaveStatus('error');
-    }
+    await savePage(true);
   };
 
   const toggleCheckboxLine = (lineIndex: number) => {
@@ -1084,19 +1076,20 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
 
   return (
     <div style={{ padding: 0, width: '100%', minHeight: '100vh', boxSizing: 'border-box' }}>
+      {cameraOpen && (
+        <CameraCapture
+          stream={cameraStream}
+          error={cameraError}
+          onCapture={handleCameraPhoto}
+          onClose={closeCamera}
+          onChoosePhoto={() => { closeCamera(); imageInputRef.current?.click(); }}
+        />
+      )}
       <input
         ref={imageInputRef}
         type="file"
         accept="image/*"
         multiple
-        style={{ display: 'none' }}
-        onChange={handleImagesSelected}
-      />
-      <input
-        ref={cameraInputRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
         style={{ display: 'none' }}
         onChange={handleImagesSelected}
       />
@@ -1108,6 +1101,27 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
         style={{ display: 'none' }}
         onChange={handleAudioSelected}
       />
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px', borderBottom: '1px solid #ddd' }}>
+        <label htmlFor="vault-switcher" style={{ fontWeight: 600 }}>Vault</label>
+        <select
+          id="vault-switcher"
+          value={activeVault.path}
+          onChange={(event) => {
+            const path = event.target.value;
+            if (!path) {
+              leaveVault(onChooseVault);
+              return;
+            }
+            const vault = knownVaults.find((entry) => entry.path === path);
+            if (vault && vault.path !== activeVault.path) leaveVault(() => onSwitchVault(vault));
+          }}
+          style={{ flex: 1, minWidth: 0, minHeight: '44px', padding: '8px', fontSize: '16px', borderRadius: '4px' }}
+        >
+          {!knownVaults.some((vault) => vault.path === activeVault.path) && <option value={activeVault.path}>{activeVault.name}</option>}
+          {knownVaults.map((vault) => <option key={vault.path} value={vault.path}>{vault.name}</option>)}
+          <option value="">Choose another vault…</option>
+        </select>
+      </div>
       <nav style={{
         display: 'grid',
         gridTemplateColumns: '1fr auto 1fr',
@@ -1144,7 +1158,7 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
         <div style={{ justifySelf: 'end' }}>
           {onLogout && (
             <button
-              onClick={onLogout}
+              onClick={() => leaveVault(onLogout)}
               style={{
                 padding: '8px 14px',
                 backgroundColor: '#222',
@@ -1382,7 +1396,9 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ fontWeight: 600 }}>{formatPagePath(activePath) || activePath}</div>
               <div style={{ fontSize: '13px', color: '#666' }}>
-                {loadingPage
+                {isAttachingImage
+                  ? 'Attaching photo…'
+                  : loadingPage
                   ? 'Loading...'
                   : serverContent !== null && serverContent !== content
                     ? 'Syncing'
@@ -1442,6 +1458,7 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
                     type="button"
                     style={toolbarButtonStyle}
                     onClick={handleReloadFromServer}
+                    disabled={saveStatus === 'saving'}
                   >
                     Reload server version
                   </button>
@@ -1449,6 +1466,7 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
                     type="button"
                     style={toolbarButtonStyle}
                     onClick={handleOverwriteServer}
+                    disabled={saveStatus === 'saving'}
                   >
                     Overwrite with local
                   </button>
@@ -1498,10 +1516,10 @@ export const HomePage: React.FC<HomePageProps> = ({ headerLeft, onLogout }) => {
                   <button type="button" style={toolbarButtonStyle} onClick={() => applyWrap('[[', ']]')} aria-label="Wiki link">
                     <img src={mindmapIcon} alt="" style={toolbarIconStyle} />
                   </button>
-                  <button type="button" style={toolbarButtonStyle} onClick={handleImageButtonClick}>
+                  <button type="button" style={toolbarButtonStyle} onClick={handleImageButtonClick} disabled={isAttachingImage} aria-label="Choose image">
                     <img src={addImageIcon} alt="" style={toolbarIconStyle} />
                   </button>
-                  <button type="button" style={toolbarButtonStyle} onClick={handleCameraButtonClick}>
+                  <button type="button" style={toolbarButtonStyle} onClick={handleCameraButtonClick} disabled={isAttachingImage} aria-label="Take photo">
                     <img src={cameraIcon} alt="" style={toolbarIconStyle} />
                   </button>
                   <button type="button" style={toolbarButtonStyle} onClick={handleMicButtonClick}>

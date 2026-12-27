@@ -1,19 +1,31 @@
-import { db } from './db';
-import { apiClient } from './api';
+import { StillPointDatabase } from './db';
+import { APIClient } from './api';
 
 export class SyncManager {
   private syncInterval: number | null = null;
   private lastSyncRev: number = 0;
   private isSyncing: boolean = false;
+  private running = false;
+  private readonly db: StillPointDatabase;
+  private readonly revisionKey: string;
+  private readonly apiClient: APIClient;
+
+  constructor(apiClient: APIClient, vaultKey: string) {
+    this.apiClient = apiClient;
+    this.db = new StillPointDatabase(vaultKey);
+    this.revisionKey = `last_sync_rev.${vaultKey}`;
+  }
 
   async startSync() {
-    // Load last sync revision from localStorage
-    const stored = localStorage.getItem('last_sync_rev');
+    if (this.running) return;
+    this.running = true;
+    const stored = localStorage.getItem(this.revisionKey);
     this.lastSyncRev = stored ? parseInt(stored, 10) : 0;
 
     // Initial sync
     await this.pullChanges();
 
+    if (!this.running) return;
     // Start periodic sync (every 30 seconds)
     this.syncInterval = window.setInterval(() => {
       this.pullChanges();
@@ -22,6 +34,7 @@ export class SyncManager {
   }
 
   stopSync() {
+    this.running = false;
     if (this.syncInterval) {
       clearInterval(this.syncInterval);
       this.syncInterval = null;
@@ -29,7 +42,9 @@ export class SyncManager {
   }
 
   async pullChanges() {
-    if (this.isSyncing) return;
+    if (!this.running || this.isSyncing) return;
+    const db = this.db;
+    const apiClient = this.apiClient;
     
     try {
       this.isSyncing = true;
@@ -37,6 +52,7 @@ export class SyncManager {
       
       // Update local cache with changes
       for (const change of result.changes) {
+        if (!this.running) return;
         if (change.deleted) {
           await db.pages.delete(change.page_id);
         } else {
@@ -64,7 +80,7 @@ export class SyncManager {
 
       // Update last sync revision
       this.lastSyncRev = result.sync_revision;
-      localStorage.setItem('last_sync_rev', String(this.lastSyncRev));
+      localStorage.setItem(this.revisionKey, String(this.lastSyncRev));
       
     } catch (error) {
       console.error('Pull sync failed:', error);
@@ -74,9 +90,13 @@ export class SyncManager {
   }
 
   async pushChanges() {
+    if (!this.running) return;
+    const db = this.db;
+    const apiClient = this.apiClient;
     const outboxItems = await db.outbox.toArray();
     
     for (const item of outboxItems) {
+      if (!this.running) return;
       try {
         const result = await apiClient.writePage(item.path, item.content, item.rev);
         
@@ -108,7 +128,7 @@ export class SyncManager {
   }
 
   async queueEdit(page_id: string, path: string, content: string, rev: number) {
-    await db.outbox.add({
+    await this.db.outbox.add({
       page_id,
       path,
       content,
@@ -124,8 +144,6 @@ export class SyncManager {
   }
 
   async getOutboxCount(): Promise<number> {
-    return db.outbox.count();
+    return this.db.outbox.count();
   }
 }
-
-export const syncManager = new SyncManager();

@@ -27,7 +27,7 @@ class StateManager:
             self._state.root = root_path
         return root_path
 
-    def bind_session_root(self, session_id: str, path: str) -> Path:
+    def bind_session_root(self, session_id: str, path: str, *, allow_rebind: bool = True) -> Path:
         root_path = Path(path).expanduser().resolve()
         if not root_path.exists() or not root_path.is_dir():
             raise ValueError(f"Vault directory does not exist: {root_path}")
@@ -35,6 +35,9 @@ class StateManager:
         if not session_key:
             raise ValueError("Missing session id")
         with self._lock:
+            existing_root = self._session_roots.get(session_key)
+            if not allow_rebind and existing_root is not None and existing_root != root_path:
+                raise ValueError("Vault session belongs to a different vault")
             self._session_roots[session_key] = root_path
         return root_path
 

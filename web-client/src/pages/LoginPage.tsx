@@ -2,8 +2,63 @@ import React, { useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../lib/api';
 
+function PasswordInput({ id, value, onChange, minLength, autoComplete }: React.InputHTMLAttributes<HTMLInputElement>) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <div style={{ position: 'relative' }}>
+      <input
+        id={id}
+        type={visible ? 'text' : 'password'}
+        value={value}
+        onChange={onChange}
+        minLength={minLength}
+        autoComplete={autoComplete}
+        autoCapitalize="none"
+        spellCheck={false}
+        required
+        style={{
+          width: '100%',
+          boxSizing: 'border-box',
+          minHeight: '44px',
+          padding: '10px 48px 10px 10px',
+          fontSize: '16px',
+          border: '1px solid #ddd',
+          borderRadius: '4px'
+        }}
+      />
+      <button
+        type="button"
+        aria-label={visible ? 'Hide password' : 'Show password'}
+        title={visible ? 'Hide password' : 'Show password'}
+        aria-controls={id}
+        onClick={() => setVisible(!visible)}
+        style={{
+          position: 'absolute',
+          right: 0,
+          top: 0,
+          bottom: 0,
+          width: '44px',
+          display: 'grid',
+          placeItems: 'center',
+          padding: 0,
+          color: 'inherit',
+          background: 'transparent',
+          border: 'none'
+        }}
+      >
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+          <circle cx="12" cy="12" r="3" />
+          {visible && <path d="M3 3l18 18" />}
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 export const LoginPage: React.FC = () => {
-  const { authConfigured, vaultSelected, setup, login, refreshAuth } = useAuth();
+  const { authConfigured, vaultSelected, activeVault, selectionError, selectVault, showVaultPicker, setup, login } = useAuth();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [serverPassword, setServerPassword] = useState('');
@@ -49,12 +104,11 @@ export const LoginPage: React.FC = () => {
     }
   };
 
-  const handleSelectVault = async (path: string) => {
+  const handleSelectVault = async (vault: { name: string; path: string }) => {
     setError('');
     setLoading(true);
     try {
-      await apiClient.selectVault(path);
-      await refreshAuth();
+      await selectVault(vault);
     } catch (err: any) {
       setError(err.message || 'Failed to select vault');
     } finally {
@@ -69,9 +123,7 @@ export const LoginPage: React.FC = () => {
     try {
       const created = await apiClient.createVault(newVaultName.trim());
       setNewVaultName('');
-      await apiClient.selectVault(created.path);
-      await refreshAuth();
-      await loadVaults();
+      await selectVault({ name: created.name, path: created.path });
     } catch (err: any) {
       setError(err.message || 'Failed to create vault');
     } finally {
@@ -121,19 +173,12 @@ export const LoginPage: React.FC = () => {
             </p>
             <form onSubmit={handleServerPasswordSubmit}>
               <div style={{ marginBottom: '12px' }}>
-                <label style={{ display: 'block', marginBottom: '5px' }}>Server Admin Password</label>
-                <input
-                  type="password"
+                <label htmlFor="server-password" style={{ display: 'block', marginBottom: '5px' }}>Server Admin Password</label>
+                <PasswordInput
+                  id="server-password"
                   value={serverPassword}
                   onChange={(e) => setServerPassword(e.target.value)}
-                  required
-                  style={{
-                    width: '100%',
-                    padding: '10px',
-                    fontSize: '16px',
-                    border: '1px solid #ddd',
-                    borderRadius: '4px'
-                  }}
+                  autoComplete="current-password"
                 />
               </div>
               {error && <p style={{ color: 'red', marginBottom: '12px' }}>{error}</p>}
@@ -170,7 +215,7 @@ export const LoginPage: React.FC = () => {
                   <button
                     key={vault.path}
                     type="button"
-                    onClick={() => handleSelectVault(vault.path)}
+                    onClick={() => handleSelectVault(vault)}
                     disabled={loading}
                     style={{
                       width: '100%',
@@ -193,6 +238,7 @@ export const LoginPage: React.FC = () => {
               <p style={{ marginBottom: '20px', color: '#666' }}>No vaults found.</p>
             )}
 
+            {(error || selectionError) && <p role="alert" style={{ color: 'red', marginBottom: '12px' }}>{error || selectionError}</p>}
             <form onSubmit={handleCreateVault}>
               <div style={{ marginBottom: '12px' }}>
                 <label style={{ display: 'block', marginBottom: '5px' }}>New vault name</label>
@@ -234,8 +280,11 @@ export const LoginPage: React.FC = () => {
 
         {vaultSelected && (
           <>
+            <button type="button" onClick={showVaultPicker} disabled={loading} style={{ marginBottom: '16px' }}>
+              Choose another vault
+            </button>
             <h1 style={{ textAlign: 'center', marginBottom: '30px' }}>
-              {authConfigured ? 'Login' : 'Setup'} - StillPoint
+              {authConfigured ? 'Login' : 'Setup'} - {activeVault?.name || 'StillPoint'}
             </h1>
             
             {!authConfigured && (
@@ -251,6 +300,10 @@ export const LoginPage: React.FC = () => {
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
               minLength={3}
               style={{
@@ -264,20 +317,13 @@ export const LoginPage: React.FC = () => {
           </div>
 
           <div style={{ marginBottom: '20px' }}>
-            <label style={{ display: 'block', marginBottom: '5px' }}>Password</label>
-            <input
-              type="password"
+            <label htmlFor="vault-password" style={{ display: 'block', marginBottom: '5px' }}>Password</label>
+            <PasswordInput
+              id="vault-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              required
               minLength={8}
-              style={{
-                width: '100%',
-                padding: '10px',
-                fontSize: '16px',
-                border: '1px solid #ddd',
-                borderRadius: '4px'
-              }}
+              autoComplete={authConfigured ? 'current-password' : 'new-password'}
             />
           </div>
 

@@ -32,7 +32,7 @@ import uvicorn
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import Depends, FastAPI, File as FastAPISingleFile, Form, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from markupsafe import Markup
@@ -762,6 +762,7 @@ async def get_current_user(
         username: str = payload.get("sub")
         if username is None:
             raise HTTPException(status_code=401, detail="Invalid token")
+        _validate_vault_token(request, payload)
         auth_config = _get_auth_config()
         user_record = _get_user_record(auth_config, username) if auth_config else None
         if user_record:
@@ -775,6 +776,8 @@ async def get_current_user(
                 role=role,
                 perm=perm,
             )
+        if payload.get("vault") is not None:
+            raise HTTPException(status_code=401, detail="Invalid token")
         return AuthModels.UserInfo(username=username, is_admin=True, can_write=True, role="admin", perm="read_write")
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid token")
@@ -1415,6 +1418,10 @@ app.add_middleware(
 @app.middleware("http")
 async def bind_vault_context(request: Request, call_next):
     session_id = str(request.headers.get(_REMOTE_CONTEXT_HEADER) or "").strip()
+    if not session_id and request.url.path == "/api/file/raw":
+        raw_session_id = str(request.query_params.get("window_id") or "").strip()
+        if raw_session_id.startswith("pwa-"):
+            session_id = raw_session_id
     vault_token = None
     config_token = None
     if session_id:
@@ -1422,6 +1429,9 @@ async def bind_vault_context(request: Request, call_next):
         if root is not None:
             vault_token = vault_state.push_context_root(root)
             config_token = config.push_active_vault_context(str(root))
+        elif session_id.startswith("pwa-") and request.url.path != "/api/vault/select":
+            # A stale mobile session must never fall back to another client's vault.
+            return JSONResponse(status_code=410, content={"detail": "Vault session expired. Select the vault again."})
     try:
         return await call_next(request)
     finally:
@@ -1444,8 +1454,25 @@ def health() -> dict:
 
 # ===== Authentication Endpoints =====
 
+def _vault_token_claims(request: Request) -> dict:
+    if str(request.headers.get(_REMOTE_CONTEXT_HEADER) or "").startswith("pwa-"):
+        return {"vault": str(vault_state.get_root())}
+    return {}
+
+
+def _validate_vault_token(request: Request, payload: dict) -> None:
+    claimed_vault = payload.get("vault")
+    if claimed_vault is not None or str(request.headers.get(_REMOTE_CONTEXT_HEADER) or "").startswith("pwa-"):
+        try:
+            selected_vault = str(vault_state.get_root())
+        except RuntimeError:
+            selected_vault = None
+        if not claimed_vault or claimed_vault != selected_vault:
+            raise HTTPException(status_code=401, detail="Token belongs to a different vault")
+
+
 @app.post("/auth/setup", response_model=AuthModels.TokenResponse)
-def auth_setup(payload: AuthModels.SetupRequest) -> dict:
+def auth_setup(payload: AuthModels.SetupRequest, request: Request) -> dict:
     """First-time password setup. Only works when no password is configured."""
     try:
         vault_root = vault_state.get_root()
@@ -1462,11 +1489,11 @@ def auth_setup(payload: AuthModels.SetupRequest) -> dict:
 
     # Generate tokens
     access_token = _create_token(
-        {"sub": payload.username},
+        {"sub": payload.username, **_vault_token_claims(request)},
         timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
     refresh_token = _create_token(
-        {"sub": payload.username, "type": "refresh"},
+        {"sub": payload.username, "type": "refresh", **_vault_token_claims(request)},
         timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
     )
     
@@ -1478,7 +1505,7 @@ def auth_setup(payload: AuthModels.SetupRequest) -> dict:
 
 
 @app.post("/auth/login", response_model=AuthModels.TokenResponse)
-def auth_login(payload: AuthModels.LoginRequest) -> dict:
+def auth_login(payload: AuthModels.LoginRequest, request: Request) -> dict:
     """Login with username and password."""
     try:
         vault_root = vault_state.get_root()
@@ -1506,11 +1533,11 @@ def auth_login(payload: AuthModels.LoginRequest) -> dict:
     
     # Generate tokens
     access_token = _create_token(
-        {"sub": payload.username},
+        {"sub": payload.username, **_vault_token_claims(request)},
         timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
     refresh_token = _create_token(
-        {"sub": payload.username, "type": "refresh"},
+        {"sub": payload.username, "type": "refresh", **_vault_token_claims(request)},
         timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
     )
     
@@ -1522,7 +1549,7 @@ def auth_login(payload: AuthModels.LoginRequest) -> dict:
 
 
 @app.post("/auth/change", response_model=AuthModels.TokenResponse)
-def auth_change(payload: AuthModels.ChangeRequest) -> dict:
+def auth_change(payload: AuthModels.ChangeRequest, request: Request) -> dict:
     """Change the vault password after validating the old password."""
     try:
         vault_root = vault_state.get_root()
@@ -1553,11 +1580,11 @@ def auth_change(payload: AuthModels.ChangeRequest) -> dict:
         raise HTTPException(status_code=500, detail="Failed to update password")
 
     access_token = _create_token(
-        {"sub": payload.username},
+        {"sub": payload.username, **_vault_token_claims(request)},
         timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
     refresh_token = _create_token(
-        {"sub": payload.username, "type": "refresh"},
+        {"sub": payload.username, "type": "refresh", **_vault_token_claims(request)},
         timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
     )
 
@@ -1569,7 +1596,7 @@ def auth_change(payload: AuthModels.ChangeRequest) -> dict:
 
 
 @app.post("/auth/refresh", response_model=AuthModels.TokenResponse)
-def auth_refresh(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
+def auth_refresh(request: Request, credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
     """Refresh access token using refresh token."""
     if not credentials:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -1584,18 +1611,20 @@ def auth_refresh(credentials: HTTPAuthorizationCredentials = Depends(security)) 
         username = payload.get("sub")
         if not username:
             raise HTTPException(status_code=401, detail="Invalid token")
+        _validate_vault_token(request, payload)
 
         auth_config = _get_auth_config()
-        if auth_config and not _get_user_record(auth_config, username):
+        if (auth_config or payload.get("vault") is not None) and not _get_user_record(auth_config or {}, username):
             raise HTTPException(status_code=401, detail="Invalid token")
         
         # Generate new tokens
+        vault_claims = {"vault": payload["vault"]} if "vault" in payload else {}
         access_token = _create_token(
-            {"sub": username},
+            {"sub": username, **vault_claims},
             timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
         )
         refresh_token = _create_token(
-            {"sub": username, "type": "refresh"},
+            {"sub": username, "type": "refresh", **vault_claims},
             timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
         )
         
@@ -2839,7 +2868,7 @@ def select_vault(request: Request, payload: VaultSelectPayload) -> dict:
         resolved = validate_vault_root(resolved)
         session_id = str(request.headers.get(_REMOTE_CONTEXT_HEADER) or "").strip()
         if session_id:
-            root = vault_state.bind_session_root(session_id, str(resolved))
+            root = vault_state.bind_session_root(session_id, str(resolved), allow_rebind=not session_id.startswith("pwa-"))
             vault_token = vault_state.push_context_root(root)
             config_token = config.push_active_vault_context(str(root))
         else:
@@ -4705,7 +4734,7 @@ def file_write(
 
     def current_file_text() -> str:
         try:
-            resolved = files._resolve(root, payload.path)
+            resolved = files._resolve_page_for_read(files._resolve(root, payload.path))
             return resolved.read_text(encoding="utf-8") if resolved.is_file() else ""
         except (FileAccessError, OSError, UnicodeError):
             return ""
