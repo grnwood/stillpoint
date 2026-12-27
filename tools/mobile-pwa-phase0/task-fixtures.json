@@ -1,0 +1,282 @@
+[
+  {
+    "name": "nested metadata",
+    "path": "/Fixture/Fixture.md",
+    "markdown": "☐ Repair !! @home <2026-12-19\n\t- [ ] Buy tile @shop\n\t- [x] Inspect",
+    "expected": [
+      {
+        "id": "/Fixture/Fixture.md:1",
+        "line": 1,
+        "text": "Repair",
+        "status": "todo",
+        "priority": 2,
+        "due": "2026-12-19",
+        "start": null,
+        "tags": [
+          "home"
+        ],
+        "parent": null,
+        "level": 0,
+        "actionable": false
+      },
+      {
+        "id": "/Fixture/Fixture.md:2",
+        "line": 2,
+        "text": "Buy tile",
+        "status": "todo",
+        "priority": 2,
+        "due": "2026-12-19",
+        "start": null,
+        "tags": [
+          "home",
+          "shop"
+        ],
+        "parent": "/Fixture/Fixture.md:1",
+        "level": 1,
+        "actionable": true
+      },
+      {
+        "id": "/Fixture/Fixture.md:3",
+        "line": 3,
+        "text": "Inspect",
+        "status": "done",
+        "priority": 2,
+        "due": "2026-12-19",
+        "start": null,
+        "tags": [
+          "home"
+        ],
+        "parent": "/Fixture/Fixture.md:1",
+        "level": 1,
+        "actionable": false
+      }
+    ]
+  },
+  {
+    "name": "mixed markers and CRLF",
+    "path": "/Fixture/Fixture.md",
+    "markdown": "* [X] Closed\r\n☐ Open >2026-12-15\r\n    ☑ Done\r\n",
+    "expected": [
+      {
+        "id": "/Fixture/Fixture.md:1",
+        "line": 1,
+        "text": "Closed",
+        "status": "done",
+        "priority": 0,
+        "due": null,
+        "start": null,
+        "tags": [],
+        "parent": null,
+        "level": 0,
+        "actionable": false
+      },
+      {
+        "id": "/Fixture/Fixture.md:2",
+        "line": 2,
+        "text": "Open",
+        "status": "todo",
+        "priority": 0,
+        "due": null,
+        "start": "2026-12-15",
+        "tags": [],
+        "parent": null,
+        "level": 0,
+        "actionable": true
+      },
+      {
+        "id": "/Fixture/Fixture.md:3",
+        "line": 3,
+        "text": "Done",
+        "status": "done",
+        "priority": 0,
+        "due": null,
+        "start": null,
+        "tags": [],
+        "parent": "/Fixture/Fixture.md:2",
+        "level": 1,
+        "actionable": false
+      }
+    ]
+  },
+  {
+    "name": "unicode and legacy punctuation",
+    "path": "/Fixture/Fixture.md",
+    "markdown": "- [ ] Café ☕! @home\n- [ ] Email me@example.org",
+    "expected": [
+      {
+        "id": "/Fixture/Fixture.md:1",
+        "line": 1,
+        "text": "Café ☕",
+        "status": "todo",
+        "priority": 1,
+        "due": null,
+        "start": null,
+        "tags": [
+          "home"
+        ],
+        "parent": null,
+        "level": 0,
+        "actionable": true
+      },
+      {
+        "id": "/Fixture/Fixture.md:2",
+        "line": 2,
+        "text": "Email me@example.org",
+        "status": "todo",
+        "priority": 0,
+        "due": null,
+        "start": null,
+        "tags": [],
+        "parent": null,
+        "level": 0,
+        "actionable": true
+      }
+    ]
+  },
+  {
+    "name": "URL tag exclusion",
+    "path": "/Fixture/Fixture.md",
+    "markdown": "- [ ] Check https://example.org/?@thread=1 @issue",
+    "expected": [
+      {
+        "id": "/Fixture/Fixture.md:1",
+        "line": 1,
+        "text": "Check https://example.org/? =1",
+        "status": "todo",
+        "priority": 0,
+        "due": null,
+        "start": null,
+        "tags": [
+          "issue"
+        ],
+        "parent": null,
+        "level": 0,
+        "actionable": true
+      }
+    ]
+  },
+  {
+    "name": "explicit metadata on child",
+    "path": "/Fixture/Fixture.md",
+    "markdown": "- [ ] Parent !!! @work <2026-12-19\n  - [ ] Child ! @field <2026-12-20 >2026-12-13",
+    "expected": [
+      {
+        "id": "/Fixture/Fixture.md:1",
+        "line": 1,
+        "text": "Parent",
+        "status": "todo",
+        "priority": 3,
+        "due": "2026-12-19",
+        "start": null,
+        "tags": [
+          "work"
+        ],
+        "parent": null,
+        "level": 0,
+        "actionable": false
+      },
+      {
+        "id": "/Fixture/Fixture.md:2",
+        "line": 2,
+        "text": "Child",
+        "status": "todo",
+        "priority": 1,
+        "due": "2026-12-20",
+        "start": "2026-12-13",
+        "tags": [
+          "field",
+          "work"
+        ],
+        "parent": "/Fixture/Fixture.md:1",
+        "level": 1,
+        "actionable": true
+      }
+    ]
+  },
+  {
+    "name": "fenced example legacy gap",
+    "path": "/Fixture/Fixture.md",
+    "markdown": "```markdown\n- [ ] Example\n```\n- [ ] Actual",
+    "expected": [
+      {
+        "id": "/Fixture/Fixture.md:2",
+        "line": 2,
+        "text": "Example",
+        "status": "todo",
+        "priority": 0,
+        "due": null,
+        "start": null,
+        "tags": [],
+        "parent": null,
+        "level": 0,
+        "actionable": true
+      },
+      {
+        "id": "/Fixture/Fixture.md:4",
+        "line": 4,
+        "text": "Actual",
+        "status": "todo",
+        "priority": 0,
+        "due": null,
+        "start": null,
+        "tags": [],
+        "parent": null,
+        "level": 0,
+        "actionable": true
+      }
+    ]
+  },
+  {
+    "name": "blank line and unrelated markup",
+    "path": "/Fixture/Fixture.md",
+    "markdown": "# Heading\n\n- [ ] Task [link](:Home:Kitchen)\n  Details\n  ![](photo.jpg)",
+    "expected": [
+      {
+        "id": "/Fixture/Fixture.md:3",
+        "line": 3,
+        "text": "Task [link](:Home:Kitchen)",
+        "status": "todo",
+        "priority": 0,
+        "due": null,
+        "start": null,
+        "tags": [],
+        "parent": null,
+        "level": 0,
+        "actionable": true
+      }
+    ]
+  },
+  {
+    "name": "legacy duplicate text",
+    "path": "/Fixture/Fixture.md",
+    "markdown": "- [ ] Same\n- [ ] Same",
+    "expected": [
+      {
+        "id": "/Fixture/Fixture.md:1",
+        "line": 1,
+        "text": "Same",
+        "status": "todo",
+        "priority": 0,
+        "due": null,
+        "start": null,
+        "tags": [],
+        "parent": null,
+        "level": 0,
+        "actionable": true
+      },
+      {
+        "id": "/Fixture/Fixture.md:2",
+        "line": 2,
+        "text": "Same",
+        "status": "todo",
+        "priority": 0,
+        "due": null,
+        "start": null,
+        "tags": [],
+        "parent": null,
+        "level": 0,
+        "actionable": true
+      }
+    ]
+  }
+]
