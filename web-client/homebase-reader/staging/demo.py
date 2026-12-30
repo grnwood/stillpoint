@@ -43,11 +43,11 @@ def seed_disposable(app):
         entries={}
         for path,plain in fixtures.items():
             encrypted=encrypt_bytes(key,plain);oid=object_id_from_ciphertext(encrypted)
-            client.put(base+"/objects/"+oid,headers=auth,content=encrypted).raise_for_status()
+            client.put(base+"/objects/"+oid,headers={**auth,"Content-Type":"application/octet-stream"},content=encrypted).raise_for_status()
             entries[path]={"size":len(plain),"mtime":time.time(),"kind":"file","object_id":oid}
         manifest=json.dumps({"schema_version":1,"vault_id":vault,"entries":entries,"created_at":today,"device_id":"private-pilot"},sort_keys=True).encode()
         checkpoint=hashlib.sha256(manifest).hexdigest()
-        client.put(base+"/manifests/"+checkpoint,headers=auth,content=manifest).raise_for_status()
+        client.put(base+"/manifests/"+checkpoint,headers={**auth,"Content-Type":"application/octet-stream"},content=manifest).raise_for_status()
         client.put(base+"/latest",headers=auth,json={"checkpoint_id":checkpoint}).raise_for_status()
     return vault,password,passphrase
 

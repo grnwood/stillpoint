@@ -82,7 +82,7 @@ class FakeClient:
     def put_manifest(self, manifest_id: str, data: bytes) -> None:
         self.manifests[manifest_id] = data
 
-    def put_latest(self, checkpoint_id: str) -> None:
+    def put_latest(self, checkpoint_id: str, *, expected_checkpoint_id=None) -> None:
         self.latest_checkpoint = checkpoint_id
 
     def close(self) -> None:
@@ -1168,7 +1168,7 @@ class TestImageSyncPull:
             def put_manifest(self, manifest_id: str, data: bytes) -> None:
                 self.manifests[manifest_id] = data
 
-            def put_latest(self, checkpoint_id: str) -> None:
+            def put_latest(self, checkpoint_id: str, *, expected_checkpoint_id=None) -> None:
                 self.latest_checkpoint = checkpoint_id
 
             def close(self) -> None:
@@ -1289,7 +1289,7 @@ class TestImageSyncPull:
             def put_manifest(self, manifest_id: str, data: bytes) -> None:
                 self.manifests[manifest_id] = data
 
-            def put_latest(self, checkpoint_id: str) -> None:
+            def put_latest(self, checkpoint_id: str, *, expected_checkpoint_id=None) -> None:
                 self.latest_checkpoint = checkpoint_id
 
             def close(self) -> None:

@@ -1,5 +1,29 @@
 # StillPoint Web Client
 
+The main mobile application is the Homebase workspace in `homebase-reader`.
+It uses the redesigned Home, Tasks, Journal and Vault views, an editable Markdown
+page, camera/image/file attachments and audio recording. Page drafts and pending
+attachments are encrypted in IndexedDB before upload. Online connections sync
+using conditional Homebase checkpoint publication; incompatible older servers
+and read-only accounts remain read-only. An offline-unlocked vault can reconnect
+by entering its account password. See [the Homebase workspace README](homebase-reader/README.md).
+
+From the repository root, start the API with `tools/server.sh` from `tools`, then
+run `./web-client/runSSL.sh`. Connect using the Homebase vault ID, account
+credentials and vault encryption passphrase. `npm run build` in `web-client`
+produces the main application in `dist/`. Use `./web-client/runSSL.sh --offline`
+to build and serve the installable PWA with its offline app shell on the phone.
+Successful connections appear in the device's saved vault picker. The picker
+remembers the display name, server, vault ID and username; account passwords
+and encryption passphrases still need to be supplied when opening a connection.
+For a new connection, enter the server URL and server admin password, then use
+**Query vaults** to select a named Homebase vault. Vault dropdowns show its name
+and abbreviated ID; the full ID is filled into the connection form.
+The previous REST editor is available
+with `./web-client/runSSL.sh --legacy` or `npm run dev:legacy`.
+
+## Legacy REST client
+
 Mobile-first Progressive Web App (PWA) for StillPoint with offline support.
 
 ## Features

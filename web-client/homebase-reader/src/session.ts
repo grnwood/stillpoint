@@ -3,23 +3,25 @@ import type {Manifest,Entry} from './protocol.ts';
 import {VaultIndex} from './indexClient.ts';
 import type {ScopedTask} from './views.ts';
 import {VaultCrypto} from './workerClient.ts';
-import {readSlot,isSnapshot,compareSave} from './cache.ts';
+import {readSlot,isSnapshot,compareSave,readPendingObject} from './cache.ts';
 import {makeSnapshot,decodeSnapshot,cachedBytes,cachedSize,objectEntries,CACHE_BUDGET} from './snapshot.ts';
 import type {OpenSnapshot} from './snapshot.ts';
 import type {Identity} from './privateRecords.ts';
 import type {Page} from './views.ts';
+import type {PendingState} from './write-session.ts';
 
-export type Session={scope:string;label:string;identity:Identity;reader:HomebaseReader|null;crypto:VaultCrypto;index:VaultIndex;cache:OpenSnapshot|null;closed:boolean;cacheBusy:boolean;preferencesRevision?:string|null};
-export type VaultView={scope:string;label:string;online:boolean;manifest:Manifest|null;pages:Page[];tasks:ScopedTask[];failures:string[];progress:{done:number;total:number};status:'hydrating'|'ready';message:string;cachedIds:string[];cacheWritable:boolean;reused:number;fetched:number};
-export type Connection={scope:string;label:string;base:string;vault:string;username:string;password:string;passphrase:string;online:boolean;keep:boolean};
+export type Session={scope:string;label:string;identity:Identity;reader:HomebaseReader|null;crypto:VaultCrypto;index:VaultIndex;cache:OpenSnapshot|null;closed:boolean;cacheBusy:boolean;preferencesRevision?:string|null;writeMode:boolean;writeAccess:boolean;pending:PendingState|null;remoteManifest:Manifest|null;remotePages:Page[];view:VaultView|null;work:Promise<unknown>;syncing:boolean};
+export type VaultView={scope:string;label:string;online:boolean;manifest:Manifest|null;pages:Page[];tasks:ScopedTask[];failures:string[];progress:{done:number;total:number};status:'hydrating'|'ready';message:string;cachedIds:string[];cacheWritable:boolean;reused:number;fetched:number;writable?:boolean;pendingPaths?:string[];conflicts?:string[];syncing?:boolean};
+export type Connection={scope:string;label:string;base:string;vault:string;username:string;password:string;passphrase:string;online:boolean;keep:boolean;writable?:boolean};
 const utf8=new TextDecoder('utf-8',{fatal:true});
 export function createSession(c:Connection,worker?:VaultCrypto):Session{
- return {scope:c.scope,label:c.label,identity:{base:c.base,vault:c.vault,username:c.username,label:c.label},reader:c.online?new HomebaseReader(c.base,c.vault):null,crypto:worker??new VaultCrypto(),index:new VaultIndex(),cache:null,closed:false,cacheBusy:false};
+ return {scope:c.scope,label:c.label,identity:{base:c.base,vault:c.vault,username:c.username,label:c.label},reader:c.online?new HomebaseReader(c.base,c.vault,fetch.bind(globalThis),!!c.writable):null,crypto:worker??new VaultCrypto(),index:new VaultIndex(),cache:null,closed:false,cacheBusy:false,writeMode:!!c.writable,writeAccess:false,pending:null,remoteManifest:null,remotePages:[],view:null,work:Promise.resolve(),syncing:false};
 }
-export function closeSession(s:Session){s.closed=true;s.reader?.close();s.crypto.close();s.index.close();s.cache=null}
+export function closeSession(s:Session){s.closed=true;s.reader?.close();s.crypto.close();s.index.close();s.cache=null;s.pending=null;s.remoteManifest=null;s.remotePages=[];s.view=null}
 export async function readObject(s:Session,entry:Entry){
  let encrypted:Uint8Array|undefined;
- try{if(s.cache)encrypted=await cachedBytes(s.scope,s.cache,entry)}catch(err){if(!s.reader)throw err}
+ try{if(s.writeMode)encrypted=await readPendingObject(s.scope,entry.object_id)}catch(err){if(!s.reader)throw err}
+ try{if(!encrypted&&s.cache)encrypted=await cachedBytes(s.scope,s.cache,entry)}catch(err){if(!s.reader)throw err}
  encrypted??=await s.reader?.object(entry);
  return encrypted?await s.crypto.decrypt(encrypted,entry):null;
 }
@@ -44,17 +46,24 @@ export async function setAttachmentCached(s:Session,manifest:Manifest,entry:Entr
  }finally{s.cacheBusy=false}
 }
 export async function loadSession(s:Session,c:Connection,active:()=>boolean,publish:(view:VaultView)=>void,progress:(text:string)=>void,preUnlocked=false){
+ if(c.writable&&c.online)c.keep=true;
  let prior:Awaited<ReturnType<typeof readSlot>>,cacheError=false,old:OpenSnapshot|null=null;
  if(c.keep||!c.online){
   try{prior=await readSlot(c.scope)}catch{if(!c.online)throw new Error('Offline storage unavailable');cacheError=true}
  }
  if(!active())return;
- if(c.online){try{await s.reader!.connect(c.username,c.password)}finally{c.password=''}}
+ if(c.online){try{
+  await s.reader!.connect(c.username,c.password);
+  if(c.writable){
+   s.writeAccess=await s.reader!.writeAccess();
+   if(s.label===c.vault&&s.reader!.vaultName){s.label=s.reader!.vaultName;s.identity.label=s.label}
+  }
+ }finally{c.password=''}}
  if(!active())return;
  try{if(!preUnlocked)await s.crypto.unlock(c.passphrase,c.vault)}finally{c.passphrase=''}
  if(!active())return;
  if(isSnapshot(prior)){
-  try{old=await decodeSnapshot(c.scope,c.vault,prior,s.crypto)}
+  try{old=await decodeSnapshot(c.scope,c.vault,prior,s.crypto);s.cache=old}
   catch(err){if(!c.online)throw err;/* remote authenticated hydration can repair an invalid local cache */}
  }
  if(!active())return;
@@ -146,5 +155,8 @@ export async function loadSession(s:Session,c:Connection,active:()=>boolean,publ
   }
  }
  writes.clear();sampleBuffer=null;
- if(active())publish(view('ready',result));
+ if(active()){
+  s.remoteManifest=snapshot;s.remotePages=[...pages];
+  s.view=view('ready',result);publish(s.view);
+ }
 }

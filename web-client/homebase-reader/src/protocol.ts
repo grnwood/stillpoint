@@ -1,4 +1,4 @@
-// Read-only Homebase transport. No vault publication or remote file mutations.
+// Homebase transport. Publication is enabled only for explicitly writable sessions.
 import { sha256 } from '@noble/hashes/sha2.js';
 
 export type Entry = { size: number; mtime: number; kind: 'file'; object_id: string };
@@ -25,7 +25,36 @@ export function validateVaultId(id: string) {
   if (!vaultPattern.test(id) || id === '.' || id === '..') throw new Error('Invalid vault ID');
   return id;
 }
-function safePath(path: string) {
+export type DiscoveredVault={id:string;name:string};
+export function vaultLabel(name:string,id:string){
+  const shortId=id.length>8?id.slice(0,8)+'…':id;
+  return `${name.trim()&&name!==id?name:'Unnamed vault'} · ${shortId}`;
+}
+export async function discoverHomebaseVaults(server:string,password:string,fetcher:typeof fetch=fetch.bind(globalThis)):Promise<DiscoveredVault[]>{
+  const base=serverUrl(server);
+  if(!password)throw new Error('Enter the server admin password');
+  const secret=new TextEncoder().encode(password);
+  let passwordHash:string;
+  try{passwordHash=digest(secret)}finally{secret.fill(0)}
+  const response=await fetcher(base+'/v1/homebase/bootstrap/vaults',{
+    headers:{'X-Server-Admin-Password':passwordHash},cache:'no-store',credentials:'omit',redirect:'error',
+    referrerPolicy:'no-referrer',signal:AbortSignal.timeout(20000),
+  });
+  if(response.status===401||response.status===403)throw new Error('Invalid server admin password');
+  if(!response.ok)throw new Error(`Vault discovery failed (${response.status})`);
+  const data:unknown=JSON.parse(decoder.decode(await limitedBytes(response,2*1024*1024)));
+  if(!record(data)||!Array.isArray(data.vaults))throw new Error('Invalid vault list returned by Homebase');
+  const vaults=new Map<string,DiscoveredVault>();
+  for(const item of data.vaults){
+    if(!record(item)||typeof item.vault_id!=='string'||item.vault_id.startsWith('.'))continue;
+    try{
+      const id=validateVaultId(item.vault_id);
+      vaults.set(id,{id,name:typeof item.vault_name==='string'?item.vault_name.trim():''});
+    }catch{/* Ignore invalid vault directory identifiers. */}
+  }
+  return [...vaults.values()].sort((a,b)=>(a.name||'Unnamed vault').localeCompare(b.name||'Unnamed vault')||a.id.localeCompare(b.id));
+}
+export function safePath(path: string) {
   return path.length > 0 && path === path.trim() && !/[\\\u0000-\u001f\u007f]/.test(path) &&
     !path.split('/').some(p => !p || p === '.' || p === '..') && !/^[A-Za-z]:/.test(path);
 }
@@ -50,25 +79,28 @@ export function isPage(path: string): boolean {
     !path.includes('.sync-conflict-') && /\.(md|txt)$/i.test(name) && name.slice(0,name.lastIndexOf('.')) === parent;
 }
 export class HomebaseAccessError extends Error {}
+export class HomebaseCheckpointConflict extends Error {}
 export class HomebaseReader {
   readonly base: string;
   readonly vault: string;
+  vaultName = '';
   private tokens: Tokens | null = null;
   private refreshFlight: Promise<void> | null = null;
   private readonly lifetime = new AbortController();
-  constructor(base: string, vault: string, privateFetch: typeof fetch = fetch.bind(globalThis)) {
+  private readonly allowWrites: boolean;
+  constructor(base: string, vault: string, privateFetch: typeof fetch = fetch.bind(globalThis), allowWrites = false) {
     this.base = serverUrl(base); this.vault = validateVaultId(vault); this.fetcher = privateFetch;
+    this.allowWrites = allowWrites;
   }
   private readonly fetcher: typeof fetch;
   close() { this.lifetime.abort(); this.tokens = null; }
-  private async call(path: string, method: 'GET'|'POST', body?: object, access?: string) {
+  private async call(path: string, method: 'GET'|'POST'|'PUT', body?: object, access?: string) {
     if (this.lifetime.signal.aborted) throw new Error('Session closed');
-    // Auth POSTs are the only allowed non-GET operations; no arbitrary path exposed to callers.
     const headers: Record<string,string> = {};
-    if (body) headers['Content-Type'] = 'application/json';
+    if (body) headers['Content-Type'] = body instanceof ArrayBuffer ? 'application/octet-stream' : 'application/json';
     if (access) headers.Authorization = 'Bearer ' + access;
     const res = await this.fetcher(this.base + '/v1/homebase/' + path, {
-      method, headers, body: body ? JSON.stringify(body) : undefined,
+      method, headers, body: body instanceof ArrayBuffer ? body : body ? JSON.stringify(body) : undefined,
       cache:'no-store', credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
       signal:AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(60_000)])
     });
@@ -98,17 +130,45 @@ export class HomebaseReader {
     }
     return this.refreshFlight;
   }
-  private async read(path: string) {
+  private async authorized(path: string, method: 'GET'|'PUT' = 'GET', body?: object) {
     const access = this.tokens?.access_token;
     if (!access) throw new Error('Not connected');
-    let res=await this.call(encodeURIComponent(this.vault)+'/'+path,'GET',undefined,access);
+    let res=await this.call(encodeURIComponent(this.vault)+'/'+path,method,body,access);
     if (res.status===401) {
       if (this.tokens?.access_token===access) await this.refresh();
       if (!this.tokens) throw new Error('Session closed');
-      res=await this.call(encodeURIComponent(this.vault)+'/'+path,'GET',undefined,this.tokens.access_token);
+      res=await this.call(encodeURIComponent(this.vault)+'/'+path,method,body,this.tokens.access_token);
     }
     if(res.status===401||res.status===403)throw new HomebaseAccessError('Homebase access denied. Unlock again with valid account credentials.');
     return res;
+  }
+  private read(path:string){return this.authorized(path)}
+  async writeAccess(){
+    if(!this.allowWrites)return false;
+    const res=await this.read('auth/me');
+    if(!res.ok)throw new Error('Could not verify Homebase write access');
+    const user:unknown=JSON.parse(decoder.decode(await limitedBytes(res,64*1024)));
+    if(record(user)&&typeof user.vault_name==='string')this.vaultName=user.vault_name.trim();
+    return record(user)&&user.can_write===true&&user.checkpoint_cas===true;
+  }
+  private async put(path:string,body:object){
+    if(!this.allowWrites)throw new Error('This connection is read-only');
+    const res=await this.authorized(path,'PUT',body);
+    if(res.status===409&&path==='latest/cas')throw new HomebaseCheckpointConflict('Homebase checkpoint changed');
+    if(!res.ok)throw new Error('Homebase publication failed ('+res.status+')');
+    return JSON.parse(decoder.decode(await limitedBytes(res,64*1024))) as Record<string,unknown>;
+  }
+  async putObject(entry:Entry,bytes:Uint8Array){
+    if(bytes.length!==entry.size+45||digest(bytes)!==entry.object_id)throw new Error('Invalid staged object');
+    await this.put('objects/'+requireHash(entry.object_id),bytes.slice().buffer);
+  }
+  async putManifest(manifest:Manifest){
+    if(digest(manifest.bytes)!==manifest.checkpoint)throw new Error('Invalid staged manifest');
+    await this.put('manifests/'+requireHash(manifest.checkpoint),manifest.bytes.slice().buffer);
+  }
+  async compareLatest(expected:string|null,checkpoint:string){
+    const reply=await this.put('latest/cas',{expected_checkpoint_id:expected,checkpoint_id:requireHash(checkpoint)});
+    if(reply.checkpoint_id!==checkpoint)throw new Error('Unverified checkpoint acknowledgement');
   }
   async manifest(verified?: Manifest): Promise<Manifest|null> {
     const latest=await this.read('latest');

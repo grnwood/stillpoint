@@ -13,6 +13,7 @@ _ANSI_RESET = "\033[0m"
 _LARGE_OBJECT_BYTES = 8 * 1024**2
 _UPLOAD_CHUNK_BYTES = 256 * 1024
 _LARGE_OBJECT_TIMEOUT = 120.0
+_UNCONDITIONAL = object()
 
 
 def _log_client(message: str) -> None:
@@ -63,9 +64,20 @@ class HomebaseClient:
         _log_client(f"latest checkpoint_id={checkpoint_id}")
         return payload if isinstance(payload, dict) else {}
 
-    def put_latest(self, checkpoint_id: str) -> None:
+    def put_latest(self, checkpoint_id: str, *, expected_checkpoint_id: str | None | object = _UNCONDITIONAL) -> None:
         url = f"{self.base_url}/v1/homebase/{self.vault_id}/latest"
         _log_client(f"PUT {url} checkpoint_id={checkpoint_id}")
+        if expected_checkpoint_id is not _UNCONDITIONAL:
+            response = self.client.put(url + "/cas", json={
+                "checkpoint_id": checkpoint_id,
+                "expected_checkpoint_id": expected_checkpoint_id or None,
+            })
+            if response.status_code != 404:
+                response.raise_for_status()
+                return
+            # Maintain compatibility with older Homebase servers.
+            if (self.get_latest().get("checkpoint_id") or None) != (expected_checkpoint_id or None):
+                raise ValueError("Homebase changed before publication")
         resp = self.client.put(
             url,
             json={"checkpoint_id": checkpoint_id},

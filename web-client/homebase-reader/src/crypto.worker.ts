@@ -1,9 +1,12 @@
 import {sealPrivate,openPrivate,wrapIdentity,unwrapIdentity} from './privateRecords.ts';
 import type {Envelope,Identity} from './privateRecords.ts';
-import {derive,decrypt} from './crypto.ts';
+import {derive,decrypt,encrypt} from './crypto.ts';
 import {sealManifest,openManifest} from './cacheCrypto.ts';
 type Request={id:number;kind:'unlock';passphrase:string;vault:string}
  |{id:number;kind:'decrypt';bytes:ArrayBuffer;hash:string;size:number}
+ |{id:number;kind:'encrypt';bytes:ArrayBuffer}
+ |{id:number;kind:'sealOutbox';scope:string;revision:string;bytes:ArrayBuffer}
+ |{id:number;kind:'openOutbox';record:Envelope}
  |{id:number;kind:'sealManifest';scope:string;revision:string;bytes:ArrayBuffer}
  |{id:number;kind:'sealPreferences';scope:string;revision:string;bytes:ArrayBuffer}
  |{id:number;kind:'openPreferences';record:Envelope}
@@ -29,6 +32,17 @@ worker.onmessage=({data})=>{
   }
   if(!key)throw new Error('Vault locked');
   switch(data.kind){
+   case 'encrypt':{
+    const plain=new Uint8Array(data.bytes);
+    try{sendBytes(data.id,encrypt(key,plain))}finally{plain.fill(0)}
+    break;
+   }
+   case 'sealOutbox':{
+    const plain=new Uint8Array(data.bytes);
+    try{const {nonce,sealed}=sealPrivate('outbox',key,data.scope,data.revision,plain);worker.postMessage({id:data.id,ok:true,nonce,sealed})}finally{plain.fill(0)}
+    break;
+   }
+   case 'openOutbox':sendBytes(data.id,openPrivate('outbox',key,data.record));break;
    case 'sealPreferences':{
     const plain=new Uint8Array(data.bytes);
     try{const {nonce,sealed}=sealPrivate('preferences',key,data.scope,data.revision,plain);worker.postMessage({id:data.id,ok:true,nonce,sealed})}finally{plain.fill(0)}

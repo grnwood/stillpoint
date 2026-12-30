@@ -51,11 +51,11 @@ def seed(app, files=FILES, passphrase=PASS, name="Fixture"):
         for path,plain in files.items():
             envelope=encrypt_bytes(key,plain)
             oid=object_id_from_ciphertext(envelope)
-            assert client.put(base+"/objects/"+oid,headers=auth,content=envelope).status_code==200
+            assert client.put(base+"/objects/"+oid,headers={**auth,"Content-Type":"application/octet-stream"},content=envelope).status_code==200
             entries[path]={"size":len(plain),"mtime":1765700000,"kind":"file","object_id":oid}
         data=json.dumps({"schema_version":1,"vault_id":vault,"entries":entries,"created_at":"2026-12-14","device_id":"desktop-fixture"},sort_keys=True).encode()
         checkpoint=hashlib.sha256(data).hexdigest()
-        assert client.put(base+"/manifests/"+checkpoint,headers=auth,content=data).status_code==200
+        assert client.put(base+"/manifests/"+checkpoint,headers={**auth,"Content-Type":"application/octet-stream"},content=data).status_code==200
         assert client.put(base+"/latest",headers=auth,json={"checkpoint_id":checkpoint}).status_code==200
         readonly=client.post("/v1/homebase/bootstrap/connect",json={"vault_id":vault,"username":"reader","password":PASSWORD}).json()
         assert client.put(base+"/latest",headers={"Authorization":"Bearer "+readonly["access_token"]},json={"checkpoint_id":checkpoint}).status_code==403
@@ -87,10 +87,10 @@ def change_journal(app,vault,entries):
         oid=object_id_from_ciphertext(ciphertext)
         path="Journal/2026/12/14/14.md"
         updated={**entries,path:{**entries[path],"size":len(plain),"object_id":oid}}
-        assert c.put(base+"/objects/"+oid,headers=auth,content=ciphertext).status_code==200
+        assert c.put(base+"/objects/"+oid,headers={**auth,"Content-Type":"application/octet-stream"},content=ciphertext).status_code==200
         data=json.dumps({"schema_version":1,"vault_id":vault,"entries":updated,"created_at":"2026-12-14","device_id":"desktop-fixture"},sort_keys=True).encode()
         checkpoint=hashlib.sha256(data).hexdigest()
-        assert c.put(base+"/manifests/"+checkpoint,headers=auth,content=data).status_code==200
+        assert c.put(base+"/manifests/"+checkpoint,headers={**auth,"Content-Type":"application/octet-stream"},content=data).status_code==200
         assert c.put(base+"/latest",headers=auth,json={"checkpoint_id":checkpoint}).status_code==200
         return checkpoint,updated
 

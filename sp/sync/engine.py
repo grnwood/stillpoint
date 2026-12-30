@@ -922,16 +922,14 @@ class HomebaseSyncEngine:
 
             manifest_bytes = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
             checkpoint_id = _manifest_id_bytes(manifest_bytes)
-            # Recheck immediately before moving the shared head. The server API
-            # does not expose compare-and-swap, so this is the narrowest safe
-            # client-side guard available.
+            # Recheck before uploading the manifest, then conditionally move the shared head.
             latest_before_publish = client.get_latest()
             if str(latest_before_publish.get("checkpoint_id") or "").strip() != remote_head:
                 raise ValueError(
                     "Homebase changed while local files were being prepared. Nothing was published as latest."
                 )
             client.put_manifest(checkpoint_id, manifest_bytes)
-            client.put_latest(checkpoint_id)
+            client.put_latest(checkpoint_id, expected_checkpoint_id=remote_head or None)
 
             state = _read_json(self._state_path, self._default_state())
             hb = state.setdefault("homebase", {})
@@ -2138,7 +2136,7 @@ class HomebaseSyncEngine:
                 f"cache_verify={'yes' if needs_cache_verify else 'no'} verified_missing={verified_missing}"
             )
             client.put_manifest(checkpoint_id, manifest_bytes)
-            client.put_latest(checkpoint_id)
+            client.put_latest(checkpoint_id, expected_checkpoint_id=remote_head or None)
             hb["last_pushed_checkpoint_id"] = checkpoint_id
             hb["last_seen_latest_checkpoint_id"] = checkpoint_id
             hb["last_sync_at"] = _utc_now_iso()

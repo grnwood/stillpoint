@@ -736,6 +736,16 @@ async def verify_server_admin(request: Request) -> None:
         )
 
 
+async def verify_homebase_discovery_admin(request: Request) -> None:
+    """Vault discovery requires the configured password even through a local proxy."""
+    if not SERVER_ADMIN_PASSWORD:
+        await verify_server_admin(request)
+        return
+    password_hash = request.headers.get("x-server-admin-password")
+    if not password_hash or not _verify_server_admin_password(password_hash):
+        raise HTTPException(status_code=403, detail="Invalid or missing server admin password")
+
+
 async def get_current_user(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
@@ -1444,6 +1454,7 @@ homebase_api.register_homebase_routes(
     app,
     ensure_vaults_root=_ensure_vaults_root,
     admin_dependency=verify_server_admin,
+    discovery_dependency=verify_homebase_discovery_admin,
 )
 
 

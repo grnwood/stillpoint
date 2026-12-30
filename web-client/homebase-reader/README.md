@@ -1,5 +1,20 @@
 # Experimental Homebase reader — Phase 1 increment 6
 
+The parent `web-client` package now builds this workspace in `main` mode for the
+editable mobile app. Run the parent's `runSSL.sh` to use it with a local Homebase
+server. Main mode supports encrypted local page and attachment edits, task
+creation/completion, and foreground synchronization with the new `/latest/cas`
+endpoint. Conflicting page or attachment changes remain local until explicitly
+resolved. An offline-unlocked connection can reconnect with its account password;
+the vault passphrase and tokens are never persisted unprotected. Old servers or
+read-only accounts can browse but cannot publish. Update the desktop Homebase
+client together with the server: after a conditional publication, the server
+refuses nonconditional changes to that vault's head.
+
+The Phase 1 read-only package and staging instructions below remain available
+for isolated reader/security testing. Main mode is exercised by the disposable
+integration test `tests/run_write_browser.py` after the parent app build.
+
 This is a separate React/TypeScript/Vite **read-only** build, not the legacy web client and not a production release. Use a separate origin (different port for local testing, dedicated hostname for future staging) to avoid inheriting the old app's auth, plaintext cache or service-worker scope. Do not deploy it over the current mobile PWA. No production data migrations or publication capability.
 
 ## Private mobile pilot

@@ -5,11 +5,13 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import stat
 import tempfile
 import threading
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -230,6 +232,7 @@ def register_homebase_routes(
     *,
     ensure_vaults_root: Callable[[], Path],
     admin_dependency,
+    discovery_dependency=None,
 ) -> None:
     _log_server("routes registered")
     ph = PasswordHasher()
@@ -458,12 +461,12 @@ def register_homebase_routes(
         return user
 
     @app.get("/v1/homebase/bootstrap/vaults")
-    def homebase_bootstrap_list(_admin=Depends(admin_dependency)) -> dict[str, Any]:
+    def homebase_bootstrap_list(_admin=Depends(discovery_dependency or admin_dependency)) -> dict[str, Any]:
         root = ensure_vaults_root() / "homebase"
         root.mkdir(parents=True, exist_ok=True)
         vaults = []
         for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
-            if not entry.is_dir():
+            if not entry.is_dir() or entry.name.startswith("."):
                 continue
             vault_id = entry.name
             try:
@@ -720,7 +723,8 @@ def register_homebase_routes(
 
     @app.get("/v1/homebase/{vault_id}/auth/me")
     def homebase_auth_me(vault_id: str, _user=Depends(_require_homebase_auth)) -> dict[str, Any]:
-        return dict(_user or {})
+        metadata = _read_json_default(_meta_path(_vault_base(vault_id)), {})
+        return {**(_user or {}), "checkpoint_cas": True, "vault_name": str(metadata.get("vault_name") or "")}
 
     @app.post("/v1/homebase/{vault_id}/auth/change")
     def homebase_auth_change(
@@ -785,27 +789,59 @@ def register_homebase_routes(
         _log_server(f"GET /latest vault_id={vault_id} -> 200")
         return _read_json(path)
 
-    @app.put("/v1/homebase/{vault_id}/latest")
-    def homebase_put_latest(vault_id: str, payload: dict[str, Any], _user=Depends(_require_homebase_write)) -> dict[str, Any]:
+    def _publish_latest(vault_id: str, payload: dict[str, Any], user: dict, *, conditional: bool) -> dict[str, Any]:
         base = _vault_base(vault_id)
         checkpoint_id = _validate_hash("checkpoint_id", str(payload.get("checkpoint_id") or ""))
-        username = str((_user or {}).get("username") or "")
+        username = str((user or {}).get("username") or "")
         _log_server(f"PUT /latest vault_id={vault_id} checkpoint_id={checkpoint_id} user={username or 'unknown'}")
         path = base / "refs" / "latest.json"
-        previous_checkpoint_id = ""
-        if path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Serialize both legacy publications and conditional publications across server workers.
+        with closing(sqlite3.connect(path.parent / ".head-lock.sqlite3", timeout=30)) as lock, lock:
+            lock.execute("BEGIN IMMEDIATE")
             try:
-                existing = _read_json(path)
-                previous_checkpoint_id = str(existing.get("checkpoint_id") or "")
-            except Exception:
-                previous_checkpoint_id = ""
-        out = {
-            "schema_version": 1,
-            "vault_id": _validate_id("vault_id", vault_id),
-            "checkpoint_id": checkpoint_id,
-            "updated_at": _utc_now_iso(),
-        }
-        _write_bytes(path, json.dumps(out, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+                existing = _read_json(path) if path.exists() else {}
+            except HTTPException:
+                if conditional:
+                    raise
+                existing = {}
+            previous_checkpoint_id = existing.get("checkpoint_id")
+            if not conditional and existing.get("requires_cas"):
+                if previous_checkpoint_id == checkpoint_id:
+                    return {"ok": True, "checkpoint_id": checkpoint_id}
+                raise HTTPException(status_code=409, detail="This vault requires conditional checkpoint publication. Update the Homebase client.")
+            if conditional:
+                if "expected_checkpoint_id" not in payload:
+                    raise HTTPException(status_code=422, detail="Expected checkpoint is required")
+                expected = payload["expected_checkpoint_id"]
+                if expected is not None:
+                    expected = _validate_hash("expected_checkpoint_id", str(expected))
+                # A retry after an acknowledged or lost response is idempotent.
+                if previous_checkpoint_id == checkpoint_id and existing.get("requires_cas"):
+                    return {"ok": True, "checkpoint_id": checkpoint_id}
+                if previous_checkpoint_id != expected and previous_checkpoint_id != checkpoint_id:
+                    raise HTTPException(status_code=409, detail={"current_checkpoint_id": previous_checkpoint_id})
+                manifest_path = base / "manifests" / checkpoint_id[:2] / checkpoint_id
+                if not manifest_path.is_file():
+                    raise HTTPException(status_code=409, detail="Checkpoint manifest is missing")
+                manifest = _read_json(manifest_path)
+                if manifest.get("vault_id") != vault_id or not isinstance(manifest.get("entries"), dict):
+                    raise HTTPException(status_code=400, detail="Invalid checkpoint manifest")
+                for entry in manifest["entries"].values():
+                    if not isinstance(entry, dict):
+                        raise HTTPException(status_code=400, detail="Invalid manifest entry")
+                    object_id = _validate_hash("object_id", str(entry.get("object_id") or ""))
+                    if not (base / "objects" / object_id[:2] / object_id).is_file():
+                        raise HTTPException(status_code=409, detail="Checkpoint references a missing object")
+            out = {
+                "schema_version": 1,
+                "vault_id": _validate_id("vault_id", vault_id),
+                "checkpoint_id": checkpoint_id,
+                "updated_at": _utc_now_iso(),
+            }
+            if conditional:
+                out["requires_cas"] = True
+            _write_bytes(path, json.dumps(out, sort_keys=True, separators=(",", ":")).encode("utf-8"))
         if previous_checkpoint_id and previous_checkpoint_id != checkpoint_id:
             _log_server(
                 f"CONFLICT_HINT latest_pointer_changed vault_id={vault_id} "
@@ -818,6 +854,14 @@ def register_homebase_routes(
             )
         _log_server(f"PUT /latest vault_id={vault_id} -> 200")
         return {"ok": True, "checkpoint_id": checkpoint_id}
+
+    @app.put("/v1/homebase/{vault_id}/latest")
+    def homebase_put_latest(vault_id: str, payload: dict[str, Any], _user=Depends(_require_homebase_write)) -> dict[str, Any]:
+        return _publish_latest(vault_id, payload, _user, conditional=False)
+
+    @app.put("/v1/homebase/{vault_id}/latest/cas")
+    def homebase_compare_latest(vault_id: str, payload: dict[str, Any], _user=Depends(_require_homebase_write)) -> dict[str, Any]:
+        return _publish_latest(vault_id, payload, _user, conditional=True)
 
     @app.get("/v1/homebase/{vault_id}/manifests/{manifest_id}")
     def homebase_get_manifest(vault_id: str, manifest_id: str, _user=Depends(_require_homebase_auth)) -> Response:

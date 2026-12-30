@@ -24,6 +24,18 @@ export class VaultCrypto {
     });
   }
   async unlock(passphrase:string,vault:string){await this.call({kind:'unlock',passphrase,vault})}
+  async encrypt(plain:Uint8Array){
+    const bytes=plain.slice().buffer;
+    const reply=await this.call({kind:'encrypt',bytes},[bytes]);
+    if(!reply.bytes)throw new Error('Missing encrypted object');
+    return new Uint8Array(reply.bytes);
+  }
+  async sealOutbox(scope:string,revision:string,plain:Uint8Array){
+    const bytes=plain.slice().buffer,reply=await this.call({kind:'sealOutbox',scope,revision,bytes},[bytes]);
+    if(!reply.nonce||!reply.sealed)throw new Error('Missing encrypted pending edits');
+    return {id:scope,revision,nonce:reply.nonce,sealed:reply.sealed};
+  }
+  async openOutbox(record:Envelope){const r=await this.call({kind:'openOutbox',record});if(!r.bytes)throw new Error('Missing pending edits');return new Uint8Array(r.bytes)}
   async decrypt(bytes:Uint8Array,entry:Entry){
     const buffer=bytes.slice().buffer;
     const reply=await this.call({kind:'decrypt',bytes:buffer,hash:entry.object_id,size:entry.size},[buffer]);
