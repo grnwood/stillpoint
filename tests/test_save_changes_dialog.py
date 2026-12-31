@@ -30,8 +30,8 @@ def prompt(qtbot):
 
 
 @pytest.mark.parametrize("key,direction", [
-    (Qt.Key_Left, -1), (Qt.Key_H, -1), (Qt.Key_K, -1),
-    (Qt.Key_Right, 1), (Qt.Key_J, 1), (Qt.Key_L, 1),
+    (Qt.Key_Left, -1), (Qt.Key_Up, -1), (Qt.Key_H, -1), (Qt.Key_K, -1),
+    (Qt.Key_Right, 1), (Qt.Key_Down, 1), (Qt.Key_J, 1), (Qt.Key_L, 1),
 ])
 def test_choices_follow_visual_button_order_and_enter_activates_focus(qtbot, key, direction):
     box = prompt(qtbot)
@@ -78,6 +78,17 @@ def test_closing_the_confirmation_is_cancel(qapp):
                                         QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
                                         QMessageBox.Save)
     assert result == QMessageBox.Cancel
+
+
+def test_escape_selects_no_in_yes_no_confirmation(qtbot):
+    box = SaveChangesDialog()
+    box.setText("Continue?")
+    box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+    box.setDefaultButton(QMessageBox.Yes)
+    qtbot.addWidget(box)
+    QTest.keyClick(box.defaultButton(), Qt.Key_Escape)
+    assert box.clickedButton() is box.button(QMessageBox.No)
+    assert not box.isVisible()
 
 
 @pytest.mark.parametrize("keys,choice", [

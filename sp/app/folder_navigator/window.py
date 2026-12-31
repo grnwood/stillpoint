@@ -33,12 +33,14 @@ from PySide6.QtGui import (QAction, QColor, QCursor, QDesktopServices, QDrag, QF
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QAbstractItemView, QAbstractScrollArea, QFileIconProvider, QFileSystemModel, QFrame, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListView, QListWidgetItem, QInputDialog, QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QTabWidget, QToolButton,
-    QStackedLayout, QStackedWidget, QStyle, QTabBar, QTableView, QTextEdit, QPlainTextEdit, QTreeView, QVBoxLayout, QWidget, QScrollArea, QSpinBox,
+    QStackedLayout, QStackedWidget, QStyle, QStyleOptionTabWidgetFrame, QTabBar, QTableView, QTextEdit, QPlainTextEdit, QTreeView, QVBoxLayout, QWidget, QScrollArea, QSpinBox,
     QSizePolicy, QColorDialog, QProgressBar)
 from PySide6.QtWidgets import QTextBrowser
 from PySide6.QtSvg import QSvgRenderer
 
-from sp.app.ui.save_changes_dialog import SaveChangesDialog
+from sp.app.ui.save_changes_dialog import (
+    SaveChangesDialog, dialog_button_choices, handle_dialog_button_navigation,
+)
 from .core import (DEFAULT_PRUNED_DIRECTORY_GLOBS, DEFAULT_PRUNED_DIRECTORY_NAMES,
     DEFAULT_PRUNED_FILE_GLOBS, DEFAULT_PRUNED_FILE_SUFFIXES,
     MAX_CONCURRENT_WORK, MAX_DIRECTORY_ENTRIES,
@@ -966,6 +968,8 @@ class NavigatorTree(QTreeView):
     copyRequested = Signal()
     pasteRequested = Signal()
     deleteRequested = Signal()
+    createRequested = Signal(bool, bool)
+    renameRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1172,6 +1176,24 @@ class NavigatorTree(QTreeView):
             return
         key = event.key()
         mods = event.modifiers()
+        if mods == Qt.NoModifier and (key == Qt.Key_F2 or self.vi_enabled and key == Qt.Key_R):
+            if not event.isAutoRepeat():
+                self.renameRequested.emit()
+            event.accept()
+            return
+        new_file = (key == Qt.Key_N and mods == Qt.ControlModifier
+                    or self.vi_enabled and key == Qt.Key_A and mods == Qt.NoModifier)
+        new_folder = (key == Qt.Key_N and mods == (Qt.ControlModifier | Qt.AltModifier)
+                      or self.vi_enabled and key == Qt.Key_A and mods == Qt.ShiftModifier)
+        root_file = (mods == Qt.AltModifier
+                     and (key == Qt.Key_N or self.vi_enabled and key == Qt.Key_A))
+        root_folder = (mods == (Qt.AltModifier | Qt.ShiftModifier)
+                       and (key == Qt.Key_N or self.vi_enabled and key == Qt.Key_A))
+        if new_file or new_folder or root_file or root_folder:
+            if not event.isAutoRepeat():
+                self.createRequested.emit(new_folder or root_folder, root_file or root_folder)
+            event.accept()
+            return
         if key == Qt.Key_Escape:
             self.escapePressed.emit()
             return
@@ -2847,6 +2869,10 @@ class Tab(QWidget):
             self.cursor_status.setAccessibleName("Cursor position and selection")
             self.file_status = QLabel()
             self.file_status.setAccessibleName("File format and access")
+            self.dirty_status = QLabel(self.editor_status)
+            self.dirty_status.setObjectName("folderDirtyStatusLabel")
+            self.dirty_status.setAlignment(Qt.AlignCenter)
+            self.dirty_status.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             if markdown:
                 self.reading_toggle = QToolButton(self.editor_status)
                 self.reading_toggle.setCheckable(True)
@@ -2882,6 +2908,7 @@ class Tab(QWidget):
             status_layout.addWidget(self.cursor_status)
             status_layout.addStretch()
             status_layout.addWidget(self.file_status)
+            status_layout.addWidget(self.dirty_status)
             palette = QApplication.palette()
             self.editor_status.setStyleSheet(
                 "QFrame#folderEditorStatus {"
@@ -2896,7 +2923,10 @@ class Tab(QWidget):
             self.editor.document().blockCountChanged.connect(
                 lambda _count: self._update_editor_status()
             )
+            self.editor.document().modificationChanged.connect(self._update_dirty_status)
+            self.editor.installEventFilter(self)
             self._update_editor_status()
+            self._update_dirty_status()
         else:
             self.editor = None
             label = QLabel(details)
@@ -2937,6 +2967,12 @@ class Tab(QWidget):
         if event.type() == QEvent.DeferredDelete:
             self.prepare_for_shutdown()
         return super().event(event)
+
+    def eventFilter(self, obj, event):  # type: ignore[override]
+        if not self._retired and obj is self.editor and event.type() == QEvent.ReadOnlyChange:
+            self._update_editor_status()
+            self._update_dirty_status()
+        return super().eventFilter(obj, event)
 
     def load_text(self, text):
         """Replace a clean editor buffer after an external filesystem change."""
@@ -3114,6 +3150,33 @@ class Tab(QWidget):
     def show_notice(self, message):
         self.notice.setText(message)
         self.notice.show()
+
+    def _update_dirty_status(self, *_args):
+        if self._retired or self.editor is None or not hasattr(self, "dirty_status"):
+            return
+        if self.editor.isReadOnly():
+            state, symbol, description = "readonly", "O/", "Read-only: changes cannot be saved in this window"
+            default_background, default_text = "#9e9e9e", "#f5f5f5"
+        elif self.dirty:
+            state, symbol, description = "dirty", "●", "Unsaved changes"
+            default_background, default_text = "#e57373", "#000000"
+        else:
+            state, symbol, description = "clean", "●", "All changes saved"
+            default_background, default_text = "#81c784", "#000000"
+
+        self.dirty_status.setText(symbol)
+        self.dirty_status.setToolTip(description)
+        self.dirty_status.setAccessibleName(f"Document save status: {description}")
+        style = (
+            "QLabel#folderDirtyStatusLabel {"
+            f"border: 1px solid {theme_value('main_window.badge.border', '#666666')}; "
+            "padding: 2px 6px; border-radius: 3px; "
+            f"background-color: {theme_value(f'main_window.badge.{state}_bg', default_background)}; "
+            f"color: {theme_value(f'main_window.badge.{state}_text', default_text)}; "
+        )
+        if state == "readonly":
+            style += "text-decoration: line-through; "
+        self.dirty_status.setStyleSheet(style + "}")
 
     def _update_editor_status(self):
         if self.editor is None or not hasattr(self, "cursor_status"):
@@ -3338,7 +3401,7 @@ class ImageView(QWidget):
                  canvas_color=None, svg_text=None, source_dimensions=None,
                  preview_limited=False, full_resolution_callback=None,
                  fit_upscale=False, reveal_callback=None,
-                 diagram_preview=False):
+                 diagram_preview=False, vi_enabled=None):
         super().__init__()
         self.setMinimumWidth(0)
         self.setSizePolicy(
@@ -3355,13 +3418,13 @@ class ImageView(QWidget):
         self.zoom = 1.0
         self.fit_upscale = fit_upscale
         self._fit_mode = True
+        self._actual_size_requested = False
         self._fit_scheduled = False
         self._fitting = False
         self._last_fit_size = None
         self._diagram_preview = bool(svg_text) or bool(diagram_preview)
-        self._vi_enabled = config.load_vi_mode_enabled()
-        if self._diagram_preview:
-            self.setFocusPolicy(Qt.StrongFocus)
+        self._vi_enabled = config.load_vi_mode_enabled() if vi_enabled is None else vi_enabled
+        self.setFocusPolicy(Qt.StrongFocus)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
@@ -3390,8 +3453,7 @@ class ImageView(QWidget):
         self.label.zoomRequested.connect(
             lambda steps, anchor: self._zoom_requested(zoom_factor(steps), anchor)
         )
-        if self._diagram_preview:
-            self.label.interactionStarted.connect(self._focus_diagram_preview)
+        self.label.interactionStarted.connect(self._focus_image_preview)
         if canvas_color:
             # Diagram SVGs commonly have a transparent root while their
             # default text and strokes assume light paper. Keep that canvas
@@ -3532,23 +3594,22 @@ class ImageView(QWidget):
         return pixmap
 
     def eventFilter(self, obj, event):  # type: ignore[override]
-        if (self._diagram_preview and obj is self.scroll.viewport()
+        if (obj is self.scroll.viewport()
                 and event.type() in (QEvent.MouseButtonPress, QEvent.Wheel,
                                      QEvent.NativeGesture)):
-            self._focus_diagram_preview()
+            self._focus_image_preview()
         if (obj is self.scroll.viewport() and event.type() == QEvent.Resize
                 and self._fit_mode and not self._fitting
                 and event.size() != self._last_fit_size):
             self.fit()
         return super().eventFilter(obj, event)
 
-    def _focus_diagram_preview(self):
-        """Claim keyboard focus after direct interaction with a diagram."""
-        if self._diagram_preview:
-            self.setFocus(Qt.MouseFocusReason)
+    def _focus_image_preview(self):
+        """Claim keyboard focus after direct interaction with the canvas."""
+        self.setFocus(Qt.MouseFocusReason)
 
     def keyPressEvent(self, event):
-        if self._diagram_preview:
+        if event.modifiers() & ~Qt.KeypadModifier in (Qt.NoModifier, Qt.ShiftModifier):
             key = event.key()
             modifiers = event.modifiers() & ~Qt.KeypadModifier
             vi_key = self._vi_enabled and key in (Qt.Key_H, Qt.Key_J, Qt.Key_K, Qt.Key_L)
@@ -3583,6 +3644,7 @@ class ImageView(QWidget):
             self.fit()
 
     def scale(self, factor, anchor=None):
+        self._actual_size_requested = False
         anchor_state = self._zoom_anchor_state(anchor)
         self.zoom = min(8, max(.05, self.zoom * factor))
         scaled = self.original.scaled(
@@ -3629,19 +3691,19 @@ class ImageView(QWidget):
         )
 
     def zoom_in(self):
-        self._focus_diagram_preview()
+        self._focus_image_preview()
         self._fit_mode = False
         self.request_full_resolution()
         self.scale(1.25)
 
     def zoom_out(self):
-        self._focus_diagram_preview()
+        self._focus_image_preview()
         self._fit_mode = False
         self.request_full_resolution()
         self.scale(.8)
 
     def _zoom_requested(self, factor, anchor=None):
-        self._focus_diagram_preview()
+        self._focus_image_preview()
         self._fit_mode = False
         self.request_full_resolution()
         self.scale(factor, anchor)
@@ -3664,11 +3726,12 @@ class ImageView(QWidget):
         QApplication.clipboard().setPixmap(self._composited_pixmap())
 
     def actual(self):
-        self._focus_diagram_preview()
+        self._focus_image_preview()
         self._fit_mode = False
         self.request_full_resolution()
         self.zoom = 1.0
         self.scale(1)
+        self._actual_size_requested = True
 
     def fit(self):
         if self._fitting:
@@ -3799,6 +3862,12 @@ def pdf_view(path, *, vi_enabled=False):
                 event.accept()
                 return
             modifiers = event.modifiers() & ~Qt.KeypadModifier
+            if modifiers == Qt.ShiftModifier and (
+                    event.key() in (Qt.Key_Up, Qt.Key_Down)
+                    or vi_enabled and event.key() in (Qt.Key_J, Qt.Key_K)):
+                (self.zoom_in if event.key() in (Qt.Key_Up, Qt.Key_K) else self.zoom_out)()
+                event.accept()
+                return
             direction = 0
             if modifiers == Qt.NoModifier:
                 if event.key() == Qt.Key_Down:
@@ -4752,6 +4821,73 @@ _NAVIGATOR_FILTER_EVENTS = frozenset((
 ))
 
 
+class NavigatorConfirmationDialog(SaveChangesDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet(
+            "QPushButton { border: 2px solid palette(mid); border-radius: 4px; padding: 6px 12px; }"
+            "QPushButton:focus { background: palette(highlight); color: palette(highlighted-text); "
+            "border-color: palette(highlight); }"
+        )
+
+
+class NavigatorDialogButtonFilter(QObject):
+    """Navigate actions in Qt dialogs, without intercepting input fields."""
+
+    def __init__(self, owner=None):
+        super().__init__(owner)
+        self.owner = owner
+
+    def eventFilter(self, obj, event):
+        if (event.type() not in (QEvent.ShortcutOverride, QEvent.KeyPress)
+                or not isinstance(obj, (QPushButton, QToolButton))):
+            return False
+        dialog = obj.window()
+        if not isinstance(dialog, QDialog) or isinstance(dialog, SaveChangesDialog):
+            return False
+        if self.owner is not None:
+            owner = dialog.parentWidget()
+            while owner is not None and owner is not self.owner:
+                owner = owner.parentWidget()
+            if owner is not self.owner:
+                return False
+        group = obj.parentWidget()
+        while group is not None and group is not dialog and not isinstance(group, QDialogButtonBox):
+            group = group.parentWidget()
+        if isinstance(group, QDialogButtonBox):
+            buttons = group.buttons()
+        else:
+            buttons = [button for button_type in (QPushButton, QToolButton)
+                       for button in dialog.findChildren(button_type)
+                       if button.window() is dialog and button.focusPolicy() != Qt.NoFocus]
+        choices = dialog_button_choices(dialog, buttons)
+        return handle_dialog_button_navigation(dialog, event, choices)
+
+
+class NavigatorTabBar(QTabBar):
+    layoutChanged = Signal()
+
+    def tabLayoutChange(self):
+        super().tabLayoutChange()
+        self.layoutChanged.emit()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.layoutChanged.emit()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.layoutChanged.emit()
+
+
+class NavigatorTabPicker(QDialog):
+    dismissed = Signal()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.dismissed.emit()
+
+
 class Window(QMainWindow):
     def __init__(self, root: Path):
         self._suppress_focus_borders = False
@@ -4865,9 +5001,10 @@ class Window(QMainWindow):
         self.excalidraw_process_timer.timeout.connect(self._poll_excalidraw_processes)
         self.tab_switcher = None
         self.tab_switcher_list = None
-        self.tab_switcher_paths = []
-        self._tab_switcher_rendered_paths = []
+        self.tab_switcher_tabs = []
+        self._tab_switcher_rendered_entries = []
         self.tab_switcher_index = -1
+        self._tab_switcher_mouse_mode = False
         self._tab_switcher_focus_editor_on_activate = False
         self._startup_folder_focus_pending = True
         self._startup_left_align_pending = True
@@ -4931,6 +5068,8 @@ class Window(QMainWindow):
         self.tree.copyRequested.connect(self._copy_selected_tree_paths)
         self.tree.pasteRequested.connect(self._paste_selected_tree_directory)
         self.tree.deleteRequested.connect(self._delete_selected_tree_files)
+        self.tree.createRequested.connect(self._begin_new_tree_item)
+        self.tree.renameRequested.connect(self._rename_selected_tree_item)
         self.tree.doubleClicked.connect(self._tree_double_clicked)
         self.tree.escapePressed.connect(self._escape_tree)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -5123,6 +5262,7 @@ class Window(QMainWindow):
             self.rail.currentChanged.connect(self._rail_changed)
         self._reading_view_preferred = False
         self.tabs = QTabWidget()
+        self.tabs.setTabBar(NavigatorTabBar(self.tabs))
         self.tabs.setObjectName("folderNavigatorEditors")
         self.tabs.setMinimumWidth(0)
         self.tabs.setSizePolicy(
@@ -5138,6 +5278,20 @@ class Window(QMainWindow):
         self.tabs.tabBarDoubleClicked.connect(lambda i: self.keep_open(i))
         self.tabs.tabBar().setContextMenuPolicy(Qt.CustomContextMenu)
         self.tabs.tabBar().customContextMenuRequested.connect(self._tab_menu)
+        self.tab_overflow_button = QToolButton(self.tabs)
+        self.tab_overflow_button.setObjectName("folderNavigatorTabOverflow")
+        self.tab_overflow_button.setText("Tabs ▾")
+        self.tab_overflow_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.tab_overflow_button.setFocusPolicy(Qt.NoFocus)
+        self.tab_overflow_button.setToolTip("Choose Open Tab")
+        self.tab_overflow_button.setAccessibleName("Choose Open Tab")
+        self.tab_overflow_button.clicked.connect(self._show_open_tab_picker)
+        self.tabs.setCornerWidget(self.tab_overflow_button, Qt.TopLeftCorner)
+        self.tab_overflow_button.hide()
+        self.tab_overflow_timer = QTimer(self)
+        self.tab_overflow_timer.setSingleShot(True)
+        self.tab_overflow_timer.timeout.connect(self._update_tab_overflow_button)
+        self.tabs.tabBar().layoutChanged.connect(self.tab_overflow_timer.start)
         self.welcome = QLabel(
             shortcut_hint(f"{self.root.name}\n\nSelect a file to preview · Enter to focus\n"
             "Shift+Enter or double-click to keep open · Ctrl+J to find a file")
@@ -5363,6 +5517,8 @@ class Window(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
+            self.dialog_button_filter = NavigatorDialogButtonFilter(self)
+            app.installEventFilter(self.dialog_button_filter)
             app.focusChanged.connect(self._on_focus_changed)
         self._apply_focus_borders()
         self._render_bookmarks()
@@ -5417,6 +5573,7 @@ class Window(QMainWindow):
         self._folder_identity_accent = accent.name()
         self._apply_folder_palette(accent)
         self._refresh_header_icons()
+        self._style_tab_overflow_button(accent)
         self.identity_bar.set_accent_color(accent.name())
         self.folder_panel_header.set_accent_color(accent.name())
         self._update_folder_filter_chip()
@@ -5439,6 +5596,22 @@ class Window(QMainWindow):
             round(base.red() * (1 - amount) + target.red() * amount),
             round(base.green() * (1 - amount) + target.green() * amount),
             round(base.blue() * (1 - amount) + target.blue() * amount),
+        )
+
+    def _style_tab_overflow_button(self, accent: QColor):
+        palette = self.tabs.palette()
+        base = palette.color(QPalette.Base)
+        text = palette.color(QPalette.Text)
+        background = self._blend_folder_color(base, accent, 0.18).name()
+        hover = self._blend_folder_color(base, accent, 0.32).name()
+        pressed = self._blend_folder_color(base, accent, 0.42).name()
+        border = self._blend_folder_color(accent, text, 0.30).name()
+        self.tab_overflow_button.setStyleSheet(
+            "QToolButton#folderNavigatorTabOverflow {"
+            f"background: {background}; color: {text.name()}; border: 1px solid {border};"
+            "border-radius: 5px; padding: 3px 8px; margin-right: 4px; font-weight: 600; }"
+            f"QToolButton#folderNavigatorTabOverflow:hover {{ background: {hover}; }}"
+            f"QToolButton#folderNavigatorTabOverflow:pressed {{ background: {pressed}; }}"
         )
 
     def _apply_folder_palette(self, accent: QColor):
@@ -5600,12 +5773,16 @@ class Window(QMainWindow):
         except RuntimeError:
             return
         accent = getattr(self, "_folder_identity_accent", "#4f8f8b")
-        neutral = QApplication.palette().color(QPalette.Mid).name()
+        palette = self.rail.palette()
+        neutral = self._blend_folder_color(
+            palette.color(QPalette.Base), palette.color(QPalette.Mid), 0.35
+        ).name()
         rail_style = tab_widget_stylesheet(
             self.rail,
             object_name="folderNavigatorRail",
             accent_color=accent,
             pane_border=accent if folder_has_focus else neutral,
+            pane_border_width=4,
             readable_rail_tabs=True,
         )
         editor_style = tab_widget_stylesheet(
@@ -5613,6 +5790,7 @@ class Window(QMainWindow):
             object_name="folderNavigatorEditors",
             accent_color=accent,
             pane_border=accent if editor_has_focus else neutral,
+            pane_border_width=4,
             readable_rail_tabs=True,
         )
         if sys.platform == "win32":
@@ -5624,18 +5802,21 @@ class Window(QMainWindow):
                 "QTabWidget#folderNavigatorEditors QTabBar::tab {"
                 "padding: 7px 12px; font-size: 10pt; }"
             )
-        self.rail.setStyleSheet(rail_style)
-        self.tabs.setStyleSheet(editor_style)
+        if self.rail.styleSheet() != rail_style:
+            self.rail.setStyleSheet(rail_style)
+        if self.tabs.styleSheet() != editor_style:
+            self.tabs.setStyleSheet(editor_style)
         if self.chat_tabs is not None:
-            self.chat_tabs.setStyleSheet(
-                tab_widget_stylesheet(
-                    self.chat_tabs,
-                    object_name="folderNavigatorChatRail",
-                    accent_color=accent,
-                    pane_border=accent if chat_has_focus else neutral,
-                    readable_rail_tabs=True,
-                )
+            chat_style = tab_widget_stylesheet(
+                self.chat_tabs,
+                object_name="folderNavigatorChatRail",
+                accent_color=accent,
+                pane_border=accent if chat_has_focus else neutral,
+                pane_border_width=4,
+                readable_rail_tabs=True,
             )
+            if self.chat_tabs.styleSheet() != chat_style:
+                self.chat_tabs.setStyleSheet(chat_style)
 
     @staticmethod
     def _encode_qt_state(value):
@@ -5902,6 +6083,7 @@ class Window(QMainWindow):
             pane_roots = (
                 getattr(self, "rail", None),
                 getattr(self, "tabs", None),
+                getattr(self, "chat_tabs", None),
                 getattr(self, "command_palette", None),
             )
             if any(root is not None and (focused is root or root.isAncestorOf(focused))
@@ -5909,7 +6091,8 @@ class Window(QMainWindow):
                 return
         tab = self.active_tab() if hasattr(self, "tabs") else None
         if tab is not None:
-            target = tab.editor or getattr(tab, "viewer", None) or self.tabs
+            viewer = getattr(tab, "viewer", None)
+            target = tab.editor or (self._viewer_keyboard_target(viewer) if viewer else self.tabs)
             target.setFocus(Qt.ActiveWindowFocusReason)
         elif hasattr(self, "rail"):
             if self.rail.isHidden():
@@ -6119,7 +6302,8 @@ class Window(QMainWindow):
         custom_color_action = QAction("Custom Color…", self)
         custom_color_action.triggered.connect(self._choose_custom_folder_color)
         folder_color_menu.addAction(custom_color_action)
-        add(view_menu, "Zoom In", lambda: self._zoom_active_view(1), QKeySequence.ZoomIn)
+        zoom_in = add(view_menu, "Zoom In", lambda: self._zoom_active_view(1), QKeySequence.ZoomIn)
+        zoom_in.setShortcuts([zoom_in.shortcut(), QKeySequence("Ctrl+=")])
         add(view_menu, "Zoom Out", lambda: self._zoom_active_view(-1), QKeySequence.ZoomOut)
         self.reading_view_action = add(
             view_menu,
@@ -6272,6 +6456,12 @@ class Window(QMainWindow):
         groups = {
             "Folders and navigation": [
                 ("Move through folders / expand or collapse", "Up / Down / Left / Right", "k / j / h / l"),
+                ("New file in selected folder (or beside selected file)", "Ctrl+N", "a"),
+                ("New folder in selected folder (or beside selected file)", "Ctrl+Alt+N", "Shift+A"),
+                ("New file at top of current view", "Alt+N", "Alt+A"),
+                ("New folder at top of current view", "Alt+Shift+N", "Alt+Shift+A"),
+                ("Rename selected file or folder", "F2", "r"),
+                ("Move selected file or folder to Trash", "Delete / Backspace" if sys.platform == "darwin" else "Delete", ""),
                 ("Filter files by name or mask", "/", "/"),
                 ("Clear the temporary file filter", "Esc", "Esc"),
                 ("Where am I?", "View menu", "Shift+V"),
@@ -6280,6 +6470,8 @@ class Window(QMainWindow):
             ],
             "Editor and preview": [
                 ("Toggle reading view", "Ctrl+Space", "Ctrl+Space"),
+                ("Page scroll down / up", "Ctrl+Shift+J / Ctrl+Shift+K", ""),
+                ("Zoom image, diagram or PDF in / out", "Shift+Up / Shift+Down", "Shift+K / Shift+J"),
                 ("Close active tab", QKeySequence(QKeySequence.Close).toString(QKeySequence.PortableText), ""),
                 ("Next / previous recent tab", " / ".join(history_cycle_sequences()), ""),
             ],
@@ -6288,6 +6480,11 @@ class Window(QMainWindow):
                 ("Full Screen from the editor", "", "Shift+F"),
                 ("Show keyboard shortcuts", "", "?"),
             ],
+            "Dialogs": [
+                ("Move among focused dialog buttons", "Up / Down / Left / Right", "k / j / h / l"),
+                ("Confirm selected button", "Enter", "Enter"),
+                ("Cancel", "Esc", "Esc"),
+            ],
         }
         menu_groups = {"File": "Files and saving", "View": "Window and panels", "Go": "Folders and navigation"}
         for action in self.commands:
@@ -6295,7 +6492,7 @@ class Window(QMainWindow):
             menu, _, name = label.partition(" / ")
             group = menu_groups.get(menu)
             if group and not action.shortcut().isEmpty() and name != "Folder Picker":
-                keys = action.shortcut().toString(QKeySequence.PortableText)
+                keys = " / ".join(key.toString(QKeySequence.PortableText) for key in action.shortcuts())
                 groups.setdefault(group, []).append((name, keys, ""))
         KeyboardShortcutsDialog(self, groups=groups, title="Folder Navigator Shortcuts").open()
 
@@ -7677,6 +7874,18 @@ class Window(QMainWindow):
         if placeholder is not None:
             placeholder.hide()
         current = getattr(tab, "viewer", None)
+        focused = self.focusWidget()
+        focus_preview = tab is self.active_tab() and (
+            focused in (self.tabs, self.tabs.tabBar())
+            or (bool(tab.property("folderNavigatorPendingContentFocus")) and focused is None)
+            or (current is not None and focused is not None
+                and (focused is current or current.isAncestorOf(focused)))
+        )
+        manual_zoom = None
+        if (isinstance(current, ImageView) and not current._fit_mode
+                and tab.preview_image_quality == "thumbnail" and quality == "full"):
+            manual_zoom = (1.0 if current._actual_size_requested
+                           else current.zoom * current.original.width() / pixels.width())
         if current is not None:
             tab.layout().removeWidget(current)
             current.deleteLater()
@@ -7688,8 +7897,16 @@ class Window(QMainWindow):
             preview_limited=quality == "thumbnail",
             full_resolution_callback=lambda checked=False, current=tab:
                 self._request_full_image_preview(current),
+            vi_enabled=self.tree.vi_enabled,
         )
         tab.layout().addWidget(tab.viewer)
+        if manual_zoom is not None:
+            tab.viewer._fit_mode = False
+            tab.viewer.scale(manual_zoom)
+        tab.setProperty("folderNavigatorPendingContentFocus", False)
+        if focus_preview:
+            tab.viewer.show()
+            tab.viewer.setFocus(Qt.OtherFocusReason)
         self._install_preview_context_menu(tab, tab.viewer)
         tab.notice.hide()
         self._record_preview_visible(path, "image")
@@ -7962,6 +8179,7 @@ class Window(QMainWindow):
             fit_upscale=True,
             reveal_callback=lambda selected=path: self.reveal_tree(selected),
             diagram_preview=path.suffix.casefold() in {".puml", ".mmd"},
+            vi_enabled=self.tree.vi_enabled,
         )
         if isinstance(svg, MermaidPreviewSource):
             tab.viewer.svg_export = MermaidSvgExport(tab.viewer, svg, self._diagram_renderer(".mmd"))
@@ -8502,6 +8720,8 @@ class Window(QMainWindow):
         event_type = event.type()
         if event_type not in _NAVIGATOR_FILTER_EVENTS:
             return super().eventFilter(obj, event)
+        if event_type == QEvent.Resize and obj is self.tabs:
+            self.tab_overflow_timer.start()
         geometry_key = (
             self._specialized_geometry_windows.get(obj)
             if isinstance(obj, QMainWindow)
@@ -8553,7 +8773,8 @@ class Window(QMainWindow):
             else:
                 self._focus_tree_when_tabs_empty()
             return True
-        if event_type == QEvent.KeyRelease and self.tab_switcher_paths:
+        if (event_type == QEvent.KeyRelease and self.tab_switcher_tabs
+                and not self._tab_switcher_mouse_mode and self.tab_switcher.isVisible()):
             release_key = event.key()
             if (release_key == history_cycle_modifier_release_key()
                     or (sys.platform == "darwin" and release_key in (Qt.Key_Control, Qt.Key_Meta))):
@@ -8839,14 +9060,19 @@ class Window(QMainWindow):
     def _ensure_tab_switcher(self):
         if self.tab_switcher is not None:
             return
-        popup = QWidget(self, Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        popup = NavigatorTabPicker(self, Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         popup.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        popup.dismissed.connect(self._reset_tab_switcher)
         layout = QVBoxLayout(popup)
         layout.setContentsMargins(12, 8, 12, 8)
         title = QLabel("Recent tabs", popup)
         title.setStyleSheet("font-weight: bold;")
         layout.addWidget(title)
-        self.tab_switcher_list = QListWidget(popup)
+        self.tab_switcher_list = SearchResultsList(popup)
+        self.tab_switcher_list.setAccessibleName("Open tabs")
+        self.tab_switcher_list.setTextElideMode(Qt.ElideMiddle)
+        self.tab_switcher_list.itemClicked.connect(self._choose_tab_switcher_item)
+        self.tab_switcher_list.itemActivated.connect(self._choose_tab_switcher_item)
         layout.addWidget(self.tab_switcher_list)
         popup_bg = theme_value("main_window.picker_popup.bg", "rgba(32,32,32,240)")
         popup_border = theme_value("main_window.picker_popup.border", "#666666")
@@ -8854,92 +9080,169 @@ class Window(QMainWindow):
         selected_bg = theme_value("main_window.picker_popup.list_selected_bg", "rgba(90,161,255,80)")
         popup.setStyleSheet(f"""
             QWidget {{ background: {popup_bg}; border: 1px solid {popup_border}; border-radius: 6px; }}
+            QLabel {{ border: none; color: {list_text}; }}
             QListWidget {{ background: transparent; color: {list_text}; border: none; }}
             QListWidget::item {{ padding: 4px 6px; }}
             QListWidget::item:selected {{ background: {selected_bg}; }}
         """)
         self.tab_switcher = popup
 
-    def _recent_tab_candidates(self):
-        current = self.active_tab()
-        current_path = current.path if current else None
-        return [path for path in self.mru
-                if path != current_path and self._index_for(path) >= 0]
+    def _recent_open_tabs(self):
+        active = self.active_tab()
+        recent_order = {path: index for index, path in enumerate(self.mru)}
+        return sorted(self.all_tabs(), key=lambda tab: (
+            tab is not active, recent_order.get(tab.path, len(recent_order))
+        ))
+
+    def _prepare_tab_switcher(self, mouse_mode):
+        self._ensure_tab_switcher()
+        if self._tab_switcher_mouse_mode != mouse_mode:
+            self.tab_switcher.hide()
+            window_type = Qt.Popup if mouse_mode else Qt.Tool
+            self.tab_switcher.setWindowFlags(window_type | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+            self.tab_switcher.setAttribute(Qt.WA_TransparentForMouseEvents, not mouse_mode)
+            self._tab_switcher_mouse_mode = mouse_mode
+        self.tab_switcher_list.vi_enabled = self.tree.vi_enabled and mouse_mode
+
+    def _reset_tab_switcher(self):
+        if (self.tab_switcher_tabs and not self._tab_switcher_mouse_mode
+                and not self._closing_event.is_set()):
+            self._schedule_markdown_preview(self.active_tab())
+        self.tab_switcher_tabs = []
+        self.tab_switcher_index = -1
+        self._tab_switcher_focus_editor_on_activate = False
+
+    def _update_tab_overflow_button(self):
+        if self._closing_event.is_set():
+            return
+        bar = self.tabs.tabBar()
+        if bar.isHidden() or not bar.count():
+            self.tab_overflow_button.hide()
+            return
+        option = QStyleOptionTabWidgetFrame()
+        self.tabs.initStyleOption(option)
+        # Measure the space available before reserving room for the picker.
+        # Otherwise the button can cause its own overflow and stay visible.
+        option.leftCornerWidgetSize = QSize(0, 0)
+        natural_size = bar.sizeHint()
+        option.tabBarSize = natural_size
+        available = self.tabs.style().subElementRect(
+            QStyle.SE_TabWidgetTabBar, option, self.tabs
+        ).width()
+        overflow = natural_size.width() > available
+        if overflow == self.tab_overflow_button.isHidden():
+            self.tab_overflow_button.setVisible(overflow)
+
+    def _tab_picker_label(self, path, name=None):
+        name = path.name if name is None else name
+        try:
+            parent = path.parent.relative_to(self.root)
+            return f"{name}  —  {parent if str(parent) != '.' else self.root.name}"
+        except ValueError:
+            return name
+
+    def _show_open_tab_picker(self):
+        tabs = self._recent_open_tabs()
+        if not tabs:
+            return
+        self._prepare_tab_switcher(mouse_mode=True)
+        self.tab_switcher_tabs = tabs
+        self.tab_switcher_index = 0
+        self._tab_switcher_focus_editor_on_activate = True
+        self._show_tab_switcher()
+        self.tab_switcher_list.setFocus(Qt.PopupFocusReason)
+
+    def _choose_tab_switcher_item(self, item):
+        if self._tab_switcher_mouse_mode and self.tab_switcher.isVisible():
+            self.tab_switcher_index = self.tab_switcher_list.row(item)
+            self._activate_tab_switcher_selection()
 
     def _cycle_tab_popup(self, reverse=False):
-        paths = self._recent_tab_candidates()
-        if not paths:
+        tabs = self._recent_open_tabs()
+        if len(tabs) < 2:
             return
         # Do not let a pending Pygments/Markdown enhancement for the outgoing
         # tab land synchronously while the user is holding the tab-cycle chord.
         self.markdown_preview_timer.stop()
         self.pending_markdown_preview = None
-        if not self.tab_switcher_paths or not self.tab_switcher or not self.tab_switcher.isVisible():
+        if (not self.tab_switcher_tabs or not self.tab_switcher or not self.tab_switcher.isVisible()
+                or self._tab_switcher_mouse_mode):
             focused = self.focusWidget()
+            was_mouse_picker = self._tab_switcher_mouse_mode and bool(self.tab_switcher_tabs)
+            self._prepare_tab_switcher(mouse_mode=False)
             self._tab_switcher_focus_editor_on_activate = (
-                focused is self.rail
+                was_mouse_picker or focused is self.rail
                 or (focused is not None and self.rail.isAncestorOf(focused))
             )
-            self.tab_switcher_paths = paths
-            self.tab_switcher_index = 0
+            self.tab_switcher_index = 1
         else:
-            self.tab_switcher_paths = paths
+            previous = self.tab_switcher_tabs[self.tab_switcher_index]
+            index = tabs.index(previous) if previous in tabs else 1
             delta = -1 if reverse else 1
-            self.tab_switcher_index = (self.tab_switcher_index + delta) % len(paths)
+            self.tab_switcher_index = 1 + (index - 1 + delta) % (len(tabs) - 1)
+        self.tab_switcher_tabs = tabs
         self._show_tab_switcher()
 
     def _show_tab_switcher(self):
         self._ensure_tab_switcher()
-        if self._tab_switcher_rendered_paths != self.tab_switcher_paths:
+        active = self.active_tab()
+        entries = [(self._tab_picker_label(tab.path, self.tabs.tabText(self.tabs.indexOf(tab))), tab is active)
+                   for tab in self.tab_switcher_tabs]
+        if self._tab_switcher_rendered_entries != entries:
             self.tab_switcher_list.clear()
-            for path in self.tab_switcher_paths:
-                try:
-                    parent = path.parent.relative_to(self.root)
-                    label = f"{path.name}  —  {parent if str(parent) != '.' else self.root.name}"
-                except ValueError:
-                    label = path.name
-                self.tab_switcher_list.addItem(label)
-            self._tab_switcher_rendered_paths = list(self.tab_switcher_paths)
+            for label, is_active in entries:
+                item = QListWidgetItem(label)
+                item.setData(Qt.UserRole, label)
+                if is_active:
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                self.tab_switcher_list.addItem(item)
+            self._tab_switcher_rendered_entries = entries
         self.tab_switcher_list.setCurrentRow(self.tab_switcher_index)
         area = self.tabs.rect()
-        origin = self.tabs.mapToGlobal(area.topLeft())
-        width = min(max(420, self.tab_switcher.sizeHint().width()), max(420, area.width() - 40))
-        height = min(max(220, self.tab_switcher.sizeHint().height()), max(220, area.height() - 48))
-        self.tab_switcher.resize(width, height)
-        self.tab_switcher.move(origin.x() + (area.width() - width) // 2, origin.y() + 24)
+        bar = self.tabs.tabBar()
+        top = bar.geometry().bottom() + 1 if bar.isVisible() else 0
+        anchor = (self.tab_overflow_button.mapToGlobal(QPoint(0, self.tab_overflow_button.height()))
+                  if self._tab_switcher_mouse_mode else self.tabs.mapToGlobal(QPoint(8, top + 4)))
+        bounds = popup_available_geometry(anchor=anchor, parent=self.tabs)
+        label_width = self.tab_switcher_list.sizeHintForColumn(0) + 48
+        width = min(max(640, area.width() - 24, label_width), max(1, bounds.width() - 16))
+        height = min(max(220, self.tab_switcher.sizeHint().height()),
+                     max(220, area.height() - 48), max(1, bounds.height() - 16))
+        size = QSize(width, height)
+        self.tab_switcher.resize(size)
+        self.tab_switcher.move(clamp_popup_top_left(anchor, size, bounds, margin=8))
         self.tab_switcher.show()
         self.tab_switcher.raise_()
 
     def _activate_tab_switcher_selection(self):
-        if not self.tab_switcher_paths or self.tab_switcher_index < 0:
+        if not 0 <= self.tab_switcher_index < len(self.tab_switcher_tabs):
             return
-        target = self.tab_switcher_paths[self.tab_switcher_index]
+        target = self.tab_switcher_tabs[self.tab_switcher_index]
         focus_editor = self._tab_switcher_focus_editor_on_activate
         self.tab_switcher.hide()
-        self.tab_switcher_paths = []
-        self.tab_switcher_index = -1
-        self._tab_switcher_focus_editor_on_activate = False
-        index = self._index_for(target)
+        if target not in self.all_tabs():
+            return
+        index = self.tabs.indexOf(target)
         if index >= 0:
-            self.tabs.setCurrentIndex(index)
-            tab = self.active_tab()
             if focus_editor:
-                if tab is not None and tab.editor is not None:
-                    tab.editor.setFocus(Qt.OtherFocusReason)
-                else:
-                    self.tabs.setFocus(Qt.OtherFocusReason)
+                self._focus_tab_content(target)
+            else:
+                self.tabs.setCurrentIndex(index)
 
     def _review_dirty(self, tabs):
         dirty = [t for t in tabs if t.dirty]
         if not dirty:
             return True
-        dialog = SaveChangesDialog(self)
+        dialog = NavigatorConfirmationDialog(self)
         dialog.setWindowTitle("Unsaved files")
         dialog.setText("Review unsaved changes in:\n" + "\n".join(str(t.path) for t in dirty))
-        save = dialog.addButton("Save All", QMessageBox.AcceptRole)
+        save = dialog.addButton("Save Changes" if len(dirty) == 1 else "Save All", QMessageBox.AcceptRole)
         discard = dialog.addButton("Discard", QMessageBox.DestructiveRole)
         cancel = dialog.addButton("Cancel", QMessageBox.RejectRole)
-        dialog.setDefaultButton(cancel)
+        dialog.setDefaultButton(save)
+        dialog.setEscapeButton(cancel)
         dialog.exec()
         if dialog.clickedButton() == cancel:
             return False
@@ -8947,7 +9250,7 @@ class Window(QMainWindow):
             return all(self.save_tab(t) for t in dirty)
         return dialog.clickedButton() == discard
 
-    def close_tab(self, index):
+    def close_tab(self, index, *, focus_tree=True):
         if index < 0:
             return
         tab = self.tabs.widget(index)
@@ -8959,7 +9262,8 @@ class Window(QMainWindow):
             tab.deleteLater()
             self._watch_files()
             self._update_welcome()
-            self._focus_tree_when_tabs_empty(closed_path)
+            if focus_tree:
+                self._focus_tree_when_tabs_empty(closed_path)
 
     def _update_welcome(self):
         self.welcome.setVisible(self.tabs.count() == 0)
@@ -9046,7 +9350,7 @@ class Window(QMainWindow):
             try:
                 changed = atomic_save(tab.path, buffer_text, tab.loaded)
             except ConflictError:
-                dialog = QMessageBox(self)
+                dialog = NavigatorConfirmationDialog(self)
                 dialog.setWindowTitle("External changes")
                 dialog.setText(f"{tab.path.name} changed on disk. Your edits are still in memory.")
                 compare = dialog.addButton("Compare / Review", QMessageBox.ActionRole)
@@ -10773,6 +11077,7 @@ class Window(QMainWindow):
             if self.scope != self.root:
                 menu.addAction("Clear Filter", self.clear_filter)
             menu.addSeparator()
+            menu.addAction("Rename…", lambda: self._rename_file(path))
             menu.addAction("Move Folder to Trash…", lambda: self._delete_folder(path))
         else:
             selected_files = self._selected_files_for_context(index)
@@ -10906,29 +11211,58 @@ class Window(QMainWindow):
         new_menu.addSeparator()
         self._add_new_diagram_actions(new_menu, directory, directory_index)
 
+    def _begin_new_tree_item(self, create_folder, at_root=False):
+        index = self.tree.rootIndex() if at_root else self.tree.currentIndex()
+        if not index.isValid():
+            index = self.tree.rootIndex()
+        if index.isValid() and not self.model.isDir(index):
+            index = index.parent()
+        directory = Path(self.model.filePath(index)) if index.isValid() else self.scope
+        self._begin_new_file(directory, index, create_folder=create_folder)
+
+    def _rename_selected_tree_item(self):
+        index = self.tree.currentIndex()
+        if index.isValid():
+            self._rename_file(Path(self.model.filePath(index)))
+
+    def _can_rename_tree_item(self, path):
+        if (path == self.root or not inside(self.root, path)
+                or not (path.is_file() or path.is_dir())):
+            self.statusBar().showMessage(f"Item is unavailable: {path}", 8000)
+            return False
+        if path.is_dir():
+            if any(tab.dirty and tab.path.is_relative_to(path) for tab in self.all_tabs()):
+                self.statusBar().showMessage("Save changes inside this folder before renaming it", 8000)
+                return False
+        else:
+            tab_index = self._index_for(path)
+            if tab_index >= 0 and self.tabs.widget(tab_index).dirty:
+                self.statusBar().showMessage("Save changes before renaming this file", 8000)
+                return False
+        return True
+
     def _rename_file(self, path):
         path = Path(path)
-        if not path.is_file() or not inside(self.root, path):
-            self.statusBar().showMessage(f"File is unavailable: {path}", 8000)
-            return
-        tab_index = self._index_for(path)
-        if tab_index >= 0 and self.tabs.widget(tab_index).dirty:
-            self.statusBar().showMessage("Save changes before renaming this file", 8000)
+        if not self._can_rename_tree_item(path):
             return
         self._cancel_new_file()
         self._cancel_rename_file()
+        self._startup_folder_focus_pending = False
+        self._startup_reveal_generation += 1
+        self._cancel_pending_tree_markdown()
         index = self.model.index(str(path))
         if not index.isValid():
-            self.statusBar().showMessage(f"File is not visible in the folder tree: {path}", 8000)
+            self.statusBar().showMessage(f"Item is not visible in the folder tree: {path}", 8000)
             return
         self.tree.scrollTo(index)
         rect = self.tree.visualRect(index)
         x = max(18, rect.x() + self.tree.indentation())
         edit = InlineFileNameEdit(self.tree.viewport())
-        edit.setPlaceholderText("File name")
-        edit.setAccessibleName("Rename file")
+        kind = "folder" if path.is_dir() else "file"
+        edit.setPlaceholderText(f"{kind.capitalize()} name")
+        edit.setAccessibleName(f"Rename {kind}")
         edit.setText(path.name)
-        edit.setSelection(0, len(path.name) - len(path.suffix))
+        edit.setSelection(0, len(path.name) if path.is_dir() else len(path.name) - len(path.suffix))
         edit.setGeometry(x, rect.y(), max(180, self.tree.viewport().width() - x - 8), 28)
         edit.setStyleSheet(
             f"border: 2px solid {theme_value('main_window.focus_border.default', '#4A90E2')}; "
@@ -10936,6 +11270,7 @@ class Window(QMainWindow):
         )
         edit.returnPressed.connect(self._commit_rename_file)
         edit.canceled.connect(self._cancel_rename_file)
+        edit.canceled.connect(self.tree.setFocus)
         self.rename_file_path = path
         self.rename_file_edit = edit
         edit.show()
@@ -10963,25 +11298,22 @@ class Window(QMainWindow):
             return
         name = edit.text().strip()
         if not name or name in {".", ".."} or "/" in name or "\\" in name:
-            self.statusBar().showMessage("Enter a file name without folder separators", 8000)
+            self.statusBar().showMessage("Enter a name without folder separators", 8000)
             edit.selectAll()
             return
         target = path.with_name(name)
         if target == path:
             self._cancel_rename_file()
+            self.tree.setFocus()
             return
         if target.exists() or target.is_symlink():
             self.statusBar().showMessage(f"An item named {name} already exists", 8000)
             edit.selectAll()
             return
-        if not path.is_file() or not inside(self.root, path):
-            self.statusBar().showMessage(f"File is unavailable: {path}", 8000)
-            self._cancel_rename_file()
+        if not self._can_rename_tree_item(path):
             return
+        directory = path.is_dir()
         tab_index = self._index_for(path)
-        if tab_index >= 0 and self.tabs.widget(tab_index).dirty:
-            self.statusBar().showMessage("Save changes before renaming this file", 8000)
-            return
         self._cancel_pending_tree_markdown()
         self._cancel_pending_preview_hydration()
         try:
@@ -10991,6 +11323,11 @@ class Window(QMainWindow):
             edit.selectAll()
             return
         self._cancel_rename_file()
+        if directory:
+            self._reconcile_moved_paths([(path, target, True)])
+            self.reveal_tree(target)
+            self.statusBar().showMessage(f"Renamed {path.name} to {name}", 4000)
+            return
         active_path = self.active_tab().path if self.active_tab() else None
         was_pinned = self.tabs.widget(tab_index).pinned if tab_index >= 0 else False
         was_text = tab_index >= 0 and self.tabs.widget(tab_index).editor is not None
@@ -11003,6 +11340,7 @@ class Window(QMainWindow):
                 previous_index = self._index_for(active_path)
                 if previous_index >= 0:
                     self.tabs.setCurrentIndex(previous_index)
+        self.reveal_tree(target)
         self.statusBar().showMessage(f"Renamed {path.name} to {name}", 4000)
 
     @staticmethod
@@ -11012,34 +11350,131 @@ class Window(QMainWindow):
     def _delete_file(self, path):
         self._delete_files([path])
 
+    def _tree_deletion_neighbors(self, paths):
+        """Remember nearby visible rows before the filesystem model removes them."""
+        targets = set(paths)
+        current = self.tree.currentIndex()
+        if current.isValid() and any(
+                Path(self.model.filePath(current)).is_relative_to(path) for path in targets):
+            anchor = current.siblingAtColumn(0)
+        else:
+            anchor = self.model.index(str(paths[0]))
+        if not anchor.isValid() or not self.tree.visualRect(anchor).isValid():
+            return [Path(self.model.filePath(current))] if current.isValid() else []
+
+        candidates = [Path(self.model.filePath(anchor))]
+        for step in (self.tree.indexBelow, self.tree.indexAbove):
+            index = step(anchor)
+            while index.isValid():
+                path = Path(self.model.filePath(index))
+                if path in targets:
+                    # A multi-file deletion can fail partway through. Retain
+                    # neighboring requested files in case they survive.
+                    candidates.append(path)
+                elif not any(path.is_relative_to(target) for target in targets):
+                    candidates.append(path)
+                    break
+                index = step(index)
+        return candidates
+
+    def _select_tree_after_delete(self, candidates, deleted):
+        self._startup_folder_focus_pending = False
+        self._startup_reveal_generation += 1
+        for path in candidates:
+            if (any(path.is_relative_to(target) for target in deleted)
+                    or path == self.scope or not path.exists() or not inside(self.scope, path)):
+                continue
+            index = self.model.index(str(path))
+            if not index.isValid() or self.tree.isRowHidden(index.row(), index.parent()):
+                continue
+            previous = self.tree.currentIndex()
+            self.reveal_tree(path)
+            self._tree_selected(self.tree.currentIndex(), previous)
+            return
+
+        was_suppressed = self._suppress_tree_preview
+        self._suppress_tree_preview = True
+        try:
+            if self.rail.isHidden():
+                self._set_folder_rail_visible(True)
+            self.rail.setCurrentIndex(0)
+            self.tree.setFocus(Qt.OtherFocusReason)
+            self.tree.selectionModel().clear()
+        finally:
+            self._suppress_tree_preview = was_suppressed
+
+    @staticmethod
+    def _count_folder_contents(path):
+        """Count every descendant entry, including hidden files, without following directory links."""
+        folders = files = 0
+        pending = [path]
+        is_junction = getattr(os.path, "isjunction", lambda _path: False)
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        folders += 1
+                        if not is_junction(entry.path):
+                            pending.append(entry.path)
+                    else:
+                        files += 1
+        return folders, files
+
     def _delete_folder(self, path):
         if (path == self.root or not path.is_relative_to(self.root)
-                or path.is_symlink() or not path.is_dir() or not inside(self.root, path)):
+                or path.is_symlink() or getattr(os.path, "isjunction", lambda _path: False)(path)
+                or not path.is_dir() or not inside(self.root, path)):
             self.statusBar().showMessage(f"Folder is unavailable: {path}", 8000)
             return
         affected_tabs = [tab for tab in self.all_tabs() if tab.path.is_relative_to(path)]
+        unsaved_warning = "Save or close unsaved files inside this folder before moving it to Trash"
         if any(tab.dirty for tab in affected_tabs):
-            self.statusBar().showMessage(
-                "Save or close unsaved files inside this folder before moving it to Trash",
-                8000,
+            self.statusBar().showMessage(unsaved_warning, 8000)
+            return
+        try:
+            folders, files = self._count_folder_contents(path)
+            total = folders + files
+            prompt = None
+            if total:
+                item_label = "item" if total == 1 else "items"
+                folder_label = "folder" if folders == 1 else "folders"
+                file_label = "file" if files == 1 else "files"
+                prompt = (
+                    f'Are you sure you want to move "{path.name}" and the {total:,} {item_label} '
+                    f"underneath it to Trash?\n\n{folders:,} {folder_label} and {files:,} {file_label}"
+                )
+        except OSError as exc:
+            prompt = (
+                f'Are you sure you want to move "{path.name}" and all its contents to Trash?'
+                f"\n\nCould not count all files and folders: {exc}"
             )
-            return
-        answer = QMessageBox.question(
-            self, "Move Folder to Trash",
-            f"Move {path.name} and all its contents to Trash?",
-            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
-        )
-        if answer != QMessageBox.Yes:
-            return
-        if not self._move_file_to_trash(path):
-            self.statusBar().showMessage(f"Could not move {path.name} to Trash", 12000)
-            return
-
-        self._cancel_pending_tree_markdown()
-        self._cancel_pending_preview_hydration()
-        for tab in affected_tabs:
-            self.close_tab(self.tabs.indexOf(tab))
-        self._reconcile_deleted_folder(path)
+        if prompt is not None:
+            answer = NavigatorConfirmationDialog.question(
+                self, "Move Folder to Trash", prompt,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+            # A queued preview can open while the modal confirmation is up.
+            affected_tabs = [tab for tab in self.all_tabs() if tab.path.is_relative_to(path)]
+            if any(tab.dirty for tab in affected_tabs):
+                self.statusBar().showMessage(unsaved_warning, 8000)
+                return
+        neighbors = self._tree_deletion_neighbors([path])
+        was_suppressed = self._suppress_tree_preview
+        self._suppress_tree_preview = True
+        try:
+            if not self._move_file_to_trash(path):
+                self.statusBar().showMessage(f"Could not move {path.name} to Trash", 12000)
+                return
+            self._cancel_pending_tree_markdown()
+            self._cancel_pending_preview_hydration()
+            for tab in affected_tabs:
+                self.close_tab(self.tabs.indexOf(tab), focus_tree=False)
+            self._reconcile_deleted_folder(path)
+        finally:
+            self._suppress_tree_preview = was_suppressed
+        self._select_tree_after_delete(neighbors, [path])
 
     def _reconcile_deleted_folder(self, path):
         self.catalog = {item for item in self.catalog if not item.is_relative_to(path)}
@@ -11186,7 +11621,7 @@ class Window(QMainWindow):
         if not index.isValid():
             return
         if self.model.isDir(index):
-            self.statusBar().showMessage("Select a file to delete", 5000)
+            self._delete_folder(Path(self.model.filePath(index)))
             return
         self._delete_files(self._selected_files_for_context(index))
 
@@ -11223,27 +11658,39 @@ class Window(QMainWindow):
         else:
             title = "Delete File"
             prompt = f"Move {unique_paths[0].name} to Trash?"
-        answer = QMessageBox.question(
+        answer = NavigatorConfirmationDialog.question(
             self, title, prompt,
             QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
         )
         if answer != QMessageBox.Yes:
             return
 
+        neighbors = self._tree_deletion_neighbors(unique_paths)
         moved = []
-        for path in unique_paths:
-            if not self._move_file_to_trash(path):
-                self.statusBar().showMessage(
-                    f"Moved {len(moved)} of {len(unique_paths)} files; "
-                    f"could not move {path.name} to Trash",
-                    12000,
-                )
-                return
-            tab_index = self._index_for(path)
-            if tab_index >= 0:
-                self.close_tab(tab_index)
-            self._reconcile_file_change(path)
-            moved.append(path)
+        failed_path = None
+        was_suppressed = self._suppress_tree_preview
+        self._suppress_tree_preview = True
+        try:
+            for path in unique_paths:
+                if not self._move_file_to_trash(path):
+                    failed_path = path
+                    break
+                tab_index = self._index_for(path)
+                if tab_index >= 0:
+                    self.close_tab(tab_index, focus_tree=False)
+                self._reconcile_file_change(path)
+                moved.append(path)
+        finally:
+            self._suppress_tree_preview = was_suppressed
+        if moved:
+            self._select_tree_after_delete(neighbors, moved)
+        if failed_path is not None:
+            self.statusBar().showMessage(
+                f"Moved {len(moved)} of {len(unique_paths)} files; "
+                f"could not move {failed_path.name} to Trash",
+                12000,
+            )
+            return
         if len(moved) == 1:
             message = f"Moved {moved[0].name} to Trash"
         else:
@@ -11315,12 +11762,16 @@ class Window(QMainWindow):
                 f"Cannot create a {kind} outside the folder root: {directory}", 8000
             )
             return
+        self._startup_folder_focus_pending = False
+        self._startup_reveal_generation += 1
+        self._cancel_pending_tree_markdown()
         index = directory_index if directory_index is not None else self.model.index(str(directory))
-        if index.isValid():
+        if index.isValid() and index != self.tree.rootIndex():
             self.tree.expand(index)
+            self.tree.scrollTo(index)
             rect = self.tree.visualRect(index)
             x = max(18, rect.x() + self.tree.indentation())
-            y = max(0, rect.bottom() + 1)
+            y = max(0, min(rect.bottom() + 1, self.tree.viewport().height() - 28))
         else:
             x, y = 18, 4
         edit = InlineFileNameEdit(self.tree.viewport())
@@ -11338,6 +11789,7 @@ class Window(QMainWindow):
         )
         edit.returnPressed.connect(self._commit_new_file)
         edit.canceled.connect(self._cancel_new_file)
+        edit.canceled.connect(self.tree.setFocus)
         self.new_file_directory = directory
         self.new_file_is_folder = bool(create_folder)
         self.new_file_diagram_suffix = diagram_suffix
@@ -11400,8 +11852,7 @@ class Window(QMainWindow):
             return
         self._cancel_new_file()
         if create_folder:
-            self.tree.setFocus(Qt.OtherFocusReason)
-            QTimer.singleShot(100, lambda: self.reveal_tree(target))
+            self.reveal_tree(target)
             return
         self._open_created_file(target)
         tab = self.active_tab()
@@ -11864,7 +12315,10 @@ class Window(QMainWindow):
 
     def system_open(self, path):
         if not inside(self.root, path):
-            answer = QMessageBox.question(self, "Outside selected folder", f"Open outside target in system application?\n{path}")
+            answer = NavigatorConfirmationDialog.question(
+                self, "Outside selected folder", f"Open outside target in system application?\n{path}",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+            )
             if answer != QMessageBox.Yes:
                 return
         if not open_path_in_system(path):
@@ -12671,11 +13125,11 @@ class Window(QMainWindow):
         self._cancel_pending_preview_hydration()
         active_path = self.active_tab().path if self.active_tab() else None
         affected = [
-            (tab.path, self._relocated_path(tab.path, moves), tab.pinned)
+            (tab.path, self._relocated_path(tab.path, moves), tab.pinned, tab.editor is not None)
             for tab in self.all_tabs()
             if self._relocated_path(tab.path, moves) != tab.path
         ]
-        for old_path, _new_path, _pinned in affected:
+        for old_path, _new_path, _pinned, _was_text in affected:
             index = self._index_for(old_path)
             if index >= 0:
                 self.close_tab(index)
@@ -12683,12 +13137,16 @@ class Window(QMainWindow):
         self.catalog = {remap(path) for path in self.catalog}
         self.ignored_paths = {remap(path) for path in self.ignored_paths}
         self.mru = [remap(path) for path in self.mru]
+        self.recent = [remap(path) for path in self.recent]
+        self.skipped_directories = {remap(path): count for path, count in self.skipped_directories.items()}
+        expanded = self.state.get("expanded")
+        if isinstance(expanded, list):
+            expanded[:] = [str(remap(Path(name))) for name in expanded if isinstance(name, str)]
         bookmarks = self._bookmarks()
         updated_bookmarks = list(dict.fromkeys(str(remap(Path(name))) for name in bookmarks))
         if updated_bookmarks != bookmarks:
             bookmarks[:] = updated_bookmarks
             self._render_bookmarks()
-            self._persist()
         if self.catalog_db is not None:
             try:
                 for source, destination, directory in moves:
@@ -12699,12 +13157,14 @@ class Window(QMainWindow):
                 self.statusBar().showMessage(f"Quick Open cache update failed: {exc}", 8000)
         if self.scope != self.root and remap(self.scope) != self.scope:
             self.clear_filter()
-        for _old_path, new_path, pinned in affected:
-            self.open_file(new_path, pinned=pinned, replace_preview=False)
+        for _old_path, new_path, pinned, was_text in affected:
+            self.open_file(new_path, pinned=pinned, force_text=was_text, replace_preview=False)
         if active_path is not None:
             current_index = self._index_for(remap(active_path))
             if current_index >= 0:
                 self.tabs.setCurrentIndex(current_index)
+        self._persist()
+        self._update_index_notice()
         self._watch_files()
         self._refresh_quick_pickers()
         self._schedule_refresh()
@@ -12809,6 +13269,8 @@ class Window(QMainWindow):
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     configure_folder_navigator_process()
+    # Qt-owned dialogs expose their buttons to the navigator's keyboard filter.
+    QApplication.setAttribute(Qt.AA_DontUseNativeDialogs, True)
     app = QApplication.instance() or QApplication([sys.argv[0]])
     from sp.app.gui_gc import install_gui_gc
     install_gui_gc(app)
@@ -12820,7 +13282,12 @@ def main(argv=None):
         pass
     root = Path(args[0]).expanduser() if args else None
     if root is None or not root.is_dir():
-        selected = QFileDialog.getExistingDirectory(None, "Choose a folder for Folder Navigator")
+        dialog_filter = NavigatorDialogButtonFilter()
+        app.installEventFilter(dialog_filter)
+        try:
+            selected = QFileDialog.getExistingDirectory(None, "Choose a folder for Folder Navigator")
+        finally:
+            app.removeEventFilter(dialog_filter)
         if not selected:
             return 0
         root = Path(selected)

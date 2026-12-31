@@ -227,6 +227,7 @@ def tab_widget_stylesheet(
     object_name: str = "",
     accent_color: str | QColor | None = None,
     pane_border: str | QColor | None = None,
+    pane_border_width: int = 1,
     readable_rail_tabs: bool = False,
 ) -> str:
     """Build the restrained tab treatment shared by StillPoint windows."""
@@ -240,7 +241,7 @@ def tab_widget_stylesheet(
     vertical = int(theme_value("ui.tabs.vertical_padding_px", 5))
     if readable_rail_tabs:
         return (
-            f"{widget}::pane {{ border: 1px solid {border}; border-radius: {radius}px; "
+            f"{widget}::pane {{ border: {pane_border_width}px solid {border}; border-radius: {radius}px; "
             f"background: {colors['base']}; }}"
             f"{tab} {{ background: {colors['rail_inactive']}; color: {colors['rail_inactive_text']}; "
             f"border: 1px solid {colors['border']}; "
@@ -254,7 +255,7 @@ def tab_widget_stylesheet(
             f"{tab}:!selected:hover {{ background: {colors['rail_hover']}; }}"
         )
     return (
-        f"{widget}::pane {{ border: 1px solid {border}; border-radius: {radius}px; "
+        f"{widget}::pane {{ border: {pane_border_width}px solid {border}; border-radius: {radius}px; "
         f"background: {colors['base']}; }}"
         f"{tab} {{ background: transparent; color: {colors['muted']}; border: 0; "
         f"border-bottom: 2px solid transparent; padding: {vertical}px {horizontal}px; "

@@ -1,6 +1,40 @@
 """Keyboard navigation for Save/Discard/Cancel confirmations."""
 from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+
+
+def dialog_button_choices(dialog, buttons):
+    return sorted((button for button in buttons if button.isVisible() and button.isEnabled()),
+                  key=lambda button: (button.mapTo(dialog, QPoint()).y(), button.mapTo(dialog, QPoint()).x()))
+
+
+def handle_dialog_button_navigation(dialog, event, choices):
+    """Move among action buttons in visual order and activate the focused choice."""
+    if (event.type() not in (QEvent.ShortcutOverride, QEvent.KeyPress)
+            or event.modifiers() & ~Qt.KeypadModifier or not choices):
+        return False
+    backwards = event.key() in (Qt.Key_Left, Qt.Key_Up, Qt.Key_H, Qt.Key_K)
+    forwards = event.key() in (Qt.Key_Right, Qt.Key_Down, Qt.Key_J, Qt.Key_L)
+    enter = event.key() in (Qt.Key_Return, Qt.Key_Enter)
+    if not (backwards or forwards or enter):
+        return False
+    event.accept()
+    if event.type() == QEvent.ShortcutOverride:
+        return True
+    current = QApplication.focusWidget()
+    if current not in choices:
+        current = (dialog.defaultButton() if isinstance(dialog, QMessageBox)
+                   else next((button for button in choices
+                              if isinstance(button, QPushButton) and button.isDefault()), None))
+    if forwards or backwards:
+        index = choices.index(current) if current in choices else (-1 if forwards else 0)
+        selected = choices[(index + (1 if forwards else -1)) % len(choices)]
+        selected.setFocus(Qt.OtherFocusReason)
+        if isinstance(dialog, QMessageBox):
+            dialog.setDefaultButton(selected)
+    elif not event.isAutoRepeat() and current in choices:
+        current.click()
+    return True
 
 
 class SaveChangesDialog(QMessageBox):
@@ -23,8 +57,7 @@ class SaveChangesDialog(QMessageBox):
         return QMessageBox.StandardButton(result)
 
     def _choices(self):
-        return sorted((button for button in self.buttons() if button.isVisible() and button.isEnabled()),
-                      key=lambda button: (button.mapTo(self, QPoint()).y(), button.mapTo(self, QPoint()).x()))
+        return dialog_button_choices(self, self.buttons())
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -32,8 +65,10 @@ class SaveChangesDialog(QMessageBox):
             button.setFocusPolicy(Qt.StrongFocus)
             button.installEventFilter(self)
         if self.escapeButton() is None:
-            cancel = self.button(QMessageBox.Cancel) or next(
+            cancel = self.button(QMessageBox.Cancel) or self.button(QMessageBox.No) or next(
                 (button for button in self.buttons() if self.buttonRole(button) == QMessageBox.RejectRole), None)
+            if cancel is None and len(self.buttons()) == 1:
+                cancel = self.buttons()[0]
             if cancel is not None:
                 self.setEscapeButton(cancel)
         default = self.defaultButton()
@@ -43,29 +78,15 @@ class SaveChangesDialog(QMessageBox):
     def eventFilter(self, watched, event):
         if (event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
                 and not (event.modifiers() & ~Qt.KeypadModifier)):
-            left = event.key() in (Qt.Key_Left, Qt.Key_H, Qt.Key_K)
-            right = event.key() in (Qt.Key_Right, Qt.Key_J, Qt.Key_L)
-            enter = event.key() in (Qt.Key_Return, Qt.Key_Enter)
-            escape = event.key() == Qt.Key_Escape
             choices = self._choices()
-            if choices and (left or right or enter or escape):
+            if choices and event.key() == Qt.Key_Escape:
                 event.accept()
                 if event.type() == QEvent.KeyPress:
-                    current = QApplication.focusWidget()
-                    if escape:
-                        cancel = self.escapeButton()
-                        if cancel in choices:
-                            cancel.click()
-                    elif left or right:
-                        initial = current if current in choices else self.defaultButton()
-                        index = choices.index(initial) if initial in choices else -1
-                        selected = choices[(index + (1 if right else -1)) % len(choices)]
-                        selected.setFocus(Qt.OtherFocusReason)
-                        self.setDefaultButton(selected)
-                    elif not event.isAutoRepeat():
-                        selected = current if current in choices else self.defaultButton()
-                        if selected in choices:
-                            selected.click()
+                    cancel = self.escapeButton()
+                    if cancel in choices:
+                        cancel.click()
+                return True
+            if handle_dialog_button_navigation(self, event, choices):
                 return True
         return super().eventFilter(watched, event)
 

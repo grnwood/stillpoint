@@ -3410,6 +3410,62 @@ def test_pdf_preview_uses_shared_zoom_commands(tmp_path, monkeypatch, app):
     window.close()
 
 
+@pytest.mark.parametrize("suffix", [".png", ".pdf"])
+def test_tree_enter_focuses_zoomable_preview_and_keyboard_zooms(tmp_path, monkeypatch, app, suffix):
+    import time
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage, QPainter, QPdfWriter
+    from PySide6.QtPdfWidgets import QPdfView
+    from PySide6.QtTest import QTest
+    from sp.app.folder_navigator.window import ImageView, Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = tmp_path / f"sample{suffix}"
+    if suffix == ".png":
+        image = QImage(1000, 700, QImage.Format_ARGB32)
+        image.fill(Qt.white)
+        assert image.save(str(path))
+    else:
+        writer = QPdfWriter(str(path))
+        painter = QPainter(writer)
+        painter.drawText(100, 100, "sample")
+        painter.end()
+    window = Window(tmp_path)
+    window.resize(1000, 700)
+    window.show()
+    QTest.qWait(100)
+    window.tree.vi_enabled = True
+    window.reveal_tree(path)
+    QTest.keyClick(window.tree, Qt.Key_Return)
+
+    deadline = time.monotonic() + 3
+    while getattr(window.active_tab(), "viewer", None) is None:
+        assert time.monotonic() < deadline
+        QTest.qWait(20)
+    QTest.qWait(50)
+    viewer = window.active_tab().viewer
+    if isinstance(viewer, ImageView):
+        target = viewer
+        zoom = lambda: viewer.zoom
+    else:
+        target = viewer.findChild(QPdfView)
+        zoom = target.zoomFactor
+    assert target.hasFocus()
+    for in_key, out_key, modifier in (
+        (Qt.Key_K, Qt.Key_J, Qt.ShiftModifier),
+        (Qt.Key_Up, Qt.Key_Down, Qt.ShiftModifier),
+        (Qt.Key_Equal, Qt.Key_Minus, Qt.ControlModifier),
+    ):
+        before = zoom()
+        QTest.keyClick(target, in_key, modifier)
+        assert zoom() > before
+        QTest.keyClick(target, out_key, modifier)
+        assert zoom() == pytest.approx(before)
+    QTest.keyClick(target, Qt.Key_Escape)
+    assert window.tree.hasFocus()
+    window.close()
+
+
 def test_pdf_search_shortcuts_counts_navigation_and_query_reset(tmp_path, app):
     import time
     from PySide6.QtCore import Qt
@@ -4146,12 +4202,16 @@ def test_folder_navigator_persists_root_specific_folder_color(
     document.write_text("folder color\n", encoding="utf-8")
     window = Window(tmp_path)
     window.open_file(document, pinned=True)
+    original_tab_picker_style = window.tab_overflow_button.styleSheet()
     window._set_folder_identity_accent("#8b6fcb")
 
     assert window._folder_identity_accent == "#8b6fcb"
     assert window.state["identity_accent"] == "#8b6fcb"
     assert window.folder_color_actions["#8b6fcb"].isChecked()
     assert "#8b6fcb" in window.identity_bar.styleSheet()
+    assert window.tab_overflow_button.text() == "Tabs ▾"
+    assert "border: 1px solid" in window.tab_overflow_button.styleSheet()
+    assert window.tab_overflow_button.styleSheet() != original_tab_picker_style
     assert window.palette().color(QPalette.Base).name() != app.palette().color(QPalette.Base).name()
     assert window.active_tab().editor.palette().color(QPalette.Base) == window.palette().color(QPalette.Base)
     assert window.active_tab().editor._folder_navigator_vi_cursor_color == "#8b6fcb"
@@ -5326,17 +5386,68 @@ def test_folder_and_editor_panels_show_active_focus_border(tmp_path, monkeypatch
     app.processEvents()
     rail_pane = window.rail.styleSheet().split("}", 1)[0]
     editor_pane = window.tabs.styleSheet().split("}", 1)[0]
-    assert f"1px solid {window._folder_identity_accent}" in rail_pane
-    assert f"1px solid {window._folder_identity_accent}" not in editor_pane
+    assert f"4px solid {window._folder_identity_accent}" in rail_pane
+    assert f"4px solid {window._folder_identity_accent}" not in editor_pane
 
     window.active_tab().editor.setFocus()
     app.processEvents()
     rail_pane = window.rail.styleSheet().split("}", 1)[0]
     editor_pane = window.tabs.styleSheet().split("}", 1)[0]
-    assert f"1px solid {window._folder_identity_accent}" not in rail_pane
-    assert f"1px solid {window._folder_identity_accent}" in editor_pane
+    assert f"4px solid {window._folder_identity_accent}" not in rail_pane
+    assert f"4px solid {window._folder_identity_accent}" in editor_pane
     window.active_tab().editor.document().setModified(False)
     window.close()
+
+
+@pytest.mark.parametrize("choice", ["Save Changes", "Discard", "Cancel"])
+def test_unsaved_file_dialog_defaults_to_save_and_accepts_keyboard_choice(
+        tmp_path, monkeypatch, app, choice):
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from sp.app.folder_navigator.window import Window
+    from sp.app.ui.save_changes_dialog import SaveChangesDialog
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = tmp_path / "note.txt"
+    path.write_text("original", encoding="utf-8")
+    window = Window(tmp_path)
+    window.show()
+    window.open_file(path, pinned=True)
+    tab = window.active_tab()
+    tab.editor.insertPlainText("edited")
+    expected = tab.editor.toPlainText()
+    errors = []
+
+    def choose():
+        dialog = QApplication.activeModalWidget()
+        try:
+            assert isinstance(dialog, SaveChangesDialog)
+            QTest.qWait(20)
+            assert dialog.defaultButton().text() == "Save Changes"
+            assert dialog.defaultButton().hasFocus()
+            key = Qt.Key_Down if choice == "Discard" else Qt.Key_K
+            for _ in dialog.buttons():
+                if QApplication.focusWidget().text() == choice:
+                    break
+                QTest.keyClick(QApplication.focusWidget(), key)
+            assert QApplication.focusWidget().text() == choice
+            QTest.keyClick(QApplication.focusWidget(), Qt.Key_Return)
+        except BaseException as exc:
+            errors.append(exc)
+            if dialog is not None:
+                dialog.reject()
+
+    QTimer.singleShot(0, choose)
+    window.close_tab(window.tabs.currentIndex())
+    try:
+        assert not errors
+        assert window.tabs.count() == (1 if choice == "Cancel" else 0)
+        assert path.read_text(encoding="utf-8") == (expected if choice == "Save Changes" else "original")
+    finally:
+        if window.active_tab() is not None:
+            window.active_tab().editor.document().setModified(False)
+        window.close()
 
 
 def test_ctrl_shift_b_toggles_and_persists_folder_rail(
@@ -5532,6 +5643,7 @@ def test_diagram_context_open_file_replaces_preview_with_source_editor(
     source = tmp_path / f"diagram{suffix}"
     source.write_text("diagram source\n", encoding="utf-8")
     window = Window(tmp_path)
+    monkeypatch.setattr(window, "_load_diagram_preview", lambda *_args, **_kwargs: None)
     window.show()
     window.open_file(source)
     assert window.active_tab().editor is None
@@ -5953,6 +6065,7 @@ def test_image_tree_flyover_uses_thumbnail_then_zoom_loads_full_resolution(
     import time
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QImage, QImageReader
+    from PySide6.QtTest import QTest
     from sp.app.folder_navigator.window import (
         IMAGE_FLYOVER_MAX_PIXELS, ImageView, Window,
     )
@@ -5985,7 +6098,12 @@ def test_image_tree_flyover_uses_thumbnail_then_zoom_loads_full_resolution(
     assert window.active_tab().preview_image_quality == "thumbnail"
     assert not reads[0].isEmpty()
 
-    thumbnail.zoom_in()
+    window.tree.setFocus()
+    QTest.keyClick(window.tree, Qt.Key_Return)
+    QTest.qWait(30)
+    assert thumbnail.hasFocus()
+    QTest.keyClick(thumbnail, Qt.Key_Up, Qt.ShiftModifier)
+    zoomed_width = thumbnail.original.width() * thumbnail.zoom
     deadline = time.monotonic() + 3
     while (getattr(window.active_tab(), "preview_image_quality", None) != "full"
            or window.active_tab().viewer is thumbnail):
@@ -5993,6 +6111,8 @@ def test_image_tree_flyover_uses_thumbnail_then_zoom_loads_full_resolution(
         app.processEvents()
         time.sleep(.01)
     assert window.active_tab().viewer.original.size() == image.size()
+    assert window.active_tab().viewer.original.width() * window.active_tab().viewer.zoom == pytest.approx(zoomed_width)
+    assert window.active_tab().viewer.hasFocus()
     assert reads[-1].isEmpty()
     assert len(window.image_preview_cache) == 2
     window.keep_open(window.tabs.currentIndex())
@@ -6361,9 +6481,66 @@ def test_inline_rename_escape_keeps_file(tmp_path, monkeypatch, app):
     window.close()
 
 
+@pytest.mark.parametrize("vi_enabled", [False, True])
+def test_tree_keyboard_renames_file_and_folder(tmp_path, monkeypatch, app, vi_enabled):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "root"
+    folder = root / "old.folder"
+    folder.mkdir(parents=True)
+    source = folder / "notes.txt"
+    source.write_text("hello", encoding="utf-8")
+    window = Window(root)
+    window.show()
+    QTest.qWait(100)
+    window.tree.vi_enabled = vi_enabled
+    key = Qt.Key_R if vi_enabled else Qt.Key_F2
+    window.open_file(source, pinned=True)
+    window.reveal_tree(source)
+    QTest.keyClick(window.tree, key)
+    app.processEvents()
+    assert window.rename_file_edit.hasFocus()
+    assert window.rename_file_edit.selectedText() == "notes"
+    QTest.keyClicks(window.rename_file_edit, "renamed")
+    QTest.keyClick(window.rename_file_edit, Qt.Key_Return)
+    renamed = folder / "renamed.txt"
+    assert renamed.read_text(encoding="utf-8") == "hello"
+    assert window.tree.hasFocus()
+    assert window.model.filePath(window.tree.currentIndex()) == str(renamed)
+
+    window.toggle_bookmark(folder)
+    window.toggle_bookmark(renamed)
+    window.reveal_tree(folder)
+    window.active_tab().editor.insertPlainText("unsaved")
+    QTest.keyClick(window.tree, key)
+    assert window.rename_file_edit is None
+    assert "Save changes" in window.statusBar().currentMessage()
+    window.active_tab().editor.document().setModified(False)
+    QTest.keyClick(window.tree, key)
+    app.processEvents()
+    assert window.rename_file_edit.selectedText() == "old.folder"
+    QTest.keyClicks(window.rename_file_edit, "new-folder")
+    QTest.keyClick(window.rename_file_edit, Qt.Key_Return)
+    target = root / "new-folder"
+    assert (target / renamed.name).read_text(encoding="utf-8") == "hello"
+    assert window.active_tab().path == target / renamed.name
+    assert set(window._bookmarks()) == {str(target), str(target / renamed.name)}
+    assert window.tree.hasFocus()
+    assert window.model.filePath(window.tree.currentIndex()) == str(target)
+    QTest.keyClick(window.tree, key)
+    app.processEvents()
+    QTest.keyClick(window.rename_file_edit, Qt.Key_Escape)
+    assert window.rename_file_edit is None
+    assert window.tree.hasFocus()
+    window.close()
+
+
 def test_file_delete_confirms_and_protects_unsaved_tab(tmp_path, monkeypatch, app):
     from PySide6.QtWidgets import QMessageBox
-    from sp.app.folder_navigator.window import Window
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     source = tmp_path / "notes.txt"
@@ -6374,12 +6551,12 @@ def test_file_delete_confirms_and_protects_unsaved_tab(tmp_path, monkeypatch, ap
     window.catalog_db.upsert_paths([source])
     moved = []
     monkeypatch.setattr(window, "_move_file_to_trash", lambda path: (moved.append(path), path.unlink(), True)[-1])
-    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.Cancel)
+    monkeypatch.setattr(NavigatorConfirmationDialog, "question", lambda *args, **kwargs: QMessageBox.Cancel)
     window._delete_file(source)
     assert source.exists() and moved == []
 
     window.active_tab().editor.insertPlainText("unsaved")
-    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.Yes)
+    monkeypatch.setattr(NavigatorConfirmationDialog, "question", lambda *args, **kwargs: QMessageBox.Yes)
     window._delete_file(source)
     assert source.exists() and moved == []
 
@@ -6393,9 +6570,351 @@ def test_file_delete_confirms_and_protects_unsaved_tab(tmp_path, monkeypatch, ap
     window.close()
 
 
+@pytest.mark.parametrize(("name", "expected"), [("b.txt", "c.txt"), ("d.txt", "c.txt")])
+def test_keyboard_delete_keeps_nearest_file_selected(tmp_path, monkeypatch, app, name, expected):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "root"
+    root.mkdir()
+    for filename in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (root / filename).write_text(filename, encoding="utf-8")
+    window = Window(root)
+    window.show()
+    QTest.qWait(100)
+    deleted = root / name
+    window.open_file(deleted, pinned=True)
+    window.reveal_tree(deleted)
+    monkeypatch.setattr(NavigatorConfirmationDialog, "question", lambda *args: QMessageBox.Yes)
+    monkeypatch.setattr(window, "_move_file_to_trash", lambda path: (path.unlink(), True)[1])
+
+    QTest.keyClick(window.tree, Qt.Key_Delete)
+    QTest.qWait(250)
+    assert not deleted.exists()
+    assert window.model.filePath(window.tree.currentIndex()) == str(root / expected)
+    assert window.tree.hasFocus()
+    assert window.active_tab().path == root / expected
+    window.close()
+
+
+def test_delete_selects_next_visible_folder_and_skips_removed_subtree(tmp_path, monkeypatch, app):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "root"
+    first = root / "a-folder"
+    next_folder = root / "b-folder"
+    first.mkdir(parents=True)
+    next_folder.mkdir()
+    note = first / "note.txt"
+    note.write_text("text", encoding="utf-8")
+    window = Window(root)
+    window.show()
+    QTest.qWait(100)
+    window.open_file(note, pinned=True)
+    window.reveal_tree(note)
+    window.reveal_tree(first)
+    assert window.tree.isExpanded(window.model.index(str(first)))
+    monkeypatch.setattr(NavigatorConfirmationDialog, "question", lambda *args: QMessageBox.Yes)
+    monkeypatch.setattr(window, "_move_file_to_trash",
+                        lambda path: (path.rename(tmp_path / "removed"), True)[1])
+
+    window._delete_folder(first)
+    QTest.qWait(250)
+    assert not first.exists()
+    assert window.model.filePath(window.tree.currentIndex()) == str(next_folder)
+    assert window.tree.hasFocus()
+    window.close()
+
+
+def test_delete_only_child_selects_parent_folder(tmp_path, monkeypatch, app):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "root"
+    folder = root / "folder"
+    folder.mkdir(parents=True)
+    note = folder / "note.txt"
+    note.write_text("text", encoding="utf-8")
+    window = Window(root)
+    window.show()
+    QTest.qWait(100)
+    window.open_file(note, pinned=True)
+    window.reveal_tree(note)
+    monkeypatch.setattr(NavigatorConfirmationDialog, "question", lambda *args: QMessageBox.Yes)
+    monkeypatch.setattr(window, "_move_file_to_trash", lambda path: (path.unlink(), True)[1])
+
+    window._delete_file(note)
+    QTest.qWait(250)
+    assert window.model.filePath(window.tree.currentIndex()) == str(folder)
+    assert window.tree.hasFocus()
+    assert window.active_tab() is None
+    window.close()
+
+
+def test_partial_multifile_delete_selects_nearest_surviving_file(tmp_path, monkeypatch, app):
+    from PySide6.QtCore import QItemSelectionModel
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "root"
+    root.mkdir()
+    paths = [root / f"{letter}.txt" for letter in "abcd"]
+    for path in paths:
+        path.write_text(path.name, encoding="utf-8")
+    window = Window(root)
+    window.show()
+    QTest.qWait(100)
+    window.reveal_tree(paths[1])
+    window.tree.selectionModel().select(window.model.index(str(paths[2])),
+                                        QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    monkeypatch.setattr(NavigatorConfirmationDialog, "question", lambda *args: QMessageBox.Yes)
+
+    def trash(path):
+        if path != paths[1]:
+            return False
+        path.unlink()
+        return True
+
+    monkeypatch.setattr(window, "_move_file_to_trash", trash)
+    window._delete_files(paths[1:3])
+    QTest.qWait(250)
+    assert not paths[1].exists()
+    assert paths[2].exists()
+    assert window.model.filePath(window.tree.currentIndex()) == str(paths[2])
+    assert window.tree.hasFocus()
+    window.close()
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_delete_confirmation_supports_vi_navigation(tmp_path, monkeypatch, app, folder):
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "root"
+    root.mkdir()
+    path = root / "target"
+    if folder:
+        nested = path / "nested" / "empty"
+        nested.mkdir(parents=True)
+        (path / ".hidden").write_text("hidden", encoding="utf-8")
+        (nested.parent / "file.txt").write_text("contents", encoding="utf-8")
+    else:
+        path.write_text("contents", encoding="utf-8")
+    window = Window(root)
+    window.show()
+    QTest.qWait(100)
+    window.reveal_tree(path)
+    moved = []
+    destination = tmp_path / "trashed-target"
+
+    def trash(item):
+        moved.append(item)
+        item.rename(destination)
+        return True
+
+    monkeypatch.setattr(window, "_move_file_to_trash", trash)
+    errors = []
+
+    def choose(confirm):
+        dialog = QApplication.activeModalWidget()
+        try:
+            assert isinstance(dialog, NavigatorConfirmationDialog)
+            QTest.qWait(20)
+            cancel = dialog.button(QMessageBox.No if folder else QMessageBox.Cancel)
+            yes = dialog.button(QMessageBox.Yes)
+            if folder:
+                assert "4 items" in dialog.text()
+                assert "2 folders and 2 files" in dialog.text()
+            assert dialog.defaultButton() is cancel
+            assert cancel.hasFocus()
+            QTest.keyClick(cancel, Qt.Key_J)
+            assert yes.hasFocus()
+            QTest.keyClick(yes, Qt.Key_K)
+            assert cancel.hasFocus()
+            if confirm:
+                QTest.keyClick(cancel, Qt.Key_K)
+                assert yes.hasFocus()
+            QTest.keyClick(QApplication.focusWidget(), Qt.Key_Return)
+        except BaseException as exc:
+            errors.append(exc)
+            if dialog is not None:
+                dialog.reject()
+
+    QTimer.singleShot(0, lambda: choose(False))
+    QTest.keyClick(window.tree, Qt.Key_Delete)
+    assert not errors
+    assert not moved
+    assert path.exists()
+    QTimer.singleShot(0, lambda: choose(True))
+    QTest.keyClick(window.tree, Qt.Key_Delete)
+    assert not errors
+    assert moved == [path]
+    assert not path.exists()
+    if folder:
+        assert (destination / "nested" / "file.txt").is_file()
+        assert (destination / ".hidden").is_file()
+    else:
+        assert destination.is_file()
+    window.close()
+
+
+def test_delete_empty_directory_moves_to_trash_without_confirmation(tmp_path, monkeypatch, app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "root"
+    empty = root / "a-empty"
+    neighbor = root / "b-neighbor"
+    empty.mkdir(parents=True)
+    neighbor.mkdir()
+    window = Window(root)
+    window.show()
+    QTest.qWait(100)
+    window.reveal_tree(empty)
+    monkeypatch.setattr(NavigatorConfirmationDialog, "question", lambda *args: pytest.fail("Empty folder prompted"))
+    monkeypatch.setattr(window, "_move_file_to_trash",
+                        lambda path: (path.rename(tmp_path / "trashed"), True)[1])
+
+    QTest.keyClick(window.tree, Qt.Key_Delete)
+    QTest.qWait(150)
+    assert not empty.exists()
+    assert (tmp_path / "trashed").is_dir()
+    assert window.model.filePath(window.tree.currentIndex()) == str(neighbor)
+    window.close()
+
+
+def test_delete_folder_with_only_hidden_file_still_requires_confirmation(tmp_path, monkeypatch, app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "root"
+    folder = root / "folder"
+    folder.mkdir(parents=True)
+    hidden = folder / ".hidden"
+    hidden.touch()
+    window = Window(root)
+    window.show()
+    QTest.qWait(100)
+    window.reveal_tree(folder)
+    questions = []
+    monkeypatch.setattr(NavigatorConfirmationDialog, "question",
+                        lambda parent, title, text, buttons, default: questions.append((text, default)) or QMessageBox.No)
+    monkeypatch.setattr(window, "_move_file_to_trash", lambda path: pytest.fail("Canceled deletion proceeded"))
+
+    QTest.keyClick(window.tree, Qt.Key_Delete)
+    assert questions == [(
+        'Are you sure you want to move "folder" and the 1 item underneath it to Trash?\n\n0 folders and 1 file',
+        QMessageBox.No,
+    )]
+    assert hidden.exists()
+    window.close()
+
+
+def test_count_folder_contents_does_not_follow_directory_links(tmp_path):
+    from sp.app.folder_navigator.window import Window
+
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    elsewhere = tmp_path / "outside"
+    elsewhere.mkdir()
+    (elsewhere / "external.txt").touch()
+    (folder / ".hidden").touch()
+    (folder / "nested").mkdir()
+    (folder / "nested" / "file.txt").touch()
+    try:
+        (folder / "link").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks are unavailable")
+    assert Window._count_folder_contents(folder) == (1, 3)
+
+
+def test_regular_folder_dialog_button_navigation_preserves_text_input(tmp_path, monkeypatch, app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLineEdit, QVBoxLayout
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    window = Window(tmp_path)
+    window.show()
+    dialog = QDialog(window)
+    layout = QVBoxLayout(dialog)
+    field = QLineEdit()
+    layout.addWidget(field)
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.Help)
+    layout.addWidget(buttons)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    buttons.button(QDialogButtonBox.Help).setEnabled(False)
+    dialog.show()
+    QTest.qWait(50)
+    field.setFocus()
+    QTest.keyClicks(field, "jk")
+    assert field.text() == "jk"
+    ok = buttons.button(QDialogButtonBox.Ok)
+    cancel = buttons.button(QDialogButtonBox.Cancel)
+    ok.setFocus()
+    QTest.keyClick(ok, Qt.Key_J)
+    assert cancel.hasFocus()
+    QTest.keyClick(cancel, Qt.Key_K)
+    assert ok.hasFocus()
+    QTest.keyClick(ok, Qt.Key_J)
+    QTest.keyClick(cancel, Qt.Key_Return)
+    assert not dialog.isVisible()
+    assert dialog.result() == QDialog.Rejected
+    window.close()
+
+
+def test_folder_file_dialog_navigation_stays_with_open_and_cancel_buttons(tmp_path, monkeypatch, app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFileDialog
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    window = Window(tmp_path)
+    window.show()
+    dialog = QFileDialog(window, "Open Folder", str(tmp_path))
+    dialog.setOption(QFileDialog.DontUseNativeDialog, True)
+    dialog.setFileMode(QFileDialog.Directory)
+    dialog.show()
+    QTest.qWait(50)
+    buttons = dialog.findChild(QDialogButtonBox)
+    cancel = buttons.button(QDialogButtonBox.Cancel)
+    open_button = buttons.button(QDialogButtonBox.Open)
+    assert open_button.isEnabled()
+    cancel.setFocus()
+    QTest.keyClick(cancel, Qt.Key_J)
+    assert open_button.hasFocus()
+    QTest.keyClick(open_button, Qt.Key_K)
+    assert cancel.hasFocus()
+    QTest.keyClick(cancel, Qt.Key_Return)
+    assert dialog.result() == QDialog.Rejected
+    assert not dialog.isVisible()
+    window.close()
+
+
 def test_folder_context_menu_moves_subtree_to_trash(tmp_path, monkeypatch, app):
     from PySide6.QtWidgets import QMessageBox
-    from sp.app.folder_navigator.window import Window
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     root = tmp_path / "root"
@@ -6423,7 +6942,7 @@ def test_folder_context_menu_moves_subtree_to_trash(tmp_path, monkeypatch, app):
         action = next(action for action in menu.actions() if action.text() == "Move Folder to Trash…")
 
         questions = []
-        answer = QMessageBox.Cancel
+        answer = QMessageBox.No
 
         def confirm(parent, title, prompt, buttons, default):
             questions.append((prompt, default))
@@ -6439,7 +6958,7 @@ def test_folder_context_menu_moves_subtree_to_trash(tmp_path, monkeypatch, app):
                 path.rename(destination)
             return trash_available
 
-        monkeypatch.setattr(QMessageBox, "question", confirm)
+        monkeypatch.setattr(NavigatorConfirmationDialog, "question", confirm)
         monkeypatch.setattr(window, "_move_file_to_trash", trash)
 
         tab.editor.insertPlainText("unsaved")
@@ -6449,7 +6968,10 @@ def test_folder_context_menu_moves_subtree_to_trash(tmp_path, monkeypatch, app):
         tab.editor.document().setModified(False)
 
         action.trigger()
-        assert questions == [("Move project and all its contents to Trash?", QMessageBox.Cancel)]
+        assert questions == [(
+            'Are you sure you want to move "project" and the 2 items underneath it to Trash?\n\n1 folder and 1 file',
+            QMessageBox.No,
+        )]
         assert moved == []
         assert note.is_file()
 
@@ -6480,7 +7002,7 @@ def test_multiselect_context_menu_deletes_selected_files_with_one_confirmation(
         tmp_path, monkeypatch, app):
     from PySide6.QtCore import QItemSelectionModel
     from PySide6.QtWidgets import QMessageBox
-    from sp.app.folder_navigator.window import Window
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     files = [tmp_path / "one.txt", tmp_path / "two.txt"]
@@ -6503,7 +7025,7 @@ def test_multiselect_context_menu_deletes_selected_files_with_one_confirmation(
 
     questions = []
     monkeypatch.setattr(
-        QMessageBox,
+        NavigatorConfirmationDialog,
         "question",
         lambda parent, title, prompt, *args: questions.append((title, prompt))
         or QMessageBox.Yes,
@@ -6527,7 +7049,7 @@ def test_multiselect_context_menu_deletes_selected_files_with_one_confirmation(
 def test_multiselect_delete_aborts_when_any_selected_file_is_unsaved(
         tmp_path, monkeypatch, app):
     from PySide6.QtWidgets import QMessageBox
-    from sp.app.folder_navigator.window import Window
+    from sp.app.folder_navigator.window import NavigatorConfirmationDialog, Window
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     files = [tmp_path / "one.txt", tmp_path / "two.txt"]
@@ -6538,7 +7060,7 @@ def test_multiselect_delete_aborts_when_any_selected_file_is_unsaved(
     window.active_tab().editor.insertPlainText("unsaved")
     questions = []
     monkeypatch.setattr(
-        QMessageBox,
+        NavigatorConfirmationDialog,
         "question",
         lambda *args, **kwargs: questions.append(args) or QMessageBox.Yes,
     )
@@ -6902,6 +7424,96 @@ def test_inline_new_folder_creates_directory(tmp_path, monkeypatch, app):
     window.close()
 
 
+@pytest.mark.parametrize("vi_enabled", [False, True])
+def test_tree_keyboard_create_folder_then_file(tmp_path, monkeypatch, app, vi_enabled):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "project"
+    root.mkdir()
+    window = Window(root)
+    window.show()
+    QTest.qWait(100)
+    window.tree.vi_enabled = vi_enabled
+    window.tree.setFocus()
+    folder_key = (Qt.Key_A, Qt.ShiftModifier) if vi_enabled else (
+        Qt.Key_N, Qt.ControlModifier | Qt.AltModifier)
+    file_key = (Qt.Key_A, Qt.NoModifier) if vi_enabled else (Qt.Key_N, Qt.ControlModifier)
+    QTest.keyClick(window.tree, *folder_key)
+    app.processEvents()
+    assert window.new_file_edit.hasFocus()
+    QTest.keyClicks(window.new_file_edit, "notes")
+    QTest.keyClick(window.new_file_edit, Qt.Key_Return)
+    folder = root / "notes"
+    assert folder.is_dir()
+    assert window.tree.hasFocus()
+    assert window.model.filePath(window.tree.currentIndex()) == str(folder)
+
+    QTest.keyClick(window.tree, *file_key)
+    app.processEvents()
+    assert window.new_file_directory == folder
+    QTest.keyClicks(window.new_file_edit, "example.txt")
+    QTest.keyClick(window.new_file_edit, Qt.Key_Return)
+    app.processEvents()
+    assert (folder / "example.txt").is_file()
+    assert window.active_tab().path == folder / "example.txt"
+    assert window.active_tab().editor.hasFocus()
+
+    window.reveal_tree(folder / "example.txt")
+    QTest.keyClick(window.tree, *file_key)
+    app.processEvents()
+    assert window.new_file_directory == folder
+    QTest.keyClick(window.new_file_edit, Qt.Key_Escape)
+    assert window.new_file_edit is None
+    assert window.tree.hasFocus()
+    window.close()
+
+
+@pytest.mark.parametrize("vi_enabled", [False, True])
+@pytest.mark.parametrize("filtered", [False, True])
+def test_tree_keyboard_create_at_view_root_with_folder_selected(
+        tmp_path, monkeypatch, app, vi_enabled, filtered):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from sp.app.folder_navigator.window import Window
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "project"
+    scope = root / "subfolder" if filtered else root
+    nested = scope / "nested"
+    nested.mkdir(parents=True)
+    window = Window(root)
+    window.show()
+    QTest.qWait(100)
+    window.tree.vi_enabled = vi_enabled
+    if filtered:
+        window.apply_filter(scope)
+    window.reveal_tree(nested)
+    key = Qt.Key_A if vi_enabled else Qt.Key_N
+    QTest.keyClick(window.tree, key, Qt.AltModifier | Qt.ShiftModifier)
+    app.processEvents()
+    assert window.new_file_directory == scope
+    assert window.new_file_is_folder
+    QTest.keyClicks(window.new_file_edit, "sibling")
+    QTest.keyClick(window.new_file_edit, Qt.Key_Return)
+    sibling = scope / "sibling"
+    assert sibling.is_dir()
+    assert window.model.filePath(window.tree.currentIndex()) == str(sibling)
+
+    QTest.keyClick(window.tree, key, Qt.AltModifier)
+    app.processEvents()
+    assert window.new_file_directory == scope
+    assert not window.new_file_is_folder
+    QTest.keyClicks(window.new_file_edit, "top.txt")
+    QTest.keyClick(window.new_file_edit, Qt.Key_Return)
+    assert (scope / "top.txt").is_file()
+    assert window.active_tab().path == scope / "top.txt"
+    assert window.scope == scope
+    window.close()
+
+
 def test_empty_tree_context_new_folder_targets_displayed_level(
         tmp_path, monkeypatch, app):
     from PySide6.QtCore import QPoint, Qt, QTimer
@@ -6997,11 +7609,11 @@ def test_recent_tab_switcher_waits_for_modifier_release(tmp_path, monkeypatch, a
     assert window.active_tab().path == paths[2]
     window._cycle_tab_popup(False)
     assert window.tab_switcher.isVisible()
-    assert window.tab_switcher_paths[window.tab_switcher_index] == paths[1]
+    assert window.tab_switcher_tabs[window.tab_switcher_index].path == paths[1]
     assert window.active_tab().path == paths[2]
 
     window._cycle_tab_popup(False)
-    assert window.tab_switcher_paths[window.tab_switcher_index] == paths[0]
+    assert window.tab_switcher_tabs[window.tab_switcher_index].path == paths[0]
     assert window.active_tab().path == paths[2]
 
     release = QKeyEvent(
@@ -7015,6 +7627,125 @@ def test_recent_tab_switcher_waits_for_modifier_release(tmp_path, monkeypatch, a
     assert not window.tab_switcher.isVisible()
     for tab in window.all_tabs():
         tab.editor.document().setModified(False)
+    window.close()
+
+
+def test_recent_tab_picker_is_wide_and_left_aligned_for_long_paths(tmp_path, monkeypatch, app):
+    from PySide6.QtCore import QPoint
+    from sp.app.folder_navigator.window import Window
+    from sp.app.ui.screen_positioning import popup_available_geometry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    folder = tmp_path / "long_parent_folder_for_project_documents"
+    folder.mkdir()
+    long_path = folder / "a_long_descriptive_filename_for_a_project_document.txt"
+    other = tmp_path / "other.txt"
+    for path in (long_path, other):
+        path.write_text(path.stem, encoding="utf-8")
+    window = Window(tmp_path)
+    window.resize(900, 650)
+    window.show()
+    window.open_file(long_path, pinned=True)
+    window.open_file(other, pinned=True)
+    app.processEvents()
+    window._cycle_tab_popup(False)
+    popup = window.tab_switcher
+    origin = window.tabs.mapToGlobal(QPoint(0, 0))
+    bounds = popup_available_geometry(anchor=origin, parent=window.tabs)
+    assert popup.width() >= min(640, bounds.width() - 16)
+    assert popup.width() >= min(window.tab_switcher_list.sizeHintForColumn(0) + 48, bounds.width() - 16)
+    assert popup.x() <= origin.x() + 8
+    assert bounds.contains(popup.geometry())
+    assert long_path.name in window.tab_switcher_list.currentItem().text()
+    assert folder.name in window.tab_switcher_list.currentItem().text()
+    window._activate_tab_switcher_selection()
+    window.close()
+
+
+def test_tab_overflow_button_appears_when_tabs_are_squished_and_picks_tab(
+        tmp_path, monkeypatch, app):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from sp.app.folder_navigator.window import Window
+    from sp.app.ui.screen_positioning import clamp_popup_top_left, popup_available_geometry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    paths = [tmp_path / f"project_document_with_long_name_{index}.txt" for index in range(4)]
+    for path in paths:
+        path.write_text(path.stem, encoding="utf-8")
+    window = Window(tmp_path)
+    window.resize(2200, 700)
+    window.show()
+    window._set_folder_rail_visible(False)
+    if window.chat_panel is not None:
+        window._set_chat_panel_visible(False, focus=False, persist=False)
+    for path in paths:
+        window.open_file(path, pinned=True)
+    QTest.qWait(100)
+    bar = window.tabs.tabBar()
+    button = window.tab_overflow_button
+    assert not button.isVisible()
+    natural_width = bar.sizeHint().width()
+    side_width = window.width() - window.tabs.width()
+
+    window.resize(natural_width + side_width - 10, window.height())
+    QTest.qWait(100)
+    assert any(bar.tabRect(index).width() < bar.tabSizeHint(index).width()
+               for index in range(bar.count()))
+    assert button.isVisible()
+    assert window.tabs.cornerWidget(Qt.TopLeftCorner) is button
+    assert button.geometry().right() < bar.geometry().left()
+    window.tree.vi_enabled = True
+    QTest.mouseClick(button, Qt.LeftButton)
+    app.processEvents()
+    popup = window.tab_switcher
+    assert QApplication.activePopupWidget() is popup
+    assert popup.isVisible()
+    anchor = button.mapToGlobal(QPoint(0, button.height()))
+    bounds = popup_available_geometry(anchor=anchor, parent=window.tabs)
+    assert popup.pos() == clamp_popup_top_left(anchor, popup.size(), bounds, margin=8)
+    listing = window.tab_switcher_list
+    labels = [listing.item(index).text() for index in range(listing.count())]
+    assert len(labels) == len(paths)
+    assert labels[0].startswith(paths[-1].name)
+    assert listing.currentRow() == 0
+    assert listing.item(0).font().bold()
+    QTest.keyClick(listing, Qt.Key_J)
+    assert listing.currentRow() == 1
+    QTest.keyClick(listing, Qt.Key_K)
+    assert listing.currentRow() == 0
+    QTest.keyClick(listing, Qt.Key_Escape)
+    assert not popup.isVisible()
+    assert window.active_tab().path == paths[-1]
+
+    window._cycle_tab_popup(False)
+    assert window.tab_switcher is popup
+    assert [listing.item(index).text() for index in range(listing.count())] == labels
+    assert listing.currentRow() == 1
+    popup.hide()
+    QTest.mouseClick(button, Qt.LeftButton)
+    app.processEvents()
+    assert QApplication.activePopupWidget() is popup
+    chosen = next(listing.item(index) for index, label in enumerate(labels) if label.startswith(paths[0].name))
+    QTest.mouseClick(listing.viewport(), Qt.LeftButton, pos=listing.visualItemRect(chosen).center())
+    app.processEvents()
+    assert not popup.isVisible()
+    assert window.active_tab().path == paths[0]
+    assert window.active_tab().editor.hasFocus()
+
+    window.resize(2200, 700)
+    QTest.qWait(100)
+    assert not button.isVisible()
+    window.resize(natural_width + side_width - 10, window.height())
+    QTest.qWait(100)
+    assert button.isVisible()
+    window.close_tab(window._index_for(paths[-1]))
+    QTest.qWait(100)
+    assert not button.isVisible()
+    window.open_file(paths[-1], pinned=True)
+    QTest.qWait(100)
+    assert button.isVisible()
     window.close()
 
 
@@ -7116,6 +7847,10 @@ def test_dirty_tab_uses_attention_color_until_clean(tmp_path, monkeypatch, app):
     window.open_file(path, pinned=True)
     tab = window.active_tab()
     index = window.tabs.indexOf(tab)
+    assert tab.editor_status.isAncestorOf(tab.dirty_status)
+    assert tab.dirty_status.text() == "●"
+    assert tab.dirty_status.toolTip() == "All changes saved"
+    assert theme_value("main_window.badge.clean_bg", "#81c784") in tab.dirty_status.styleSheet()
 
     tab.editor.document().setModified(False)
     tab.editor.insertPlainText(" changed")
@@ -7124,13 +7859,25 @@ def test_dirty_tab_uses_attention_color_until_clean(tmp_path, monkeypatch, app):
     assert window.tabs.tabBar().tabTextColor(index) == QColor(
         str(theme_value("main_window.badge.dirty_bg", "#e57373"))
     )
+    assert tab.dirty_status.toolTip() == "Unsaved changes"
+    assert theme_value("main_window.badge.dirty_bg", "#e57373") in tab.dirty_status.styleSheet()
 
-    tab.editor.document().setModified(False)
+    assert window.save_tab(tab)
     app.processEvents()
     assert window.tabs.tabText(index) == path.name
     assert window.tabs.tabBar().tabTextColor(index) == window.tabs.tabBar().palette().color(
         QPalette.WindowText
     )
+    assert tab.dirty_status.toolTip() == "All changes saved"
+    assert theme_value("main_window.badge.clean_bg", "#81c784") in tab.dirty_status.styleSheet()
+
+    tab.editor.setReadOnly(True)
+    assert tab.dirty_status.text() == "O/"
+    assert theme_value("main_window.badge.readonly_bg", "#9e9e9e") in tab.dirty_status.styleSheet()
+    assert tab.file_status.text().endswith("Read-only")
+    tab.editor.setReadOnly(False)
+    assert tab.dirty_status.text() == "●"
+    assert tab.dirty_status.toolTip() == "All changes saved"
     window.close()
 
 
@@ -7158,6 +7905,7 @@ def test_markdown_dirty_tab_tracks_transformed_buffer_and_saved_baseline(
     assert window.tabs.tabBar().tabTextColor(index) == QColor(
         str(theme_value("main_window.badge.dirty_bg", "#e57373"))
     )
+    assert tab.dirty_status.toolTip() == "Unsaved changes"
 
     assert window.save_tab(tab)
     app.processEvents()
@@ -7168,11 +7916,13 @@ def test_markdown_dirty_tab_tracks_transformed_buffer_and_saved_baseline(
     assert window.tabs.tabBar().tabTextColor(index) == window.tabs.tabBar().palette().color(
         QPalette.WindowText
     )
+    assert tab.dirty_status.toolTip() == "All changes saved"
 
     tab.editor.insertPlainText("y")
     app.processEvents()
     assert tab.dirty
     assert window.tabs.tabText(index).startswith("● ")
+    assert tab.dirty_status.toolTip() == "Unsaved changes"
     tab.editor.document().setModified(False)
     window.close()
 
